@@ -8,6 +8,11 @@
     { "id": "settings", "owner": "sillytavern", "symbol": "context.extensionSettings", "required": true, "fallback": null },
     { "id": "save-settings", "owner": "sillytavern", "symbol": "context.saveSettingsDebounced", "required": true, "fallback": null },
     { "id": "request-headers", "owner": "sillytavern", "symbol": "context.getRequestHeaders", "required": true, "fallback": null },
+    { "id": "popup", "owner": "sillytavern", "symbol": "context.callGenericPopup", "required": false, "fallback": "改用浏览器自带的确认框；两个都没有就不执行任何写卡操作。" },
+    { "id": "reload-characters", "owner": "sillytavern", "symbol": "context.getCharacters", "required": false, "fallback": "写完卡不自动刷新角色列表，结果里提示用户刷新页面。" },
+    { "id": "reload-worlds", "owner": "sillytavern", "symbol": "context.updateWorldInfoList", "required": false, "fallback": "写完不自动刷新世界书列表，刷新页面后可见。" },
+    { "id": "card-endpoints", "owner": "sillytavern", "symbol": "POST /api/characters/{get,duplicate,merge-attributes}", "required": false, "fallback": "没有这些接口就不能安装 / 撤回预设，控制台的只读部分不受影响。" },
+    { "id": "world-endpoints", "owner": "sillytavern", "symbol": "POST /api/worldinfo/{get,edit,delete}", "required": false, "fallback": "同上。" },
     { "id": "unshallow", "owner": "sillytavern", "symbol": "context.unshallowCharacter", "required": false, "fallback": "不补全角色数据，直接用列表里已有的；角色数据没加载全时显示为「还没有选中角色卡」。" },
     { "id": "message-variables", "owner": "tavern-helper", "symbol": "TavernHelper", "required": false, "fallback": "没装酒馆助手就没有楼层变量，变量面板显示「还没有变量」。" }
   ]

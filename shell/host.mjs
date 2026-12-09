@@ -67,7 +67,7 @@ export function describeInspection(inspection) {
   const preset = inspection.installed && inspection.installed.mvuPreset;
   if (preset) lines.push(`这张卡装了本插件自带的预设「${preset}」。`);
   else if (inspection.hasMvu) lines.push('这张卡自己带有 MVU 变量结构。');
-  else lines.push('这张卡没有 MVU 变量。可以给它的副本装一套本插件自带的预设（这一步的界面还没做）。');
+  else lines.push('这张卡没有 MVU 变量。可以在下面给它的副本装一套本插件自带的预设。');
   if (inspection.installed && !preset) lines.push('这张卡已经装过本插件的组件。');
   const sum = inspection.summary;
   const likely = sum && Array.isArray(sum.findings) ? sum.findings.filter(f => f.confidence === 'high').length : 0;

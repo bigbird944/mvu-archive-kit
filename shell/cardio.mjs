@@ -1,0 +1,365 @@
+// MVU 变量库管理插件 · 外壳的写卡部分（v0.4，第二步）
+// 把「给卡装预设 / 撤回 / 导出备份 / 用备份还原」变成对酒馆的读写请求。算什么该加、什么该去掉的是 core/cardkit.mjs，
+// 这里只负责：读卡、复制副本、把算好的结果变成补丁写回去、处理世界书、写完读回来核对。
+// 不直接碰酒馆的全局变量：发请求和读预设文件的函数都由外面传进来（io），所以可以用假的服务器离线测试。
+//
+// 几条定下来的做法：
+//   1. 从不改原卡。给一张没装过的卡安装时，先让酒馆复制一份，只改副本；已经是本插件副本的卡才会原地重装 / 撤回 / 还原。
+//   2. 酒馆里真正生效的世界书是卡绑定的独立世界书文件，不是卡内嵌的那份；而副本和原卡绑的是同一本。
+//      所以不往那本里写，而是给副本单独建一本（原条目 + 插件条目）并绑到副本上；撤回时删掉这本、把绑定改回去。
+//   3. 副本和原卡同名，为了分得清，在副本的「角色版本」一栏加上标记；不改卡名（卡名会进提示词）。
+//
+// 依据（都只读了源码，未在真实酒馆里验证）：SillyTavern 1.18.0 的 src/endpoints/characters.js、worldinfo.js、src/util.js，
+//   public/scripts/world-info.js 的 convertCharacterBook；ST-UniPhone 提交 54bf570 的 injectIntoCharacter（同样的世界书做法）。
+
+import { inspectCard, planInjection, removeInjection, makeBackup, restoreBackup, META_KEY, ENTRY_MARK } from '../core/cardkit.mjs';
+import { MVU_PRESETS, buildMvuComponents, checkMvuInjection } from '../core/mvupreset.mjs';
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const str = v => (typeof v === 'string' ? v : '');
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** 酒馆的约定：补丁里某个键的值是它，表示「把这个键删掉」 */
+export const UNSET = '__@@UNSET@@__';
+/** 插件给副本建的世界书，名字都以它开头；只有这样的世界书才会被本插件删除 */
+export const WORLD_PREFIX = '存档插件 · ';
+/** 加在副本「角色版本」一栏里的标记 */
+export const COPY_LABEL = 'MVU存档版';
+
+// ───────── 补丁 ─────────
+// 酒馆的写卡接口是「合并」：对象一层层合并，数组和普通值整个替换，值为 UNSET 的键被删除。
+// 它有一个坑：原来是数组、空值或普通值的键，想换成对象时会合并出错误的结果。遇到这种键，先发一个补丁把它删掉（pre），再发正式的。
+function diff(before, after) {
+  if (isObj(after)) {
+    if (isObj(before)) {
+      const patch = {}; const pre = {};
+      for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        if (after[k] === undefined) { patch[k] = UNSET; continue; }
+        const d = diff(before[k], after[k]);
+        if (d.patch !== undefined) patch[k] = d.patch;
+        if (d.pre !== undefined) pre[k] = d.pre;
+      }
+      return { patch: Object.keys(patch).length ? patch : undefined, pre: Object.keys(pre).length ? pre : undefined };
+    }
+    return { patch: clone(after), pre: before === undefined ? undefined : UNSET };
+  }
+  return { patch: same(before, after) ? undefined : clone(after), pre: undefined };
+}
+
+/**
+ * 比较改动前后的两张卡，给出要发给酒馆的补丁。只看本插件会动的三处：世界书、扩展数据、角色版本。
+ * @returns {{ steps: object[] }}  按顺序发；没有改动时是空数组
+ */
+export function buildCardPatch(before, after) {
+  const pick = c => {
+    const d = (c && c.data) || {};
+    const out = {};
+    for (const k of ['character_book', 'extensions', 'character_version']) if (d[k] !== undefined) out[k] = d[k];
+    return out;
+  };
+  const d = diff(pick(before), pick(after));
+  const steps = [];
+  if (d.pre) steps.push({ data: d.pre });
+  if (d.patch) steps.push({ data: d.patch });
+  return { steps };
+}
+
+// ───────── 世界书 ─────────
+const isOurWorldEntry = e => isObj(e) && isObj(e.extensions) && !!e.extensions[ENTRY_MARK];
+
+/** 卡里内嵌的世界书条目 → 酒馆独立世界书的条目（照 SillyTavern 1.18.0 的 convertCharacterBook 写） */
+export function toWorldEntry(e, index) {
+  const x = isObj(e.extensions) ? e.extensions : {};
+  return {
+    uid: index,
+    key: Array.isArray(e.keys) ? [...e.keys] : [],
+    keysecondary: Array.isArray(e.secondary_keys) ? [...e.secondary_keys] : [],
+    comment: str(e.comment),
+    content: str(e.content),
+    constant: !!e.constant,
+    selective: !!e.selective,
+    order: Number.isFinite(e.insertion_order) ? e.insertion_order : 100,
+    position: typeof x.position === 'number' ? x.position : (e.position === 'before_char' ? 0 : 1),
+    excludeRecursion: x.exclude_recursion ?? false,
+    preventRecursion: x.prevent_recursion ?? false,
+    delayUntilRecursion: x.delay_until_recursion ?? false,
+    disable: e.enabled === false,
+    addMemo: !!e.comment,
+    displayIndex: index,
+    probability: x.probability ?? 100,
+    useProbability: x.useProbability ?? true,
+    depth: x.depth ?? 4,
+    selectiveLogic: x.selectiveLogic ?? 0,
+    outletName: x.outlet_name ?? '',
+    group: x.group ?? '',
+    groupOverride: x.group_override ?? false,
+    groupWeight: x.group_weight ?? 100,
+    scanDepth: x.scan_depth ?? null,
+    caseSensitive: x.case_sensitive ?? null,
+    matchWholeWords: x.match_whole_words ?? null,
+    useGroupScoring: x.use_group_scoring ?? null,
+    automationId: x.automation_id ?? '',
+    role: x.role ?? 0,
+    vectorized: x.vectorized ?? false,
+    sticky: x.sticky ?? null,
+    cooldown: x.cooldown ?? null,
+    delay: x.delay ?? null,
+    matchPersonaDescription: x.match_persona_description ?? false,
+    matchCharacterDescription: x.match_character_description ?? false,
+    matchCharacterPersonality: x.match_character_personality ?? false,
+    matchCharacterDepthPrompt: x.match_character_depth_prompt ?? false,
+    matchScenario: x.match_scenario ?? false,
+    matchCreatorNotes: x.match_creator_notes ?? false,
+    extensions: clone(x),
+    triggers: Array.isArray(x.triggers) ? [...x.triggers] : [],
+    ignoreBudget: x.ignore_budget ?? false,
+  };
+}
+
+/** 读一本独立世界书的条目（按显示顺序）。读不到或是空的返回 null。 */
+export async function readWorld(io, name) {
+  if (!name) return null;
+  let res;
+  try { res = await io.post('/api/worldinfo/get', { name }); } catch { return null; }
+  if (!isObj(res) || !isObj(res.entries)) return null;
+  const list = Object.values(res.entries).filter(isObj)
+    .sort((a, b) => Number(a.displayIndex ?? a.uid ?? 0) - Number(b.displayIndex ?? b.uid ?? 0));
+  return list.length ? list : null;
+}
+
+/**
+ * 组出副本要用的那本世界书。
+ * @param card           装好组件之后的卡
+ * @param linkedEntries  原卡绑定的独立世界书的条目（没有绑定就传 null，这时用卡内嵌的那份）
+ * @param disableNames   要停用的原条目的名字（「停用原卡的摘要」时用）
+ */
+export function buildWorldEntries(card, linkedEntries, disableNames = []) {
+  const embedded = (card && card.data && card.data.character_book && Array.isArray(card.data.character_book.entries)) ? card.data.character_book.entries : [];
+  const off = new Set(disableNames);
+  let list;
+  if (Array.isArray(linkedEntries) && linkedEntries.length) {
+    const orig = linkedEntries.filter(e => !isOurWorldEntry(e)).map(e => {
+      const c = clone(e);
+      if (c.comment && off.has(c.comment)) c.disable = true;
+      return c;
+    });
+    const ours = embedded.filter(e => isObj(e) && isObj(e.extensions) && e.extensions[ENTRY_MARK]).map(e => toWorldEntry(e, 0));
+    list = [...orig, ...ours];
+  } else {
+    list = embedded.filter(isObj).map(e => toWorldEntry(e, 0));
+  }
+  const entries = {};
+  list.forEach((e, i) => { entries[String(i)] = { ...e, uid: i, displayIndex: i }; });
+  return { entries, total: list.length, ours: list.filter(isOurWorldEntry).length };
+}
+
+const worldNameFor = avatar => `${WORLD_PREFIX}${str(avatar).replace(/\.png$/i, '').replace(/[\\/:*?"<>|]/g, '_')}`;
+
+async function deleteOurWorld(io, name) {
+  if (!str(name).startsWith(WORLD_PREFIX)) return false; // 不是本插件建的，绝不删
+  try { await io.post('/api/worldinfo/delete', { name }); return true; } catch { return false; }
+}
+
+// ───────── 读卡、写卡 ─────────
+async function getCard(io, avatar) {
+  const card = await io.post('/api/characters/get', { avatar_url: avatar });
+  if (!isObj(card) || !isObj(card.data)) throw new Error(`没能读到角色卡「${avatar}」`);
+  return card;
+}
+const metaOf = card => {
+  const m = card && card.data && card.data.extensions && card.data.extensions[META_KEY];
+  return isObj(m) && m.installed === true ? m : null;
+};
+const nameOf = card => str(card.data && card.data.name) || str(card.name);
+
+async function writeCard(io, avatar, before, after) {
+  const { steps } = buildCardPatch(before, after);
+  for (const s of steps) await io.post('/api/characters/merge-attributes', { avatar, ...s });
+  return steps.length;
+}
+
+/** 这张卡真正在用的原世界书条目，以及它原来绑的是哪一本 */
+async function originalWorld(io, card) {
+  const meta = metaOf(card);
+  const ext = (card.data && card.data.extensions) || {};
+  const shell = meta && isObj(meta.shell) ? meta.shell : null;
+  const previousWorld = shell ? str(shell.previousWorld) : str(ext.world);
+  const hadWorldKey = shell ? !!shell.hadWorldKey : 'world' in ext;
+  return { previousWorld, hadWorldKey, linkedEntries: await readWorld(io, previousWorld) };
+}
+
+/**
+ * 安装前先看一眼：能不能装、要不要先选摘要处理方式、会不会复制副本。只读，不改任何东西。
+ */
+export async function previewInstall(io, { avatar, presetId }) {
+  const card = await getCard(io, avatar);
+  const base = removeInjection(card);
+  const world = await originalWorld(io, card);
+  const inspection = inspectCard(base, { extraEntries: world.linkedEntries || undefined });
+  const check = checkMvuInjection(inspection, presetId);
+  const prev = metaOf(card);
+  if (prev && prev.mvuPreset) check.warnings.push(`这张卡已经装过预设「${prev.mvuPreset}」，这次会替换掉它。`);
+  return {
+    card, base, inspection, check, world,
+    reinstall: !!prev,
+    needSummaryMode: inspection.summary.found,
+    summaryFindings: inspection.summary.findings.filter(f => f.confidence === 'high'),
+  };
+}
+
+/**
+ * 给一张卡装上预设。没装过的卡：先复制一份，只改副本。已经是本插件副本的卡：原地重装。
+ * @param io  { post(地址, 内容) → 酒馆的回答, readFile(插件里的相对路径) → 文件文字 }
+ * @returns {{ target, targetName, duplicatedFrom, worldName, preset, changes, notes, panelLayout, backup }}
+ *          backup 是副本改动前的备份（要不要存成文件由界面决定）
+ */
+export async function installPreset(io, { avatar, presetId, withRules = true, summaryMode = '', now = '' } = {}) {
+  const preset = MVU_PRESETS[presetId];
+  if (!preset) throw new Error(`不认识的预设：${presetId}`);
+  const pre = await previewInstall(io, { avatar, presetId });
+  if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
+  if (pre.needSummaryMode && !summaryMode) throw new Error('原卡自带摘要/总结功能，需要先选择处理方式（停用原卡的 / 保留原卡的 / 两边都保留）');
+
+  const files = {};
+  for (const [k, path] of Object.entries(preset.files || {})) files[k] = await io.readFile(path);
+  const built = buildMvuComponents(presetId, files, { withRules });
+
+  if (isObj(pre.card.data.character_book) && !(isObj(pre.card.data.character_book.extensions) && Array.isArray(pre.card.data.character_book.entries))) {
+    throw new Error('这张卡内嵌的世界书格式不完整（缺 extensions 或 entries），酒馆不会接受对它的修改。请先在酒馆里打开这张卡的世界书保存一次，再来安装。');
+  }
+  // 到这里为止没有改过任何东西。下面开始写。
+  let target = avatar;
+  let duplicatedFrom = '';
+  if (!pre.reinstall) {
+    const dup = await io.post('/api/characters/duplicate', { avatar_url: avatar });
+    if (!isObj(dup) || !dup.path) throw new Error('复制角色卡失败（酒馆没有返回副本的文件名），什么都没有改。');
+    target = dup.path;
+    duplicatedFrom = avatar;
+  }
+  const card = pre.reinstall ? pre.card : await getCard(io, target);
+  const oldMeta = metaOf(card);
+  const oldShell = oldMeta && isObj(oldMeta.shell) ? oldMeta.shell : null;
+  const base = removeInjection(card);
+  const plan = planInjection(base, {
+    components: built.components, summaryMode: pre.needSummaryMode ? summaryMode : '', inspection: pre.inspection,
+    adapterConfig: built.adapterConfig, mvuPreset: presetId, duplicatedFrom: duplicatedFrom || str(oldMeta && oldMeta.duplicatedFrom), now,
+  });
+  const after = plan.card;
+  const ext = after.data.extensions;
+  const worldName = (oldShell && str(oldShell.world)) || worldNameFor(target);
+  const versionBefore = oldShell ? (oldShell.versionBefore ?? null) : (typeof card.data.character_version === 'string' ? card.data.character_version : null);
+  ext[META_KEY].shell = { world: worldName, previousWorld: pre.world.previousWorld, hadWorldKey: pre.world.hadWorldKey, versionBefore };
+  ext.world = worldName;
+  after.data.character_version = [versionBefore, COPY_LABEL].filter(Boolean).join(' · ');
+
+  const offNames = summaryMode === 'replace-original'
+    ? pre.summaryFindings.filter(f => f.where === 'worldbook' && f.enabled).map(f => f.name) : [];
+  const world = buildWorldEntries(after, pre.world.linkedEntries, offNames);
+  const backup = makeBackup(base, { avatar: target, now });
+  backup.data.extensions.world = pre.world.previousWorld;
+
+  const leftover = duplicatedFrom ? `副本「${target}」已经建好但没有写成功，可以在角色列表里直接删掉它；原卡没有被改动。` : '这张副本可能只写了一半，建议用「撤回」或备份还原后再试。';
+  try {
+    await io.post('/api/worldinfo/edit', { name: worldName, data: { entries: world.entries } });
+    await writeCard(io, target, card, after);
+  } catch (e) {
+    if (duplicatedFrom) await deleteOurWorld(io, worldName);
+    throw new Error(`写入失败：${e.message || e}。${leftover}`);
+  }
+
+  // 读回来核对
+  const check = await getCard(io, target);
+  const m = metaOf(check);
+  const ids = new Set(((check.data.extensions.tavern_helper || {}).scripts || []).map(s => s && s.id));
+  const backWorld = await readWorld(io, worldName);
+  const problems = [];
+  if (!m || m.mvuPreset !== presetId) problems.push('卡里没有读到安装记录');
+  if (plan.card.data.extensions[META_KEY].scriptIds.some(id => !ids.has(id))) problems.push('脚本没有写全');
+  if (str(check.data.extensions.world) !== worldName) problems.push('世界书没有绑上');
+  if (!backWorld || backWorld.filter(isOurWorldEntry).length !== world.ours || backWorld.length !== world.total) problems.push('世界书条目数对不上');
+  if (problems.length) throw new Error(`写完读回来核对不一致：${problems.join('、')}。${leftover}`);
+
+  const notes = [...built.notes];
+  if (duplicatedFrom) notes.unshift(`原卡没有被改动。改的是复制出来的副本，在角色列表里找「角色版本」一栏带「${COPY_LABEL}」的那张。`);
+  notes.push(`给副本单独建了一本世界书「${worldName}」（原来的 ${world.total - world.ours} 条 + 插件的 ${world.ours} 条）并绑到副本上；原来那本世界书没有被改动。`);
+  if (!pre.world.linkedEntries && world.total > world.ours) notes.push('原卡没有绑定独立世界书，这次用的是卡里内嵌的那份条目。如果你之前没有导入过卡的内嵌世界书，这些条目在副本里会开始生效。');
+  if (plan.changes.variableNotes.length) notes.push(`这些变量看起来在存摘要，脚本关不掉，请留意：${plan.changes.variableNotes.join('、')}`);
+  return {
+    target, targetName: nameOf(check), duplicatedFrom, reinstall: pre.reinstall, worldName, preset: presetId,
+    changes: plan.changes, notes, panelLayout: built.panelLayout, backup,
+  };
+}
+
+/** 把写卡之后的收尾做完：恢复原来的世界书绑定和版本标记（改的是传进来的 after） */
+function restoreShell(after, shell, worldFromBackup) {
+  const prev = worldFromBackup !== undefined ? worldFromBackup : (shell ? str(shell.previousWorld) : undefined);
+  if (prev !== undefined) {
+    const keep = prev || (shell && shell.hadWorldKey);
+    if (keep) (after.data.extensions ||= {}).world = prev;
+    else if (isObj(after.data.extensions)) delete after.data.extensions.world;
+  }
+  if (shell) {
+    if (typeof shell.versionBefore === 'string') after.data.character_version = shell.versionBefore;
+    else delete after.data.character_version;
+  }
+}
+
+function requireOurCopy(card, avatar, what) {
+  const meta = metaOf(card);
+  if (!meta) throw new Error(`「${nameOf(card) || avatar}」不是装过本插件的卡，不能${what}。本插件只改它自己复制出来的副本。`);
+  return meta;
+}
+
+/** 撤回：去掉插件加的全部东西，恢复成复制时的样子；插件给它建的那本世界书一并删掉。 */
+export async function uninstallPreset(io, { avatar } = {}) {
+  const card = await getCard(io, avatar);
+  const meta = requireOurCopy(card, avatar, '撤回');
+  const shell = isObj(meta.shell) ? meta.shell : null;
+  const after = removeInjection(card);
+  after.data ||= {};
+  restoreShell(after, shell);
+  await writeCard(io, avatar, card, after);
+  const check = await getCard(io, avatar);
+  const left = JSON.stringify([check.data.extensions || null, check.data.character_book || null]).includes(`"${META_KEY}"`)
+    || ((((check.data.extensions || {}).tavern_helper) || {}).scripts || []).some(s => s && str(s.id).startsWith('mvk-'));
+  if (left) throw new Error('撤回后读回来核对：卡里还留有本插件的内容。可以改用备份还原。');
+  const worldDeleted = shell ? await deleteOurWorld(io, shell.world) : false;
+  const notes = ['已撤回：插件加的脚本、正则、世界书条目和安装记录都去掉了，被停用的原卡组件恢复启用。'];
+  if (shell) notes.push(worldDeleted ? `插件建的世界书「${shell.world}」已删除，绑定改回${shell.previousWorld ? `「${shell.previousWorld}」` : '原来的样子（没有绑定）'}。` : `世界书「${shell.world}」没删掉，可以在世界书列表里手动删除。`);
+  notes.push('这张副本还在，不需要的话可以在角色列表里删掉。');
+  return { target: avatar, targetName: nameOf(check), worldDeleted, notes };
+}
+
+/** 导出备份：只读。内容是世界书、正则、脚本三块，加上绑定的世界书名字。装过本插件的副本，导出的是「去掉插件内容之后」的样子。 */
+export async function exportBackup(io, { avatar, now = '' } = {}) {
+  const card = await getCard(io, avatar);
+  const meta = metaOf(card);
+  const backup = makeBackup(meta ? removeInjection(card) : card, { avatar, now });
+  if (meta && isObj(meta.shell)) backup.data.extensions.world = str(meta.shell.previousWorld);
+  return backup;
+}
+
+/**
+ * 用备份还原。只允许还原装过本插件的副本。备份不是这张卡导出的时，要明确传 force 才做。
+ */
+export async function restoreFromBackup(io, { avatar, backup, force = false } = {}) {
+  const card = await getCard(io, avatar);
+  const meta = requireOurCopy(card, avatar, '用备份还原');
+  const shell = isObj(meta.shell) ? meta.shell : null;
+  const after = restoreBackup(card, backup); // 格式不对会在这里报错
+  if (!force && str(backup.avatar) !== avatar) {
+    const e = new Error(`这份备份是从「${backup.cardName || backup.avatar || '别的卡'}」导出的，不是当前这张卡。`);
+    e.code = 'other-card';
+    throw e;
+  }
+  const bw = str(backup.data.extensions.world);
+  if (bw.startsWith(WORLD_PREFIX) || JSON.stringify(backup.data).includes(`"${ENTRY_MARK}"`) || /"id":"mvk-/.test(JSON.stringify(backup.data))) {
+    throw new Error('这份备份里带着本插件的内容（是装好以后从别处导出的），不能用来还原。要恢复原样请用「撤回」。');
+  }
+  restoreShell(after, shell, bw);
+  await writeCard(io, avatar, card, after);
+  const worldDeleted = shell ? await deleteOurWorld(io, shell.world) : false;
+  const check = await getCard(io, avatar);
+  return { target: avatar, targetName: nameOf(check), worldDeleted, notes: ['已按备份还原世界书、正则、脚本三块，并去掉了本插件的安装记录。'] };
+}

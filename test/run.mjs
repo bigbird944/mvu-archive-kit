@@ -1,6 +1,6 @@
 // 离线测试：node test/run.mjs
 // 不依赖 SillyTavern、不联网。模拟「一层楼一次变量更新」的过程，检查核心与 AI 助手模块。
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,7 @@ import * as mvu from '../core/mvupreset.mjs';
 import * as upd from '../core/updater.mjs';
 import * as status from '../ui/status-data.mjs';
 import * as host from '../shell/host.mjs';
+import * as cardio from '../shell/cardio.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -594,8 +595,66 @@ const readPreset = id => {
   return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, read(v)]));
 };
 const plainCard = () => ({ name: '无变量卡', data: { name: '无变量卡',
-  character_book: { name: '书', entries: [{ id: 0, comment: '世界观', content: '小镇。', enabled: true, keys: ['小镇'] }] },
+  character_book: { name: '书', extensions: {}, entries: [{ id: 0, comment: '世界观', content: '小镇。', enabled: true, keys: ['小镇'] }] },
   extensions: { regex_scripts: [{ id: 'r1', scriptName: '美化', findRegex: '/x/g', disabled: false }] } } });
+
+/**
+ * 假的酒馆服务器：只有本插件用到的几个接口。合并规则照 SillyTavern 1.18.0 的源码抄
+ * （src/util.js 的 deepMerge、src/endpoints/characters.js 的 processUnsetSentinels），连它的坑也照抄。
+ */
+function fakeTavern({ cards = {}, worlds = {} } = {}) {
+  const isO = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const UN = '__@@UNSET@@__';
+  const deepMerge = (target, source) => {
+    const output = Object.assign({}, target);
+    if (isO(target) && isO(source)) {
+      for (const key of Object.keys(source)) {
+        if (isO(source[key])) {
+          if (!(key in target)) Object.assign(output, { [key]: source[key] });
+          else output[key] = deepMerge(target[key], source[key]);
+        } else Object.assign(output, { [key]: source[key] });
+      }
+    }
+    return output;
+  };
+  const unset = (target, source) => {
+    for (const key of Object.keys(source)) {
+      if (source[key] === UN) delete target[key];
+      else if (isO(source[key]) && isO(target[key])) unset(target[key], source[key]);
+    }
+  };
+  const merge = (card, update) => { const u = clone(update); const out = deepMerge(card, u); unset(out, u); return clone(out); };
+  const t = { cards, worlds, calls: [], failOn: '', merge };
+  t.post = async (url, body) => {
+    t.calls.push({ url, body: clone(body) });
+    if (t.failOn && url === t.failOn) throw new Error('服务器出错（测试故意的）');
+    if (url === '/api/characters/get') { if (!cards[body.avatar_url]) throw new Error('404'); return clone(cards[body.avatar_url]); }
+    if (url === '/api/characters/duplicate') {
+      if (!cards[body.avatar_url]) throw new Error('404');
+      const base = body.avatar_url.replace(/\.png$/, '');
+      let n = 1;
+      while (cards[`${base}_${n}.png`]) n++;
+      cards[`${base}_${n}.png`] = clone(cards[body.avatar_url]);
+      return { path: `${base}_${n}.png` };
+    }
+    if (url === '/api/characters/merge-attributes') {
+      const { avatar, ...update } = body;
+      if (!cards[avatar]) throw new Error('404');
+      const next = merge(cards[avatar], update);
+      // 酒馆写卡前的校验（src/validator/TavernCardValidator.js）：内嵌世界书必须有 extensions 和 entries
+      const book = next.data && next.data.character_book;
+      if (book && !(Object.hasOwn(book, 'extensions') && Object.hasOwn(book, 'entries'))) throw new Error('400 Validation failed: data.character_book');
+      cards[avatar] = next;
+      return 'OK';
+    }
+    if (url === '/api/worldinfo/get') return worlds[body.name] ? clone(worlds[body.name]) : { entries: {} };
+    if (url === '/api/worldinfo/edit') { if (!body.data || !('entries' in body.data)) throw new Error('400'); worlds[body.name] = clone(body.data); return { ok: true }; }
+    if (url === '/api/worldinfo/delete') { if (!worlds[body.name]) throw new Error('500'); delete worlds[body.name]; return 'OK'; }
+    throw new Error(`假服务器不认识的接口：${url}`);
+  };
+  t.io = { post: t.post, readFile: async p => readFileSync(plugin(p), 'utf8') };
+  return t;
+}
 
 await test('MVU 预设「简易」：文件齐全，结构、初始变量、规则、适配配置互相对得上', async () => {
   const files = readPreset('简易');
@@ -1013,7 +1072,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
       replaceChildren(...c) { n.children = c; },
       setAttribute(k, v) { n.attrs[k] = String(v); },
       addEventListener(t, f) { n.listeners[t] = f; },
-      remove() { n.removed = true; }, focus() {}, showModal() { n.open = true; }, close() { n.open = false; if (n.listeners.close) n.listeners.close(); } };
+      remove() { n.removed = true; }, focus() {}, click() { n.clicked = true; }, showModal() { n.open = true; }, close() { n.open = false; if (n.listeners.close) n.listeners.close(); } };
     return n;
   };
   const all = n => [n, ...n.children.flatMap(all)];
@@ -1029,21 +1088,30 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
     eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
     eventTypes: { CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
-    characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }], characterId: '0',
+    characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
+    POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
+    async callGenericPopup(box, type) { context.asked.push(all(box).map(n => n.textContent).filter(Boolean)); return type === 2 ? context.answer : 0; },
+    async getCharacters() { context.characters = Object.entries(tavern.cards).map(([avatar, c]) => ({ name: c.data.name, avatar, data: c.data })); context.reloaded = (context.reloaded || 0) + 1; },
+    async updateWorldInfoList() { context.worldsReloaded = true; },
     chat: [{ mes: '开场', swipe_id: 0, variables: [{ stat_data: JSON.parse(readPreset('简易').initVar) }] }],
     chatMetadata: {}, getRequestHeaders: () => ({}), async unshallowCharacter() {},
   };
+  const tavern = fakeTavern({ cards: { '无变量卡.png': { name: '无变量卡', data: withPreset.data }, '原卡.png': plainCard() } });
   const toasts = [];
   const saved = { document: globalThis.document, SillyTavern: globalThis.SillyTavern, fetch: globalThis.fetch, toastr: globalThis.toastr };
   globalThis.document = { readyState: 'complete', createElement: mk, body, getElementById: find, addEventListener() {},
     querySelector: sel => (sel.includes('mvk-dialog') ? all(body).find(n => n.tag === 'dialog' && n.open && !n.removed) || null : null) };
   globalThis.SillyTavern = { getContext: () => context };
   globalThis.toastr = { info: m => toasts.push(m), error: m => toasts.push(`错误：${m}`), success: m => toasts.push(m) };
-  globalThis.fetch = async url => {
-    const rel = decodeURIComponent(String(url).split('/通用分域架构/').pop().split('mvu-archive-kit/').pop());
-    const file = ['manifest.json', '预设/简易/面板布局.json'].find(f => String(decodeURIComponent(String(url))).endsWith(f));
-    if (!file) return { ok: false, status: 404, json: async () => ({}), text: async () => rel };
-    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(plugin(file), 'utf8')) };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith('/api/characters/') || String(url).startsWith('/api/worldinfo/')) {
+      try { const r = await tavern.post(String(url), JSON.parse(init.body)); return { ok: true, status: 200, text: async () => (typeof r === 'string' ? r : JSON.stringify(r)) }; }
+      catch (e) { return { ok: false, status: 500, text: async () => e.message }; }
+    }
+    const full = decodeURIComponent(String(url));
+    const file = full.startsWith('file:') ? fileURLToPath(String(url)) : '';
+    if (!file || !existsSync(file) || full.startsWith('/api/')) return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(file, 'utf8')), text: async () => readFileSync(file, 'utf8') };
   };
   const settle = () => new Promise(r => setTimeout(r, 30));
   try {
@@ -1079,7 +1147,33 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(Object.keys(handlers).includes(host.MVU_UPDATE_ENDED), '也监听了 MVU 的「变量更新结束」');
     dlg.close();
     const buttons = all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent);
-    eq(buttons, ['重新检查', '更新', '打开变量面板', '打开存档查看页'], '控制台上的按钮：没有任何一个会改卡或改变量');
+    eq(buttons, ['重新检查', '更新', '打开变量面板', '打开存档查看页', '在这张副本上重装', '撤回', '导出备份', '用备份还原'], '控制台上的按钮');
+    const btn = label => all(con).find(n => n.attrs.role === 'button' && n.textContent === label);
+    eq([btn('撤回').hidden, btn('用备份还原').hidden], [false, false], '当前是本插件的副本：撤回、还原可用');
+
+    // 换到一张没装过的原卡，点安装
+    context.characterId = '1';
+    context.chat = [];
+    for (const f of handlers.chat_id_changed) f();
+    await new Promise(r => setTimeout(r, 420));
+    eq([btn('复制一份并安装').hidden, btn('撤回').hidden, btn('用备份还原').hidden, btn('导出备份').hidden], [false, true, true, false], '没装过的卡：只能安装和导出备份，没有撤回和还原');
+    ok(texts().some(t => t.includes('原卡不动')), '说明会复制一份');
+    const before = JSON.stringify(tavern.cards['原卡.png']);
+    context.answer = 0;
+    btn('复制一份并安装').listeners.click();
+    await settle(); await settle();
+    eq([Object.keys(tavern.cards).length, tavern.calls.some(c => c.url.includes('duplicate'))], [2, false], '确认框里点了取消：什么都没发生');
+    ok(context.asked[0].some(t => t.includes('原卡不会被改动')), '确认框里写明原卡不会被改');
+    context.answer = 1;
+    btn('复制一份并安装').listeners.click();
+    await new Promise(r => setTimeout(r, 120));
+    eq(JSON.stringify(tavern.cards['原卡.png']), before, '点了确认：原卡一个字没变');
+    const copy = tavern.cards['原卡_1.png'];
+    ok(copy && copy.data.extensions[kit.META_KEY].mvuPreset === '简易' && copy.data.character_version === cardio.COPY_LABEL, '副本装上了预设，并带版本标记');
+    ok(context.extensionSettings.character_allowed_regex.includes('原卡_1.png') && !context.extensionSettings.character_allowed_regex.includes('原卡.png'), '只给副本放行卡自带的正则');
+    ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
+    ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
+    ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
     eq(all(con).filter(n => n.tag === 'details').map(n => n.children[0].textContent), ['基础（按名字记录）', 'UniPhone 结构', '重型（全面）', '重型 + UniPhone 联动', '通用骨架（参考规范，带编号）（暂时不能装）'].map(x => x), '列出预设说明');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
     entry.dispose();
@@ -1087,6 +1181,163 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
   }
+});
+
+// ───────── 外壳（第二步）：写卡 ─────────
+await test('写卡补丁：按酒馆的合并规则应用后正好得到目标卡；删键、换数组、空值变对象都对', async () => {
+  const t = fakeTavern();
+  const apply = (before, after) => {
+    let cur = clone(before);
+    const { steps } = cardio.buildCardPatch(before, after);
+    for (const st of steps) cur = t.merge(cur, st);
+    return { cur, steps };
+  };
+  const before = deepFreeze({ name: 'x', data: { name: 'x', description: '不动', character_book: null,
+    extensions: { fav: false, world: '旧书', regex_scripts: [{ id: 'a' }, { id: 'b' }], tavern_helper: [['scripts', []]], depth_prompt: { prompt: 'p', depth: 4 } } } });
+  const after = { name: 'x', data: { name: 'x', description: '不动', character_book: { name: '', entries: [{ id: 0, comment: 'c' }] }, character_version: 'v',
+    extensions: { fav: false, regex_scripts: [{ id: 'a' }], tavern_helper: { scripts: [{ id: 'mvk-1' }] }, depth_prompt: { prompt: 'p', depth: 4 }, mvk_archive: { installed: true, list: [] } } } };
+  const r = apply(before, after);
+  const sorted = v => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v);
+  eq(sorted(r.cur.data), sorted(after.data), '应用补丁后和目标一致（键的先后不算）');
+  eq(r.steps.length, 2, '原来是空值 / 数组、要换成对象的键：先删再写，分两步');
+  eq(r.steps[0], { data: { character_book: cardio.UNSET, extensions: { tavern_helper: cardio.UNSET } } }, '第一步只删那两个键');
+  ok(r.steps[1].data.extensions.world === cardio.UNSET && !('fav' in r.steps[1].data.extensions) && !('depth_prompt' in r.steps[1].data.extensions) && !('description' in r.steps[1].data), '没变的不发，去掉的键用删除标记');
+  eq(cardio.buildCardPatch(before, before).steps, [], '没有改动就不发请求');
+  const naive = t.merge(clone(before), { data: { character_book: after.data.character_book } });
+  ok(JSON.stringify(naive.data.character_book) !== JSON.stringify(after.data.character_book), '（对照）不分两步的话，酒馆会把空值合并成空对象——这正是要绕开的坑');
+});
+
+await test('世界书条目转换：卡内嵌的条目 → 酒馆独立世界书的格式', () => {
+  const built = mvu.buildMvuComponents('简易', readPreset('简易'));
+  const e = cardio.toWorldEntry({ ...built.components.entries[0], extensions: { ...built.components.entries[0].extensions, [kit.ENTRY_MARK]: 'x' } }, 7);
+  eq([e.uid, e.displayIndex, e.comment, e.disable, e.constant, e.position, e.depth, e.order, e.key, e.excludeRecursion],
+    [7, 7, '[InitVar][存档插件]初始变量', true, true, 4, 0, 9999, [], true], '停用的条目仍是停用，位置、深度、顺序照搬');
+  ok(e.extensions[kit.ENTRY_MARK] === 'x', '插件的标记带过去，之后还认得出是插件加的');
+  const o = cardio.toWorldEntry({ keys: ['小镇'], comment: '', content: '小镇。', enabled: true, position: 'before_char' }, 0);
+  eq([o.key, o.disable, o.position, o.addMemo, o.probability, o.depth], [['小镇'], false, 0, false, 100, 4], '字段不全的旧条目补默认值');
+});
+
+await test('安装：复制副本、只改副本、另建世界书；重装不重复；撤回后副本与原卡一模一样', async () => {
+  const orig = plainCard();
+  orig.data.extensions.world = '原书';
+  orig.data.character_version = '1.2';
+  const t = fakeTavern({ cards: { '原卡.png': orig }, worlds: { 原书: { entries: {
+    0: { uid: 0, key: ['小镇'], comment: '世界观', content: '小镇。', disable: false, displayIndex: 1, extensions: {} },
+    1: { uid: 1, key: [], comment: '人物', content: '甲。', disable: false, displayIndex: 0, extensions: {} } } } } });
+  const snapshot = JSON.stringify([t.cards['原卡.png'], t.worlds.原书]);
+  const r = await cardio.installPreset(t.io, { avatar: '原卡.png', presetId: '重型', now: '2026-12-09T00:00:00Z' });
+  eq([r.target, r.duplicatedFrom, r.reinstall, r.worldName], ['原卡_1.png', '原卡.png', false, `${cardio.WORLD_PREFIX}原卡_1`], '改的是副本');
+  eq(JSON.stringify([t.cards['原卡.png'], t.worlds.原书]), snapshot, '原卡和原卡绑的世界书一个字没变');
+  const copy = t.cards['原卡_1.png'];
+  const meta = copy.data.extensions[kit.META_KEY];
+  eq([meta.mvuPreset, meta.duplicatedFrom, meta.shell], ['重型', '原卡.png', { world: r.worldName, previousWorld: '原书', hadWorldKey: true, versionBefore: '1.2' }], '安装记录里记着怎么撤回');
+  eq([copy.data.extensions.world, copy.data.character_version, copy.data.name], [r.worldName, `1.2 · ${cardio.COPY_LABEL}`, '无变量卡'], '副本绑新世界书、版本栏加标记、卡名不动');
+  const w = Object.values(t.worlds[r.worldName].entries);
+  eq(w.slice(0, 2).map(e => e.comment), ['人物', '世界观'], '原条目按原来的显示顺序搬过来');
+  eq([w.length, w.filter(e => e.extensions[kit.ENTRY_MARK]).length, w.map(e => e.uid).join()], [7, 5, '0,1,2,3,4,5,6'], '后面接插件的条目（重型带通用规则，共 5 条），编号重排');
+  ok(copy.data.extensions.tavern_helper.scripts.some(x => x.id === 'mvk-mvu-schema') && copy.data.extensions.regex_scripts.length === 4, '脚本和正则写进了副本');
+  ok(r.notes[0].includes('原卡没有被改动') && r.notes.some(n => n.includes('原来的 2 条 + 插件的 5 条')), '结果说明');
+  eq(r.backup.data.extensions.world, '原书', '顺带给出副本改动前的备份');
+
+  const again = await cardio.installPreset(t.io, { avatar: '原卡_1.png', presetId: '简易', withRules: false, now: 'n2' });
+  eq([again.target, again.duplicatedFrom, again.reinstall, Object.keys(t.cards).length, Object.keys(t.worlds).length], ['原卡_1.png', '', true, 2, 2], '在副本上重装：不再复制，世界书还是那一本');
+  const c2 = t.cards['原卡_1.png'];
+  eq([c2.data.extensions[kit.META_KEY].mvuPreset, c2.data.extensions[kit.META_KEY].duplicatedFrom, c2.data.character_version, c2.data.extensions[kit.META_KEY].shell.previousWorld],
+    ['简易', '原卡.png', `1.2 · ${cardio.COPY_LABEL}`, '原书'], '换成了新预设，标记不叠加，仍记得原来的世界书');
+  eq(Object.values(t.worlds[again.worldName].entries).length, 6, '世界书换成新预设的条目（2 + 4），没有越装越多');
+
+  const un = await cardio.uninstallPreset(t.io, { avatar: '原卡_1.png' });
+  eq(t.cards['原卡_1.png'].data, JSON.parse(snapshot)[0].data, '撤回后副本和原卡一模一样');
+  eq([un.worldDeleted, Object.keys(t.worlds)], [true, ['原书']], '插件建的世界书删掉了，原来那本还在');
+  eq(JSON.stringify([t.cards['原卡.png'], t.worlds.原书]), snapshot, '全程原卡没变');
+});
+
+await test('安装：原卡没有绑世界书时用内嵌的那份；撤回后连绑定这个键也不留', async () => {
+  const t = fakeTavern({ cards: { '甲.png': plainCard() } });
+  const r = await cardio.installPreset(t.io, { avatar: '甲.png', presetId: '简易', now: 'n' });
+  const w = Object.values(t.worlds[r.worldName].entries);
+  eq([w.length, w[0].comment, w[0].key], [5, '世界观', ['小镇']], '内嵌的 1 条 + 插件的 4 条');
+  ok(r.notes.some(n => n.includes('内嵌')), '提醒：内嵌条目在副本里会开始生效');
+  eq(t.cards['甲_1.png'].data.character_version, cardio.COPY_LABEL, '原来没有版本号：只写标记');
+  await cardio.uninstallPreset(t.io, { avatar: '甲_1.png' });
+  eq(t.cards['甲_1.png'].data, plainCard().data, '撤回后一模一样（没有 world 键，没有版本号）');
+  eq(Object.keys(t.worlds), [], '世界书删干净');
+
+  // 什么都没有的卡：没有内嵌世界书、没有脚本和正则
+  const bare = () => ({ name: '白卡', data: { name: '白卡', extensions: { fav: false } } });
+  const t2 = fakeTavern({ cards: { '白.png': bare() } });
+  const r2 = await cardio.installPreset(t2.io, { avatar: '白.png', presetId: '简易', now: 'n' });
+  const book = t2.cards['白_1.png'].data.character_book;
+  ok(book && 'extensions' in book && book.entries.length === 4, '新建的内嵌世界书带齐酒馆校验要的两个字段（否则真实酒馆会拒绝写入）');
+  eq(Object.values(t2.worlds[r2.worldName].entries).length, 4, '世界书里只有插件的 4 条');
+  await cardio.uninstallPreset(t2.io, { avatar: '白_1.png' });
+  eq(t2.cards['白_1.png'].data, bare().data, '撤回后一模一样：新建的世界书、脚本区、正则区都不留空壳');
+
+  const broken = plainCard();
+  delete broken.data.character_book.extensions;
+  const t3 = fakeTavern({ cards: { '坏.png': broken } });
+  let msg = '';
+  try { await cardio.installPreset(t3.io, { avatar: '坏.png', presetId: '简易' }); } catch (e) { msg = e.message; }
+  ok(msg.includes('格式不完整') && Object.keys(t3.cards).length === 1, '内嵌世界书本身不合酒馆校验的卡：动手之前拒绝，并说明怎么办');
+});
+
+await test('安装：该拒绝的都在动手之前拒绝，不留下半成品', async () => {
+  const withSummary = plainCard();
+  withSummary.data.extensions.world = '原书';
+  const t = fakeTavern({ cards: { 'mvu.png': sampleCard(), '摘要.png': withSummary },
+    worlds: { 原书: { entries: { 0: { uid: 0, key: [], comment: '剧情总结', content: '每十层总结。', disable: false, extensions: {} }, 1: { uid: 1, key: [], comment: '世界观', content: '。', disable: false, extensions: {} } } } } });
+  const fails = async fn => { try { await fn(); return ''; } catch (e) { return e.message; } };
+  const writes = () => t.calls.filter(c => !/\/get$/.test(c.url)).length;
+  ok((await fails(() => cardio.installPreset(t.io, { avatar: 'mvu.png', presetId: '简易' }))).includes('已经在用 MVU'), '卡自己有 MVU：不装');
+  ok((await fails(() => cardio.installPreset(t.io, { avatar: '摘要.png', presetId: '不存在' }))).includes('不认识的预设'), '预设名不对：不装');
+  ok((await fails(() => cardio.installPreset(t.io, { avatar: '摘要.png', presetId: '简易' }))).includes('需要先选择处理方式'), '原卡（绑定的世界书里）有摘要功能、还没选怎么处理：不装');
+  ok((await fails(() => cardio.installPreset(t.io, { avatar: '没有.png', presetId: '简易' }))).length > 0, '卡不存在：不装');
+  eq([writes(), Object.keys(t.cards).length], [0, 2], '以上都没有发出任何写请求，也没有复制出副本');
+  const pre = await cardio.previewInstall(t.io, { avatar: '摘要.png', presetId: '简易' });
+  eq([pre.needSummaryMode, pre.summaryFindings.map(f => f.name), pre.reinstall, writes()], [true, ['剧情总结'], false, 0], '安装前先看一眼：只读');
+
+  const r = await cardio.installPreset(t.io, { avatar: '摘要.png', presetId: '简易', summaryMode: 'replace-original' });
+  const w = Object.values(t.worlds[r.worldName].entries);
+  eq([w[0].comment, w[0].disable, w[1].disable, t.worlds.原书.entries[0].disable], ['剧情总结', true, false, false], '选「停用原卡的」：只在副本的世界书里停用，原来那本不动');
+
+  t.failOn = '/api/characters/merge-attributes';
+  const before = JSON.stringify(t.cards['摘要.png']);
+  const msg = await fails(() => cardio.installPreset(t.io, { avatar: '摘要.png', presetId: '简易', summaryMode: 'merge' }));
+  ok(msg.includes('写入失败') && msg.includes('摘要_2.png') && msg.includes('原卡没有被改动'), `写到一半失败：说清楚留下了哪张副本（${msg}）`);
+  eq([JSON.stringify(t.cards['摘要.png']), `${cardio.WORLD_PREFIX}摘要_2` in t.worlds, t.cards['摘要_2.png'].data.extensions[kit.META_KEY]], [before, false, undefined], '原卡没变，刚建的世界书收走，副本保持原样');
+});
+
+await test('撤回、导出备份、用备份还原：只对本插件的副本开放，绝不删不是自己建的世界书', async () => {
+  const orig = plainCard();
+  orig.data.extensions.world = '原书';
+  const t = fakeTavern({ cards: { '原卡.png': orig }, worlds: { 原书: { entries: { 0: { uid: 0, key: [], comment: '世界观', content: '。', extensions: {} } } } } });
+  const fails = async fn => { try { await fn(); return { message: '' }; } catch (e) { return e; } };
+  const snapshot = JSON.stringify(t.cards['原卡.png']);
+  ok((await fails(() => cardio.uninstallPreset(t.io, { avatar: '原卡.png' }))).message.includes('不是装过本插件的卡'), '没装过的卡不能撤回');
+  ok((await fails(() => cardio.restoreFromBackup(t.io, { avatar: '原卡.png', backup: kit.makeBackup(orig) }))).message.includes('不是装过本插件的卡'), '没装过的卡不能还原');
+  const plainBackup = await cardio.exportBackup(t.io, { avatar: '原卡.png', now: 'n' });
+  eq([plainBackup.schema, plainBackup.avatar, plainBackup.data.extensions.world, t.calls.every(c => /\/get$/.test(c.url))], [kit.BACKUP_SCHEMA, '原卡.png', '原书', true], '导出备份只读，任何卡都可以');
+
+  const r = await cardio.installPreset(t.io, { avatar: '原卡.png', presetId: '简易', now: 'n' });
+  const clean = await cardio.exportBackup(t.io, { avatar: r.target, now: 'n' });
+  eq([clean.data.extensions.world, JSON.stringify(clean.data).includes('mvk-'), JSON.stringify(clean.data).includes(kit.ENTRY_MARK)], ['原书', false, false], '从副本导出的备份不含插件内容，记的是原来的世界书');
+  const other = await fails(() => cardio.restoreFromBackup(t.io, { avatar: r.target, backup: plainBackup }));
+  eq(other.code, 'other-card', '备份不是这张卡导出的：先拦下，要用户明确确认');
+  const dirty = kit.makeBackup(t.cards[r.target], { avatar: r.target });
+  ok((await fails(() => cardio.restoreFromBackup(t.io, { avatar: r.target, backup: dirty }))).message.includes('带着本插件的内容'), '带插件内容的备份不能用来还原');
+  ok((await fails(() => cardio.restoreFromBackup(t.io, { avatar: r.target, backup: { schema: 'x' } }))).message.includes('格式不对'), '不是备份文件');
+  ok(t.cards[r.target].data.extensions[kit.META_KEY].installed, '以上都没有改动副本');
+
+  const back = await cardio.restoreFromBackup(t.io, { avatar: r.target, backup: r.backup });
+  eq(t.cards[r.target].data, orig.data, '用安装时的备份还原：副本和原卡一模一样');
+  eq([back.worldDeleted, Object.keys(t.worlds)], [true, ['原书']], '插件建的世界书删掉，原来那本还在');
+
+  // 安装记录被人改过、世界书名字指向别人的书：撤回时也不删
+  const r2 = await cardio.installPreset(t.io, { avatar: '原卡.png', presetId: '简易', now: 'n' });
+  t.cards[r2.target].data.extensions[kit.META_KEY].shell.world = '原书';
+  const un = await cardio.uninstallPreset(t.io, { avatar: r2.target });
+  ok(!un.worldDeleted && '原书' in t.worlds && un.notes.some(n => n.includes('手动删除')), '名字不是本插件前缀的世界书绝不删');
+  eq(JSON.stringify(t.cards['原卡.png']), snapshot, '全程原卡没变');
 });
 
 // ───────── 更新检查 ─────────

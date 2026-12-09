@@ -174,8 +174,9 @@ export function removeInjection(card) {
   if (made.tavernHelper && isObj(ext.tavern_helper) && Object.keys(ext.tavern_helper).every(k => k === 'scripts')
     && !(Array.isArray(ext.tavern_helper.scripts) && ext.tavern_helper.scripts.length)) delete ext.tavern_helper;
   if (made.regexScripts && Array.isArray(ext.regex_scripts) && !ext.regex_scripts.length) delete ext.regex_scripts;
-  if (made.characterBook && isObj(book) && Object.keys(book).every(k => k === 'name' || k === 'entries')
-    && !book.name && !(Array.isArray(book.entries) && book.entries.length)) delete out.data.character_book;
+  if (made.characterBook && isObj(book) && Object.keys(book).every(k => k === 'name' || k === 'entries' || k === 'extensions')
+    && !book.name && !(isObj(book.extensions) && Object.keys(book.extensions).length)
+    && !(Array.isArray(book.entries) && book.entries.length)) delete out.data.character_book;
   delete ext[META_KEY];
   if (made.extensions && !Object.keys(ext).length) delete out.data.extensions;
   return out;
@@ -235,7 +236,8 @@ export function planInjection(card, { components = {}, summaryMode = '', inspect
   ext.tavern_helper = { ...th, scripts: [...(Array.isArray(th.scripts) ? th.scripts : []), ...scripts] };
   ext.regex_scripts = [...(Array.isArray(ext.regex_scripts) ? ext.regex_scripts : []), ...regexes];
   if (entries.length) {
-    const book = isObj(out.data.character_book) ? out.data.character_book : { name: '', entries: [] };
+    // 酒馆写卡时会校验：内嵌世界书必须同时有 extensions 和 entries（src/validator/TavernCardValidator.js）
+    const book = isObj(out.data.character_book) ? out.data.character_book : { name: '', extensions: {}, entries: [] };
     const old = Array.isArray(book.entries) ? book.entries : [];
     let next = old.reduce((m, e) => (Number.isFinite(e && e.id) ? Math.max(m, e.id) : m), -1) + 1;
     book.entries = [...old, ...entries.map(e => ({

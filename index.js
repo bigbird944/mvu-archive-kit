@@ -1,19 +1,22 @@
-// MVU 变量库管理插件 · 扩展入口（v0.4，外壳第一步）
-// 这一步做了什么：
-//   1. 在酒馆「扩展」页里放一个控制台：版本与更新、当前角色卡的检查结果、变量面板开关、两个只读页面的入口、预设说明。
+// MVU 变量库管理插件 · 扩展入口（v0.4，外壳第一、二步）
+// 已经做了什么：
+//   1. 在酒馆「扩展」页里放一个控制台：版本与更新、当前角色卡的检查结果、变量面板开关、两个只读页面的入口。
 //   2. 打开页面时检查一次有没有新版本，有就提示。
 //   3. 在聊天界面的魔法棒菜单里放「变量面板」入口（开关打开时才显示）。
-// 这一步没做什么：给卡安装 / 撤回预设、运行存档读回的脚本、AI 助手界面。所以现在只能看，不能存档。
-// 状态：只做过离线检查（清单校验、语法、取数函数的测试）；没有在真实酒馆里装过、跑过。
+//   4. （第二步）给卡装预设、撤回、导出备份、用备份还原。安装从不改原卡：先复制一份，只改副本。写卡逻辑在 shell/cardio.mjs。
+// 还没做什么：运行存档读回的脚本、AI 助手界面。所以现在能装变量结构、能看变量，但还不会存档。
+// 状态：第一步（1～3）用户在真实酒馆里装过，反馈没有问题；第二步（4）只做过离线测试，没有在真实酒馆里试过。
 // 只用 SillyTavern.getContext() 提供的公开内容，不直接引用酒馆内部模块。
 
 import { createUpdater, extensionNameFromUrl } from './core/updater.mjs';
-import { inspectCard } from './core/cardkit.mjs';
+import { inspectCard, removeInjection, SUMMARY_MODE_LABELS } from './core/cardkit.mjs';
 import { normalizeConfig } from './core/core.mjs';
 import * as settings from './core/settings.mjs';
 import { openViewerDialog } from './ui/viewer.mjs';
 import { openStatusDialog } from './ui/status.mjs';
 import { EXTENSION_ID, MVU_UPDATE_ENDED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection } from './shell/host.mjs';
+import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall } from './shell/cardio.mjs';
+import { MVU_PRESETS } from './core/mvupreset.mjs';
 
 const BASE = new URL('.', import.meta.url);
 const LOG = '[存档插件]';
@@ -57,7 +60,7 @@ function profiles() {
 const saveSettings = () => ctx().saveSettingsDebounced();
 
 // ───────── 当前这张卡、这段聊天的情况 ─────────
-const state = { cardId: '', card: null, inspection: null, stat: null, floor: -1, panel: null, manifest: null, update: null };
+const state = { cardId: '', card: null, inspection: null, bare: null, stat: null, floor: -1, panel: null, manifest: null, update: null };
 
 async function refreshState() {
   const c = ctx();
@@ -69,6 +72,8 @@ async function refreshState() {
   state.stat = latest ? latest.data : null;
   state.floor = latest ? latest.floor : -1;
   state.inspection = found ? inspectCard(found.card, { statData: latest ? latest.data : undefined }) : null;
+  // 「如果要装」用的检查：先把本插件自己的东西去掉再看，也不看聊天里的变量（装好以后要开新聊天）
+  state.bare = found ? inspectCard(removeInjection(found.card)) : null;
   const profile = state.cardId ? settings.resolveProfile(profiles(), state.cardId, state.card).profile : null;
   state.profile = profile;
   state.panel = settings.resolveStatusPanel(profile, state.inspection);
@@ -143,8 +148,51 @@ function buildConsole() {
   row.append(button('打开变量面板', openStatus), button('打开存档查看页', openViewer));
   panel.append(label, ui.panelReason, row, ui.panelFloor, el('div', 'mvk-con-note', panelMeta.note));
 
-  const presets = section('自带的变量结构预设');
-  presets.append(el('div', 'mvk-con-note', '给没有 MVU 的卡安装预设、撤回、备份还原的界面还没做；下面先列出四套预设是什么。'));
+  const presets = section(settings.SETTING_NOTES.mvuPreset.label);
+  ui.installWhy = el('div', 'mvk-con-line');
+  ui.presetSelect = el('select', 'text_pole mvk-con-select');
+  ui.presetSelect.setAttribute('aria-label', '选一套预设');
+  for (const o of settings.describeSetting('mvuPreset', null).options.filter(x => x.value && !x.disabled)) {
+    const opt = el('option', '', o.label);
+    opt.value = o.value;
+    ui.presetSelect.append(opt);
+  }
+  ui.presetSelect.value = '简易';
+  ui.presetSelect.addEventListener('change', renderConsole);
+  ui.rulesLabel = el('label', 'checkbox_label mvk-con-check');
+  ui.rulesToggle = el('input');
+  ui.rulesToggle.type = 'checkbox';
+  ui.rulesToggle.checked = true;
+  ui.rulesLabel.append(ui.rulesToggle, el('span', '', settings.SETTING_NOTES.mvuRules.label));
+  ui.summaryBox = el('div', 'mvk-con-summary');
+  ui.summarySelect = el('select', 'text_pole mvk-con-select');
+  ui.summarySelect.setAttribute('aria-label', '原卡自带摘要或总结时怎么处理');
+  const none = el('option', '', '原卡自带摘要 / 总结：请选怎么处理');
+  none.value = '';
+  ui.summarySelect.append(none);
+  ui.summarySelect.value = '';
+  for (const [value, text] of Object.entries(SUMMARY_MODE_LABELS)) {
+    const opt = el('option', '', text);
+    opt.value = value;
+    ui.summarySelect.append(opt);
+  }
+  ui.summaryFound = el('div', 'mvk-con-note');
+  ui.summaryBox.append(ui.summarySelect, ui.summaryFound);
+  const backupLabel = el('label', 'checkbox_label mvk-con-check');
+  ui.backupToggle = el('input');
+  ui.backupToggle.type = 'checkbox';
+  ui.backupToggle.checked = true;
+  backupLabel.append(ui.backupToggle, el('span', '', '安装时顺便把副本改动前的样子存成一个备份文件'));
+  ui.installBtn = button('复制一份并安装', () => doInstall());
+  ui.uninstallBtn = button('撤回', () => doUninstall());
+  ui.backupBtn = button('导出备份', () => doExportBackup());
+  ui.restoreBtn = button('用备份还原', () => doRestore());
+  const cardRow = el('div', 'mvk-con-row');
+  cardRow.append(ui.installBtn, ui.uninstallBtn, ui.backupBtn, ui.restoreBtn);
+  ui.result = el('div', 'mvk-con-result');
+  ui.result.setAttribute('aria-live', 'polite');
+  presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.summaryBox, backupLabel, cardRow, ui.result,
+    el('div', 'mvk-con-note', '安装从不改原卡：会先让酒馆复制一份，只改副本，并给副本单独建一本世界书。撤回、用备份还原只对本插件自己的副本开放。装好以后要开一个新聊天才有变量。'));
   for (const o of settings.describeSetting('mvuPreset', null).options.filter(x => x.value)) {
     const item = el('details', 'mvk-con-preset');
     item.append(el('summary', '', o.disabled ? `${o.label}（暂时不能装）` : o.label), el('div', 'mvk-con-note', o.note));
@@ -166,7 +214,174 @@ function renderConsole() {
   ui.panelReason.textContent = state.cardId ? `${p.source === 'user' ? '' : '默认：'}${p.reason}` : '选中一张角色卡后才能设置。';
   ui.panelFloor.textContent = state.stat ? `当前变量取自第 ${state.floor} 层。` : '这段聊天里还没有 MVU 变量。';
   if (ui.menuItem) ui.menuItem.hidden = !p.enabled;
+
+  // 安装这一块：按这张卡的情况决定哪些按钮出现
+  const ours = !!(state.inspection && state.inspection.installed);
+  const bare = state.bare;
+  const canInstall = !!state.cardId && !!bare && !bare.hasMvu && !busy;
+  const preset = MVU_PRESETS[ui.presetSelect.value];
+  ui.installBtn.textContent = ours ? '在这张副本上重装' : '复制一份并安装';
+  ui.installBtn.hidden = !canInstall;
+  ui.uninstallBtn.hidden = !ours || busy;
+  ui.restoreBtn.hidden = !ours || busy;
+  ui.backupBtn.hidden = !state.cardId || busy;
+  ui.presetSelect.disabled = !canInstall;
+  ui.rulesLabel.hidden = !(preset && preset.files && preset.files.genericRules);
+  const needSummary = !!(canInstall && bare.summary && bare.summary.found);
+  ui.summaryBox.hidden = !needSummary;
+  ui.summaryFound.textContent = needSummary ? `检查到：${bare.summary.findings.filter(f => f.confidence === 'high').map(f => f.name).join('、')}` : '';
+  if (busy) ui.installWhy.textContent = '正在处理，请稍等…';
+  else if (!state.cardId) ui.installWhy.textContent = '选中一张角色卡后才能安装。';
+  else if (ours) ui.installWhy.textContent = `这是本插件的副本${state.inspection.installed.mvuPreset ? `，现在装的是「${state.inspection.installed.mvuPreset}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
+  else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。';
+  else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。点安装后会复制一份，原卡不动。';
 }
+
+// ───────── 第二步：安装 / 撤回 / 备份 / 还原 ─────────
+let busy = false;
+async function post(url, body) {
+  const res = await fetch(url, { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(body), cache: 'no-cache' });
+  if (!res.ok) throw new Error(`酒馆没有接受这次请求（${url}，状态 ${res.status}）`);
+  const text = await res.text();
+  try { return JSON.parse(text); } catch { return text; }
+}
+const io = {
+  post,
+  async readFile(path) {
+    const res = await fetch(new URL(path, BASE));
+    if (!res.ok) throw new Error(`没能读到插件自带的文件：${path}`);
+    return res.text();
+  },
+};
+async function confirmBox(lines) {
+  const c = ctx();
+  if (typeof c.callGenericPopup === 'function' && c.POPUP_TYPE) {
+    const box = el('div', 'mvk-confirm');
+    for (const t of lines) box.append(el('p', '', t));
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM);
+    return r === true || r === (c.POPUP_RESULT ? c.POPUP_RESULT.AFFIRMATIVE : 1);
+  }
+  return typeof globalThis.confirm === 'function' ? !!globalThis.confirm(lines.join('\n')) : false;
+}
+function showResult(title, notes) {
+  ui.result.replaceChildren(el('div', 'mvk-con-h', title), ...notes.map(t => el('div', 'mvk-con-line', `· ${t}`)));
+}
+function saveFile(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = el('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const backupName = (avatar, now) => `存档插件备份-${String(avatar).replace(/\.png$/i, '')}-${now.slice(0, 19).replace(/[:T]/g, '')}.json`;
+/** 写完卡以后：让酒馆重新读角色列表和世界书列表，再刷新控制台 */
+async function afterWrite() {
+  const c = ctx();
+  try { if (typeof c.getCharacters === 'function') await c.getCharacters(); } catch (e) { console.debug(LOG, e); }
+  try { if (typeof c.updateWorldInfoList === 'function') await c.updateWorldInfoList(); } catch (e) { console.debug(LOG, e); }
+}
+async function guarded(work) {
+  if (busy) return;
+  busy = true;
+  renderConsole();
+  let wrote = false;
+  try { wrote = (await work()) === true; } catch (e) {
+    wrote = true; // 出错时不知道写到哪一步，也让酒馆重新读一遍
+    console.error(LOG, e);
+    showResult('没有成功', [e.message || String(e)]);
+    toast('error', e.message || String(e));
+  } finally {
+    busy = false;
+    if (wrote) await afterWrite();
+    await refreshAll();
+  }
+}
+
+const doInstall = () => guarded(async () => {
+  const avatar = state.cardId;
+  const presetId = ui.presetSelect.value;
+  if (!avatar || !presetId) return false;
+  const pre = await previewInstall(io, { avatar, presetId });
+  if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
+  const summaryMode = pre.needSummaryMode ? ui.summarySelect.value : '';
+  if (pre.needSummaryMode && !summaryMode) throw new Error('这张卡自带摘要 / 总结功能，请先在上面选好怎么处理，再点安装。');
+  const label = MVU_PRESETS[presetId].label;
+  const yes = await confirmBox([
+    pre.reinstall ? `要在副本「${state.card.name}」上重装预设「${label}」吗？` : `要给「${state.card.name}」装上预设「${label}」吗？`,
+    pre.reinstall ? '会先去掉上次装的，再装这一套。' : '原卡不会被改动：酒馆会先复制一份，所有改动都只落在副本上。',
+    ...pre.check.warnings,
+  ]);
+  if (!yes) return false;
+  const now = new Date().toISOString();
+  const r = await installPreset(io, { avatar, presetId, withRules: !!ui.rulesToggle.checked, summaryMode, now });
+  const c = ctx();
+  const notes = [...r.notes];
+  // 卡自带的正则要按卡放行才会生效；副本是新卡，不在名单里
+  if (!Array.isArray(c.extensionSettings.character_allowed_regex)) c.extensionSettings.character_allowed_regex = [];
+  if (!c.extensionSettings.character_allowed_regex.includes(r.target)) c.extensionSettings.character_allowed_regex.push(r.target);
+  notes.push('已经允许副本使用卡自带的正则（否则折叠变量块的三条正则不生效）。');
+  notes.push('第一次打开副本时，酒馆助手会问要不要启用这张卡自带的脚本，请选启用；没有弹窗的话，到酒馆助手的脚本库里把「角色脚本」打开。');
+  if (r.duplicatedFrom) {
+    const all = profiles();
+    if (settings.getProfile(all, r.duplicatedFrom)) settings.copyProfile(all, r.duplicatedFrom, r.target, { cardName: r.targetName, now });
+  } else notes.push('这张卡正开着的话，请刷新一下酒馆页面，新的脚本和世界书才会生效。');
+  saveSettings();
+  if (ui.backupToggle.checked) { saveFile(backupName(r.target, now), JSON.stringify(r.backup, null, 2)); notes.push('备份文件已交给浏览器下载。'); }
+  showResult(`装好了：预设「${label}」`, notes);
+  toast('success', r.duplicatedFrom ? '装好了。改的是复制出来的副本，原卡没动。' : '重装好了。');
+  return true;
+});
+
+const doUninstall = () => guarded(async () => {
+  if (!state.cardId) return false;
+  const yes = await confirmBox([`要撤回副本「${state.card.name}」上的预设吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
+  if (!yes) return false;
+  const r = await uninstallPreset(io, { avatar: state.cardId });
+  showResult('撤回好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);
+  toast('success', '撤回好了。');
+  return true;
+});
+
+const doExportBackup = () => guarded(async () => {
+  if (!state.cardId) return false;
+  const now = new Date().toISOString();
+  const backup = await exportBackup(io, { avatar: state.cardId, now });
+  saveFile(backupName(state.cardId, now), JSON.stringify(backup, null, 2));
+  showResult('备份文件已交给浏览器下载', ['里面是这张卡的世界书、正则、脚本三块（不含本插件加的内容）。导出不会改卡。']);
+  return false;
+});
+
+function pickFile() {
+  return new Promise(resolve => {
+    const input = el('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.addEventListener('change', () => resolve(input.files && input.files[0] ? input.files[0] : null));
+    input.addEventListener('cancel', () => resolve(null));
+    input.click();
+  });
+}
+const doRestore = () => guarded(async () => {
+  if (!state.cardId) return false;
+  const file = await pickFile();
+  if (!file) return false;
+  let backup;
+  try { backup = JSON.parse(await file.text()); } catch { throw new Error('这个文件不是合法的备份（读不出 JSON）。'); }
+  const yes = await confirmBox([`要用备份「${file.name}」还原副本「${state.card.name}」吗？`, '这张副本的世界书、正则、脚本三块会换成备份里的样子，本插件的安装记录会去掉。']);
+  if (!yes) return false;
+  let r;
+  try { r = await restoreFromBackup(io, { avatar: state.cardId, backup }); } catch (e) {
+    if (e.code !== 'other-card') throw e;
+    if (!await confirmBox([e.message, '仍然要用它还原当前这张副本吗？'])) return false;
+    r = await restoreFromBackup(io, { avatar: state.cardId, backup, force: true });
+  }
+  showResult('还原好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);
+  toast('success', '还原好了。');
+  return true;
+});
 
 function onPanelToggle() {
   if (!state.cardId) return;

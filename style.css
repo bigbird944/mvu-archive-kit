@@ -13,3 +13,8 @@
 .mvk-console .mvk-con-preset { margin: 4px 0; }
 .mvk-console .mvk-con-preset > summary { cursor: pointer; }
 .mvk-console [hidden], #mvu-archive-kit-menu[hidden] { display: none !important; }
+.mvk-console .mvk-con-select { width: 100%; margin: 4px 0; }
+.mvk-console .mvk-con-result { margin: 6px 0; }
+.mvk-console .mvk-con-result:empty { display: none; }
+.mvk-confirm { text-align: left; }
+.mvk-confirm p { margin: 6px 0; overflow-wrap: anywhere; }
