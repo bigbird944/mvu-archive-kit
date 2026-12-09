@@ -90,7 +90,7 @@ export function inspectCard(card, { statData, extraEntries } = {}) {
   return {
     name: str(card && card.data && card.data.name) || str(card && card.name),
     hasMvu,
-    installed: isObj(meta) && meta.installed === true ? { version: str(meta.version), injectedAt: str(meta.injectedAt), summaryMode: str(meta.summaryMode) } : null,
+    installed: isObj(meta) && meta.installed === true ? { version: str(meta.version), injectedAt: str(meta.injectedAt), summaryMode: str(meta.summaryMode), mvuPreset: str(meta.mvuPreset) } : null,
     summary: {
       found: findings.some(f => f.confidence === 'high'),
       maybe: findings.some(f => f.confidence === 'low'),
@@ -169,7 +169,15 @@ export function removeInjection(card) {
     book.entries = book.entries.filter(e => !isOurEntry(e));
     for (const e of book.entries) if (isObj(e) && offEntries.has(entryRef(e))) e.enabled = true;
   }
+  // 原卡里本来没有、由插件新建的区域：撤回时整个删掉，免得留下空壳（撤回后要和原卡一模一样）
+  const made = isObj(meta.created) ? meta.created : {};
+  if (made.tavernHelper && isObj(ext.tavern_helper) && Object.keys(ext.tavern_helper).every(k => k === 'scripts')
+    && !(Array.isArray(ext.tavern_helper.scripts) && ext.tavern_helper.scripts.length)) delete ext.tavern_helper;
+  if (made.regexScripts && Array.isArray(ext.regex_scripts) && !ext.regex_scripts.length) delete ext.regex_scripts;
+  if (made.characterBook && isObj(book) && Object.keys(book).every(k => k === 'name' || k === 'entries')
+    && !book.name && !(Array.isArray(book.entries) && book.entries.length)) delete out.data.character_book;
   delete ext[META_KEY];
+  if (made.extensions && !Object.keys(ext).length) delete out.data.extensions;
   return out;
 }
 
@@ -179,15 +187,29 @@ export function removeInjection(card) {
  *        每个组件可带 role：'summary' 表示它属于「摘要/总结」功能（按 summaryMode 决定装不装）
  * @param summaryMode  'replace-original' | 'keep-original' | 'merge' | ''（原卡没有摘要功能时留空）
  * @param inspection   inspectCard 的结果（用来知道该停用原卡的哪些组件）
+ * @param mvuPreset    组件里带了 MVU 预设（role 为 'mvu'）时，写预设名；只允许用在原本没有 MVU 的卡上
  */
-export function planInjection(card, { components = {}, summaryMode = '', inspection = null, adapterConfig = null, integration = 'standalone', duplicatedFrom = '', now = '' } = {}) {
+export function planInjection(card, { components = {}, summaryMode = '', inspection = null, adapterConfig = null, integration = 'standalone', mvuPreset = '', duplicatedFrom = '', now = '' } = {}) {
   if (!['', 'replace-original', 'keep-original', 'merge'].includes(summaryMode)) throw new Error(`不认识的摘要处理方式：${summaryMode}`);
   const findings = inspection && inspection.summary ? inspection.summary.findings : [];
   if (findings.some(f => f.confidence === 'high') && !summaryMode) {
     throw new Error('原卡自带摘要/总结功能，需要先选择处理方式（停用原卡的 / 保留原卡的 / 两边都保留）');
   }
+  const hasMvuParts = ['scripts', 'regexes', 'entries'].some(k => Array.isArray(components[k]) && components[k].some(c => isObj(c) && c.role === 'mvu'));
+  if (hasMvuParts && !mvuPreset) throw new Error('组件里带了 MVU 预设，但没有写是哪一套（mvuPreset）');
+  if (mvuPreset && !hasMvuParts) throw new Error(`写了预设「${mvuPreset}」，但组件里没有预设内容`);
+  if (hasMvuParts) {
+    if (!inspection) throw new Error('注入 MVU 预设前需要先检查这张卡');
+    if (inspection.hasMvu) throw new Error('这张卡已经在用 MVU 了，不能再注入预设的 MVU 结构');
+  }
   const out = removeInjection(card);
   out.data ||= {};
+  const created = { // 记下哪些区域原卡里本来没有，撤回时用
+    extensions: !isObj(out.data.extensions),
+    tavernHelper: !isObj(out.data.extensions && out.data.extensions.tavern_helper),
+    regexScripts: !Array.isArray(out.data.extensions && out.data.extensions.regex_scripts),
+    characterBook: !isObj(out.data.character_book),
+  };
   out.data.extensions ||= {};
   const ext = out.data.extensions;
   const wanted = list => (Array.isArray(list) ? list : []).filter(c => isObj(c) && !(summaryMode === 'keep-original' && c.role === 'summary'));
@@ -224,7 +246,7 @@ export function planInjection(card, { components = {}, summaryMode = '', inspect
   ext[META_KEY] = {
     installed: true, version: KIT_VERSION, injectedAt: now, duplicatedFrom, summaryMode,
     scriptIds: scripts.map(s => s.id), regexIds: regexes.map(r => r.id), entryComments: entries.map(e => str(e.comment)),
-    disabled, adapterConfig: clone(adapterConfig), integration,
+    disabled, adapterConfig: clone(adapterConfig), integration, mvuPreset, created,
   };
   return {
     card: out,

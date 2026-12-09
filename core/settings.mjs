@@ -4,6 +4,7 @@
 
 import { normalizeConfig } from './core.mjs';
 import { META_KEY } from './cardkit.mjs';
+import { listMvuPresets } from './mvupreset.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -64,9 +65,30 @@ export const SETTING_NOTES = Object.freeze({
       { value: 'merge', label: '融合', note: '两边都保留。目前只是并存，还不会自动把原卡的摘要收进存档。' },
     ],
   },
+  mvuPreset: {
+    label: '给没有 MVU 的卡装上变量结构',
+    note: '可选，默认不装。只在检查到这张卡原本没有 MVU 时出现。会往卡的副本里加入 MVU 本体、一套预设的变量结构、初始变量、更新规则和三条整理显示的正则；撤回时一起去掉。装好后要开新聊天才有变量，第一次打开需要联网加载 MVU。',
+    options: [
+      { value: '', label: '不装', note: '保持原卡的样子，只用本插件的整库备份（第 0 档）。' },
+      // 预设清单只在 mvupreset.mjs 里维护一份；不能装的标 disabled，并在备注里写原因
+      ...listMvuPresets().map(p => ({ value: p.id, label: p.label, note: p.available ? p.note : `${p.note}（${p.blocked}）`, disabled: !p.available })),
+    ],
+  },
+  mvuRules: {
+    label: '附带通用规则（检定、熟练度、升级）',
+    note: '只有「重型」预设有。一份不挑世界观的最小规则：什么时候检定、怎么算、技能怎么涨熟练度、怎么升级。骰子由酒馆每次生成前给出真随机数，不需要额外脚本。卡里或世界书里已经有自己的规则时建议关掉，免得两套规则打架。装上以后也可以随时在世界书里停用那一条。',
+    options: [
+      { value: true, label: '装', note: '默认。' },
+      { value: false, label: '不装', note: '只要变量结构，判定和成长全交给卡自己的规则或模型自由发挥。' },
+    ],
+  },
   fillFields: {
     label: '按预设粒度补足原卡变量字段',
     note: '默认不勾。目前只会列出原卡每组对象还缺哪种字段、缺了会少什么功能，不会改卡。',
+  },
+  update: {
+    label: '版本与更新',
+    note: '打开酒馆页面、插件启动时会自动检查一次有没有新版本，这里显示当前版本号和检查结果。有新版本时可以直接点「更新」，也可以到酒馆自带的扩展管理器里更新，两边效果一样。更新后要刷新页面才生效。',
   },
   scope: {
     label: '保存范围',
@@ -83,7 +105,7 @@ export function describeSetting(key, profile) {
   const out = { key, label: meta.label, note: meta.note, current };
   if (meta.options) {
     out.options = meta.options.map(o => ({
-      value: o.value, label: o.label, note: o.note,
+      value: o.value, label: o.label, note: o.note, disabled: !!o.disabled,
       recommended: Array.isArray(o.recommend) && o.recommend.includes(integration),
     }));
   }

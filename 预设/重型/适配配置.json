@@ -1,0 +1,104 @@
+{
+  "_说明": "预设「重型」配套的适配配置。注入预设后，插件会把这份设为这张卡的适配配置。",
+  "name": "重型（预设）",
+  "collections": [
+    {
+      "id": "角色",
+      "path": "角色",
+      "label": "角色",
+      "nameField": "",
+      "aliasField": "别名",
+      "ownerField": "",
+      "presence": { "field": "在场", "absentValues": [false] },
+      "keepRounds": 3,
+      "matchKey": true,
+      "recallFields": ["别名", "立场", "所属势力", "身份", "等级", "好感度", "信任度", "态度", "状态", "位置", "最后互动", "性格", "外貌"]
+    },
+    {
+      "id": "群体",
+      "path": "群体",
+      "label": "群体",
+      "nameField": "",
+      "aliasField": "别名",
+      "ownerField": "归属",
+      "presence": { "field": "状况", "absentValues": ["全灭", "解散"] },
+      "keepRounds": 3,
+      "matchKey": true,
+      "recallFields": ["类型", "归属", "人数", "实力", "位置", "状况", "描述"]
+    },
+    {
+      "id": "势力",
+      "path": "势力",
+      "label": "势力",
+      "nameField": "",
+      "aliasField": "别名",
+      "ownerField": "",
+      "presence": { "field": "状态", "absentValues": ["已解散", "已合并"] },
+      "keepRounds": 3,
+      "matchKey": true,
+      "recallFields": ["定位", "实力", "首领", "声望", "态度", "状态", "描述"]
+    },
+    {
+      "id": "地点",
+      "path": "地点",
+      "label": "地点",
+      "nameField": "",
+      "aliasField": "别名",
+      "ownerField": "",
+      "presence": { "field": "状态", "absentValues": ["已消失"] },
+      "keepRounds": 3,
+      "matchKey": true,
+      "recallFields": ["上级", "层级", "归属", "危险", "状态", "描述"]
+    },
+    {
+      "id": "据点",
+      "path": "据点",
+      "label": "据点",
+      "nameField": "",
+      "aliasField": "别名",
+      "ownerField": "",
+      "presence": null,
+      "matchKey": true,
+      "recallFields": ["类型", "所在地", "归属", "状况", "描述"]
+    },
+    {
+      "id": "载具",
+      "path": "载具",
+      "label": "载具",
+      "nameField": "",
+      "aliasField": "别名",
+      "ownerField": "归属",
+      "presence": null,
+      "matchKey": true,
+      "recallFields": ["类型", "归属", "所在地", "状况", "描述"]
+    },
+    {
+      "id": "任务",
+      "path": "任务",
+      "label": "任务",
+      "nameField": "",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": { "field": "状态", "absentValues": ["已完成", "已失败", "已放弃"] },
+      "keepRounds": 3,
+      "matchKey": true,
+      "recallFields": ["类型", "委托方", "目标", "奖励", "进度", "状态"]
+    },
+    {
+      "id": "情报",
+      "path": "情报",
+      "label": "情报",
+      "nameField": "",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": { "field": "时效", "absentValues": ["已过期"] },
+      "keepRounds": 3,
+      "matchKey": false,
+      "recallFields": ["类别", "来源", "可信度", "时效", "内容"]
+    }
+  ],
+  "snapshotKeep": 3,
+  "backupInterval": 20,
+  "backupKeep": 5,
+  "recall": { "limit": 5, "minNameLength": 2, "maxChars": 600 }
+}

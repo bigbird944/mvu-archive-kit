@@ -1,6 +1,6 @@
 // MVU 变量库管理插件 · 核心（v0.3）
 // 纯逻辑：不碰 SillyTavern、不碰网络、不调用模型。外壳负责监听事件、读写变量、保存仓库。
-// 规格见 ../插件规格书.md。所有函数处理的 before / after / variables 都是 stat_data 本身。
+// 规格见 插件规格书.md。所有函数处理的 before / after / variables 都是 stat_data 本身。
 
 export const CORE_VERSION = '0.4.0';
 

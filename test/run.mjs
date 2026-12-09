@@ -1,6 +1,8 @@
-// 离线测试：node 插件/test/run.mjs
+// 离线测试：node test/run.mjs
 // 不依赖 SillyTavern、不联网。模拟「一层楼一次变量更新」的过程，检查核心与 AI 助手模块。
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as core from '../core/core.mjs';
@@ -8,6 +10,8 @@ import * as ai from '../core/assistant.mjs';
 import * as view from '../ui/viewer-data.mjs';
 import * as kit from '../core/cardkit.mjs';
 import * as set from '../core/settings.mjs';
+import * as mvu from '../core/mvupreset.mjs';
+import * as upd from '../core/updater.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -576,6 +580,236 @@ await test('设置：没保存过时，采用卡里自带的那份（换设备�
   set.saveProfile(p, 'new.png', { config: { collections: [] } });
   eq(set.resolveProfile(p, 'new.png', card).source, 'saved', '保存过的优先');
   eq(set.resolveProfile(p, 'other.png', sampleCard()).source, 'none', '都没有');
+});
+
+// ───────── v0.4：给非 MVU 卡注入预设的 MVU 结构 ─────────
+const plugin = p => join(here, '..', p);
+const readPreset = id => {
+  const f = mvu.MVU_PRESETS[id].files;
+  const read = x => (x === null ? null : typeof x === 'string'
+    ? readFileSync(plugin(x), 'utf8') : mvu.extractCodeBlock(readFileSync(plugin(x.path), 'utf8'), x.extract));
+  return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, read(v)]));
+};
+const plainCard = () => ({ name: '无变量卡', data: { name: '无变量卡',
+  character_book: { name: '书', entries: [{ id: 0, comment: '世界观', content: '小镇。', enabled: true, keys: ['小镇'] }] },
+  extensions: { regex_scripts: [{ id: 'r1', scriptName: '美化', findRegex: '/x/g', disabled: false }] } } });
+
+await test('MVU 预设「简易」：文件齐全，结构、初始变量、规则、适配配置互相对得上', async () => {
+  const files = readPreset('简易');
+  const tmp = join(tmpdir(), `mvk-schema-${process.pid}.mjs`);
+  writeFileSync(tmp, files.schema);
+  try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe' }); } finally { unlinkSync(tmp); }
+  const top = /const Schema = z\.object\(\{([\s\S]*?)\n\}\)\.prefault/.exec(files.schema)[1];
+  const topKeys = [...top.matchAll(/^\s{2}([^\s:,})]+)\s*[:,]/gm)].map(m => m[1]);
+  const init = JSON.parse(files.initVar);
+  eq(topKeys, Object.keys(init), '初始变量的顶层和结构一致');
+  for (const f of ['别名', '身份', '与主角关系', '好感', '状态', '位置', '在场', '描述', '数量', '归属', '进度', '近期事件']) {
+    ok(files.schema.includes(`${f}:`) || files.schema.includes(`${f},`), `结构里有「${f}」`);
+    ok(files.updateRules.includes(f), `更新规则里提到「${f}」`);
+  }
+  const checked = ai.validateConfig(JSON.parse(files.adapter), init);
+  ok(checked.ok, `适配配置合格：${(checked.errors || []).join('；')}`);
+  ok(files.schema.includes(mvu.PINNED.mvuZod), '结构适配器用的是固定版本');
+});
+
+await test('MVU 预设：组装出的组件带记号、条目位置正确、正则行为正确', () => {
+  const built = mvu.buildMvuComponents('简易', readPreset('简易'));
+  const { scripts, regexes, entries } = built.components;
+  ok([...scripts, ...regexes].every(c => c.id.startsWith('mvk-') && c.role === 'mvu'), '编号带 mvk- 前缀，标为 MVU 预设');
+  eq(scripts.map(s => s.id), ['mvk-mvu-schema', 'mvk-mvu-runtime'], '先注册结构，再加载 MVU');
+  ok(scripts[1].content.includes(mvu.PINNED.mvuBundle), 'MVU 本体用固定版本');
+  eq(entries.map(e => [e.comment, e.enabled, e.extensions.depth]), [
+    ['[InitVar][存档插件]初始变量', false, 0], ['[存档插件]当前变量', true, 2],
+    ['[mvu_update][存档插件]变量更新规则', true, 1], ['[mvu_update][存档插件]变量输出格式', true, 0]], '初始变量条目停用；其余按深度插入');
+  eq(JSON.parse(entries[0].content).主角.生命, { 当前: 100, 上限: 100 }, '初始变量原样写入');
+  eq(built.adapterConfig.collections.map(c => c.id), ['角色', '物品', '任务'], '带上配套的适配配置');
+  const re = id => { const r = regexes.find(x => x.id === id); const m = /^\/([\s\S]*)\/([a-z]*)$/.exec(r.findRegex); return [new RegExp(m[1], m[2]), r]; };
+  const done = '正文。\n<UpdateVariable>\n<Analysis>好感+5</Analysis>\n<JSONPatch>[{"op":"delta","path":"/角色/艾莉娅/好感","value":5}]</JSONPatch>\n</UpdateVariable>';
+  const half = '正文。\n<UpdateVariable>\n<Analysis>还在写';
+  const [fold, foldR] = re('mvk-mvu-fold');
+  ok(foldR.markdownOnly && !foldR.promptOnly && done.replace(fold, foldR.replaceString).includes('<details><summary>变量更新</summary>'), '显示时折叠完整的更新块');
+  eq(half.replace(fold, foldR.replaceString), half, '没写完的不归折叠管');
+  const [pend, pendR] = re('mvk-mvu-pending');
+  eq(half.replace(pend, pendR.replaceString), '正文。\n<details><summary>变量更新中…</summary></details>', '没写完的显示「更新中」');
+  eq(done.replace(pend, pendR.replaceString), done, '写完的不归「更新中」管');
+  const [strip, stripR] = re('mvk-mvu-strip');
+  ok(stripR.promptOnly && !stripR.markdownOnly, '这条只作用于发给模型的内容');
+  eq([done.replace(strip, ''), half.replace(strip, '')], ['正文。\n', '正文。\n'], '发给模型时去掉更新块（含没写完的）');
+});
+
+await test('MVU 预设：只给没有 MVU 的卡装；装上、撤回都不伤原卡', () => {
+  const original = deepFreeze(plainCard());
+  const inspection = kit.inspectCard(original);
+  eq(inspection.hasMvu, false, '原卡没有 MVU');
+  eq(mvu.checkMvuInjection(inspection, '简易'), { ok: true, reasons: [], warnings: [] }, '可以装');
+  const built = mvu.buildMvuComponents('简易', readPreset('简易'));
+  const parts = { scripts: [...sampleParts().scripts, ...built.components.scripts], regexes: built.components.regexes, entries: built.components.entries };
+  const r = kit.planInjection(original, { components: parts, inspection, mvuPreset: '简易', adapterConfig: built.adapterConfig });
+  eq(r.changes.added, { scripts: 4, regexes: 3, entries: 4 }, '插件组件和 MVU 预设一起装上');
+  eq(r.card.data.character_book.entries[0], plainCard().data.character_book.entries[0], '原有条目不动');
+  eq(kit.inspectCard(r.card).installed.mvuPreset, '简易', '安装记录里写明预设');
+  eq(kit.removeInjection(r.card), plainCard(), '撤回后与原卡完全一致');
+  const bare = () => ({ name: '空白卡', data: { name: '空白卡' } });
+  const bareInfo = kit.inspectCard(bare());
+  const rb = kit.planInjection(bare(), { components: parts, inspection: bareInfo, mvuPreset: '简易' });
+  ok(rb.card.data.character_book.entries.length === 4 && rb.card.data.extensions.tavern_helper.scripts.length === 4, '空白卡也能装');
+  eq(kit.removeInjection(rb.card), bare(), '空白卡撤回后不留空壳（世界书、脚本区、正则区、扩展区都是插件新建的）');
+  const again = kit.planInjection(rb.card, { components: parts, inspection: bareInfo, mvuPreset: '简易' });
+  eq(kit.removeInjection(again.card), bare(), '重复安装后撤回，同样不留空壳');
+  let msg = '';
+  try { kit.planInjection(original, { components: parts, inspection }); } catch (e) { msg = e.message; }
+  ok(msg.includes('mvuPreset'), '带了预设内容却没写是哪一套：拒绝');
+  const mvuCard = sampleCard();
+  const mvuInfo = kit.inspectCard(mvuCard);
+  const no = mvu.checkMvuInjection(mvuInfo, '简易');
+  ok(!no.ok && no.reasons[0].includes('已经在用 MVU'), '已有 MVU 的卡：检查不通过');
+  msg = '';
+  try { kit.planInjection(mvuCard, { components: parts, inspection: mvuInfo, mvuPreset: '简易', summaryMode: 'merge' }); } catch (e) { msg = e.message; }
+  ok(msg.includes('已经在用 MVU'), '已有 MVU 的卡：注入时也拒绝');
+});
+
+await test('MVU 预设「通用骨架」：能组装，但缺「自动分配编号」时默认不让装', () => {
+  const built = mvu.buildMvuComponents('通用骨架', readPreset('通用骨架'));
+  const schema = built.components.scripts[0].content;
+  ok(schema.includes(mvu.PINNED.mvuZod) && !/tavern_resource\/dist/.test(schema), '参考规范里没固定版本的地址被换成固定版本');
+  eq(built.components.entries.map(e => e.comment).slice(-1), ['[mvu_plot][存档插件]变化块输出规则'], '多一条给正文模型的变化块规则');
+  ok(built.notes.some(n => n.includes('额外模型')), '提示需要打开额外模型更新');
+  const info = kit.inspectCard(plainCard());
+  const c = mvu.checkMvuInjection(info, '通用骨架');
+  ok(!c.ok && c.reasons[0].includes('自动分配编号'), '默认不让装');
+  const forced = mvu.checkMvuInjection(info, '通用骨架', { acceptMissing: true });
+  ok(forced.ok && forced.warnings.length === 1, '明确接受时改为警告');
+  let msg = '';
+  try { mvu.buildMvuComponents('简易', { ...readPreset('简易'), schema: '// 空' }); } catch (e) { msg = e.message; }
+  ok(msg.includes('registerMvuSchema'), '结构文件不对时拒绝组装');
+  msg = '';
+  try { mvu.buildMvuComponents('不存在', {}); } catch (e) { msg = e.message; }
+  ok(msg.includes('不认识'), '不认识的预设');
+});
+
+await test('MVU 预设「重型」：文件齐全，结构、初始变量、规则、适配配置互相对得上，可以装', async () => {
+  const files = readPreset('重型');
+  const tmp = join(tmpdir(), `mvk-schema-heavy-${process.pid}.mjs`);
+  writeFileSync(tmp, files.schema);
+  try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe' }); } finally { unlinkSync(tmp); }
+  const top = /const Schema = z\.object\(\{([\s\S]*?)\n\}\)\.prefault/.exec(files.schema)[1];
+  const topKeys = [...top.matchAll(/^\s{2}([^\s:,})]+)\s*[:,]/gm)].map(m => m[1]);
+  const init = JSON.parse(files.initVar);
+  eq(topKeys, Object.keys(init), '初始变量的顶层和结构一致');
+  for (const k of topKeys) ok(files.updateRules.includes(`【${k}】`), `更新规则里有【${k}】一节`);
+  const adapter = JSON.parse(files.adapter);
+  const checked = ai.validateConfig(adapter, init);
+  ok(checked.ok, `适配配置合格：${(checked.errors || []).join('；')}`);
+  for (const c of adapter.collections) {
+    for (const f of [c.aliasField, c.ownerField, c.presence && c.presence.field, ...c.recallFields].filter(Boolean)) {
+      ok(files.schema.includes(`${f}:`), `适配配置「${c.id}」用到的字段「${f}」在结构里`);
+    }
+  }
+  ok(files.schema.includes(mvu.PINNED.mvuZod), '结构适配器用的是固定版本');
+  for (const [name, text] of [['重型', files.updateRules], ['简易', readPreset('简易').updateRules]]) {
+    for (const must of ['先用 insert', '实际到了新地方', '本人在场', '加减 1~3', '不要因为好感', '约定']) ok(text.includes(must), `「${name}」的更新规则写明：${must}`);
+  }
+  ok(mvu.OUTPUT_FORMAT.includes('不要用 move') && mvu.OUTPUT_FORMAT.includes('都要有对应的修改'), '输出格式限定四种操作，分析与修改要对得上');
+  const built = mvu.buildMvuComponents('重型', files);
+  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length], [2, 3, 5], '比基础预设多一条通用规则');
+  const plain = mvu.buildMvuComponents('重型', files, { withRules: false });
+  eq([plain.components.entries.length, plain.hasRules, built.hasRules], [4, false, true], '通用规则可以不装');
+  const rules = built.components.entries.find(e => e.comment === '[存档插件]通用规则');
+  ok(rules && rules.enabled && rules.role === 'mvu', '通用规则是一条独立的世界书条目，随预设一起撤回');
+  eq((rules.content.match(/\{\{roll:1d20\}\}/g) || []).length, 20, '每轮一池二十个骰子，用酒馆的宏，不需要脚本');
+  ok(rules.content.includes('[' + Array(20).fill('{{roll:1d20}}').join(', ') + ']'), '骰池写成一个方括号列表');
+  const tiers = /const 熟练度档 = \[([^\]]+)\]/.exec(files.schema)[1].replace(/['\s]/g, '').split(',');
+  ok(tiers.every(t => rules.content.includes(t) && files.updateRules.includes(t)), '规则里的熟练度档位和结构一致');
+  for (const f of ['熟练度', '经验', '升级所需', '属性点', '等级', '资源', '好感度', '信任度', '声望', '状态效果']) {
+    ok(rules.content.includes(f) && files.schema.includes(`${f}:`), `通用规则提到的「${f}」在结构里`);
+  }
+  for (const gone of ['位阶', '驻扎', '乘员', '耐久', '探索度', '完整度', '护盾', '士气', '回合', '层数', '冷却']) {
+    ok(!new RegExp(`^\\s*${gone}:`, 'm').test(files.schema), `结构里不再有要靠脚本维护的「${gone}」`);
+  }
+  const info = kit.inspectCard(plainCard());
+  eq(mvu.checkMvuInjection(info, '重型'), { ok: true, reasons: [], warnings: [] }, '可以装');
+  const r = kit.planInjection(plainCard(), { components: built.components, inspection: info, mvuPreset: '重型', adapterConfig: built.adapterConfig });
+  eq(kit.removeInjection(r.card), plainCard(), '注入再撤回与原卡一致');
+});
+
+await test('MVU 预设：四套方案都在清单里；等授权的两套只占位、不能装', () => {
+  const list = mvu.listMvuPresets();
+  eq(list.map(p => [p.id, p.available]), [['简易', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', false]], '清单与可用状态');
+  const info = kit.inspectCard(plainCard());
+  for (const id of ['UniPhone', '联动']) {
+    const c = mvu.checkMvuInjection(info, id, { acceptMissing: true });
+    ok(!c.ok && c.reasons[0].includes('授权'), `「${id}」强行也不能装`);
+    let msg = '';
+    try { mvu.buildMvuComponents(id, {}); } catch (e) { msg = e.message; }
+    ok(msg.includes('授权'), `「${id}」不能组装`);
+  }
+  const d = set.describeSetting('mvuPreset', null);
+  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['简易', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', true]], '控制台选项跟着清单走');
+  ok(d.options.filter(o => o.disabled).every(o => /授权|还没实现/.test(o.note)), '不能装的选项写明原因');
+});
+
+// ───────── 更新检查 ─────────
+const fakeFetch = routes => {
+  const calls = [];
+  const fn = async (url, init = {}) => {
+    calls.push({ url, body: init.body ? JSON.parse(init.body) : null, headers: init.headers || {} });
+    const r = routes[url];
+    if (r === undefined) throw new Error('网络不通');
+    const v = typeof r === 'function' ? r() : r;
+    return { ok: !v.status || v.status < 400, status: v.status || 200, json: async () => v.json, text: async () => v.text || '' };
+  };
+  fn.calls = calls;
+  return fn;
+};
+const RAW = 'https://raw.githubusercontent.com/bigbird944/mvu-archive-kit/main/manifest.json';
+const verData = over => ({ json: { currentBranchName: 'main', currentCommitHash: 'abcdef1234567890', isUpToDate: true, remoteUrl: 'https://github.com/bigbird944/mvu-archive-kit.git', ...over } });
+
+await test('更新检查：版本号比较、认扩展文件夹名、拼 GitHub 地址', () => {
+  eq([upd.compareVersions('0.10.0', '0.9.9'), upd.compareVersions('v0.4', '0.4.0'), upd.compareVersions('0.4.0', '0.4.1')], [1, 0, -1], '按数字比，不按文字比');
+  eq(upd.extensionNameFromUrl('http://127.0.0.1:8000/scripts/extensions/third-party/mvu-archive-kit/index.js'), '/mvu-archive-kit', '从脚本地址认出文件夹名');
+  eq(upd.extensionNameFromUrl('http://x/other.js'), '', '认不出就给空');
+  eq([upd.rawFileUrl('https://github.com/bigbird944/mvu-archive-kit.git', 'main'), upd.rawFileUrl('git@github.com:bigbird944/mvu-archive-kit', 'main'), upd.rawFileUrl('https://gitee.com/a/b', 'main')], [RAW, RAW, ''], '只认 GitHub');
+});
+
+await test('更新检查：已是最新、有新版本、没法判断三种结果；打开页面只查一次', async () => {
+  const mk = (routes, extra) => { const f = fakeFetch(routes); return [f, upd.createUpdater({ fetchFn: f, getHeaders: () => ({ 'X-CSRF-Token': 't' }), extensionName: '/mvu-archive-kit', currentVersion: '0.4.0', ...extra })]; };
+  const [f1, u1] = mk({ '/api/extensions/version': verData() });
+  const a = await u1.checkOnce();
+  eq([a.status, a.commit, a.currentVersion], ['latest', 'abcdef1', '0.4.0'], '已是最新，带版本号和提交号');
+  await u1.checkOnce();
+  eq(f1.calls.length, 1, '同一次页面加载只查一次');
+  eq([f1.calls[0].body, f1.calls[0].headers['X-CSRF-Token']], [{ extensionName: '/mvu-archive-kit', global: false }, 't'], '请求内容与酒馆自己的写法一致，带上令牌');
+  await u1.recheck();
+  eq(f1.calls.length, 2, '手动重新检查会再查');
+  const [, u2] = mk({ '/api/extensions/version': verData({ isUpToDate: false }), [RAW]: { json: { version: '0.5.0' } } });
+  const b = await u2.check();
+  eq([b.status, b.latestVersion], ['available', '0.5.0'], '有新版本，读到最新版本号');
+  ok(b.message.includes('0.5.0') && b.message.includes('0.4.0') && b.message.includes('扩展管理器'), '提示里有新旧版本号和两种更新办法');
+  const [, u3] = mk({ '/api/extensions/version': verData({ isUpToDate: false }) });
+  const c = await u3.check();
+  eq([c.status, c.latestVersion], ['available', ''], '读不到最新版本号（比如仓库是私有的）也照样提示有更新');
+  const [f4, u4] = mk({ '/api/extensions/version': verData({ isUpToDate: false }) }, { fetchLatestVersion: false });
+  await u4.check();
+  eq(f4.calls.length, 1, '关掉以后不去访问 GitHub');
+  const [, u5] = mk({ '/api/extensions/version': { json: { currentBranchName: '', currentCommitHash: '', isUpToDate: true, remoteUrl: '' } } });
+  const d = await u5.check();
+  ok(d.status === 'unknown' && d.ok && d.message.includes('手动'), '不是用 git 装的：说明没法自动更新');
+  const [, u6] = mk({});
+  const e = await u6.check();
+  ok(!e.ok && e.status === 'unknown' && e.message.includes('0.4.0'), '网络不通：报失败，仍显示当前版本号');
+});
+
+await test('更新检查：直接更新、已是最新、没有权限', async () => {
+  const mk = routes => upd.createUpdater({ fetchFn: fakeFetch(routes), extensionName: '/mvu-archive-kit', currentVersion: '0.4.0' });
+  const a = await mk({ '/api/extensions/update': { json: { shortCommitHash: '1234567', isUpToDate: false } } }).update();
+  ok(a.ok && a.updated && a.message.includes('1234567') && a.message.includes('刷新'), '更新成功，提示刷新');
+  const b = await mk({ '/api/extensions/update': { json: { shortCommitHash: 'abcdef1', isUpToDate: true } } }).update();
+  ok(b.ok && !b.updated, '本来就是最新');
+  const c = await mk({ '/api/extensions/update': { status: 403, text: 'Forbidden' } }).update();
+  ok(!c.ok && c.message.includes('管理员') && c.message.includes('扩展管理器'), '没有权限时说明原因和另一条路');
+  let msg = '';
+  try { upd.createUpdater({ fetchFn: async () => ({}) }); } catch (e) { msg = e.message; }
+  ok(msg.includes('文件夹名'), '缺少扩展文件夹名时拒绝');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);
