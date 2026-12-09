@@ -7,7 +7,11 @@
 //   1. 从不改原卡。给一张没装过的卡安装时，先让酒馆复制一份，只改副本；已经是本插件副本的卡才会原地重装 / 撤回 / 还原。
 //   2. 酒馆里真正生效的世界书是卡绑定的独立世界书文件，不是卡内嵌的那份；而副本和原卡绑的是同一本。
 //      所以不往那本里写，而是给副本单独建一本（原条目 + 插件条目）并绑到副本上；撤回时删掉这本、把绑定改回去。
-//   3. 副本和原卡同名，为了分得清，在副本的「角色版本」一栏加上标记；不改卡名（卡名会进提示词）。
+//   3. 酒馆每次保存角色（改收藏、改描述等都会触发）时，会把卡绑定的那本世界书整本抄进卡内嵌的世界书，连名字一起。
+//      所以副本的内嵌世界书迟早会变成「名字是插件那本、内容是原条目 + 插件条目」。撤回时必须把它也改回去，
+//      否则酒馆看到「卡里有一本没导入的内嵌世界书」，会弹窗问要不要导入，一点就又建出一本同名的空世界书。
+//      做法：安装时记下原卡有没有内嵌世界书、叫什么（shell.hadBook / bookName），撤回和还原时照着恢复。
+//   4. 副本和原卡同名，为了分得清，在副本的「角色版本」一栏加上标记；不改卡名（卡名会进提示词）。
 //
 // 依据（都只读了源码，未在真实酒馆里验证）：SillyTavern 1.18.0 的 src/endpoints/characters.js、worldinfo.js、src/util.js，
 //   public/scripts/world-info.js 的 convertCharacterBook；ST-UniPhone 提交 54bf570 的 injectIntoCharacter（同样的世界书做法）。
@@ -225,9 +229,6 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   for (const [k, path] of Object.entries(preset.files || {})) files[k] = await io.readFile(path);
   const built = buildMvuComponents(presetId, files, { withRules });
 
-  if (isObj(pre.card.data.character_book) && !(isObj(pre.card.data.character_book.extensions) && Array.isArray(pre.card.data.character_book.entries))) {
-    throw new Error('这张卡内嵌的世界书格式不完整（缺 extensions 或 entries），酒馆不会接受对它的修改。请先在酒馆里打开这张卡的世界书保存一次，再来安装。');
-  }
   // 到这里为止没有改过任何东西。下面开始写。
   let target = avatar;
   let duplicatedFrom = '';
@@ -250,6 +251,12 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   const worldName = (oldShell && str(oldShell.world)) || worldNameFor(target);
   const versionBefore = oldShell ? (oldShell.versionBefore ?? null) : (typeof card.data.character_version === 'string' ? card.data.character_version : null);
   ext[META_KEY].shell = { world: worldName, previousWorld: pre.world.previousWorld, hadWorldKey: pre.world.hadWorldKey, versionBefore };
+  // 原卡有没有内嵌世界书、叫什么。重装时沿用第一次记下的；老版本装的副本没记，就保持「不知道」
+  if (!oldShell) Object.assign(ext[META_KEY].shell, { hadBook: isObj(card.data.character_book), bookName: str(card.data.character_book && card.data.character_book.name) });
+  else if ('hadBook' in oldShell) Object.assign(ext[META_KEY].shell, { hadBook: !!oldShell.hadBook, bookName: str(oldShell.bookName) });
+  fixBook(base, oldShell);
+  // 酒馆写卡前会校验内嵌世界书带不带 extensions；被酒馆重新抄过的内嵌世界书没有这一项，补上
+  if (isObj(after.data.character_book) && !isObj(after.data.character_book.extensions)) after.data.character_book.extensions = {};
   ext.world = worldName;
   after.data.character_version = [versionBefore, COPY_LABEL].filter(Boolean).join(' · ');
 
@@ -291,6 +298,22 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   };
 }
 
+/**
+ * 把卡内嵌的世界书恢复成原卡的样子（改的是传进来的卡；插件的条目应当已经去掉）。
+ * 酒馆保存角色时会把绑定的世界书抄进来并改名，见文件开头第 3 条。
+ */
+function fixBook(card, shell) {
+  const book = card && card.data && card.data.character_book;
+  if (!isObj(book)) return;
+  const known = isObj(shell) && 'hadBook' in shell;
+  const renamed = str(book.name).startsWith(WORLD_PREFIX);
+  const empty = !(Array.isArray(book.entries) && book.entries.length);
+  // 原卡本来没有内嵌世界书：整本去掉。老版本装的副本没记这一点，只在「名字是插件起的、里面又是空的」时去掉
+  if (known ? !shell.hadBook : (renamed && empty)) { delete card.data.character_book; return; }
+  if (renamed) book.name = known ? str(shell.bookName) : '';
+  if (!isObj(book.extensions)) book.extensions = {};
+}
+
 /** 把写卡之后的收尾做完：恢复原来的世界书绑定和版本标记（改的是传进来的 after） */
 function restoreShell(after, shell, worldFromBackup) {
   const prev = worldFromBackup !== undefined ? worldFromBackup : (shell ? str(shell.previousWorld) : undefined);
@@ -319,6 +342,7 @@ export async function uninstallPreset(io, { avatar } = {}) {
   const after = removeInjection(card);
   after.data ||= {};
   restoreShell(after, shell);
+  fixBook(after, shell);
   await writeCard(io, avatar, card, after);
   const check = await getCard(io, avatar);
   const left = JSON.stringify([check.data.extensions || null, check.data.character_book || null]).includes(`"${META_KEY}"`)
@@ -335,7 +359,9 @@ export async function uninstallPreset(io, { avatar } = {}) {
 export async function exportBackup(io, { avatar, now = '' } = {}) {
   const card = await getCard(io, avatar);
   const meta = metaOf(card);
-  const backup = makeBackup(meta ? removeInjection(card) : card, { avatar, now });
+  const clean = meta ? removeInjection(card) : card;
+  if (meta) fixBook(clean, meta.shell);
+  const backup = makeBackup(clean, { avatar, now });
   if (meta && isObj(meta.shell)) backup.data.extensions.world = str(meta.shell.previousWorld);
   return backup;
 }
@@ -358,6 +384,7 @@ export async function restoreFromBackup(io, { avatar, backup, force = false } = 
     throw new Error('这份备份里带着本插件的内容（是装好以后从别处导出的），不能用来还原。要恢复原样请用「撤回」。');
   }
   restoreShell(after, shell, bw);
+  fixBook(after, shell);
   await writeCard(io, avatar, card, after);
   const worldDeleted = shell ? await deleteOurWorld(io, shell.world) : false;
   const check = await getCard(io, avatar);

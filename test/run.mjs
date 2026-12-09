@@ -1230,7 +1230,7 @@ await test('安装：复制副本、只改副本、另建世界书；重装不�
   eq(JSON.stringify([t.cards['原卡.png'], t.worlds.原书]), snapshot, '原卡和原卡绑的世界书一个字没变');
   const copy = t.cards['原卡_1.png'];
   const meta = copy.data.extensions[kit.META_KEY];
-  eq([meta.mvuPreset, meta.duplicatedFrom, meta.shell], ['重型', '原卡.png', { world: r.worldName, previousWorld: '原书', hadWorldKey: true, versionBefore: '1.2' }], '安装记录里记着怎么撤回');
+  eq([meta.mvuPreset, meta.duplicatedFrom, meta.shell], ['重型', '原卡.png', { world: r.worldName, previousWorld: '原书', hadWorldKey: true, versionBefore: '1.2', hadBook: true, bookName: '书' }], '安装记录里记着怎么撤回');
   eq([copy.data.extensions.world, copy.data.character_version, copy.data.name], [r.worldName, `1.2 · ${cardio.COPY_LABEL}`, '无变量卡'], '副本绑新世界书、版本栏加标记、卡名不动');
   const w = Object.values(t.worlds[r.worldName].entries);
   eq(w.slice(0, 2).map(e => e.comment), ['人物', '世界观'], '原条目按原来的显示顺序搬过来');
@@ -1276,9 +1276,51 @@ await test('安装：原卡没有绑世界书时用内嵌的那份；撤回后�
   const broken = plainCard();
   delete broken.data.character_book.extensions;
   const t3 = fakeTavern({ cards: { '坏.png': broken } });
-  let msg = '';
-  try { await cardio.installPreset(t3.io, { avatar: '坏.png', presetId: '简易' }); } catch (e) { msg = e.message; }
-  ok(msg.includes('格式不完整') && Object.keys(t3.cards).length === 1, '内嵌世界书本身不合酒馆校验的卡：动手之前拒绝，并说明怎么办');
+  await cardio.installPreset(t3.io, { avatar: '坏.png', presetId: '简易' });
+  ok('extensions' in t3.cards['坏_1.png'].data.character_book, '内嵌世界书缺 extensions 的卡：在副本里补上再写，不会被酒馆的校验拒绝');
+});
+
+await test('撤回：酒馆把绑定的世界书抄进卡里以后，也能恢复原样，不留下一本叫插件名字的内嵌世界书', async () => {
+  // 真实酒馆里出过的问题（12-09 驾驶员报告）：撤回后酒馆弹窗要导入内嵌世界书，点了就又建出一本同名的空世界书。
+  // 原因：酒馆保存角色时会把绑定的世界书整本抄进卡内嵌的世界书，名字也改成那本的（src/endpoints/characters.js 的 charaFormatData）。
+  const resave = (t, avatar) => { // 照酒馆的做法抄一遍：只有 name 和 entries，没有 extensions
+    const c = t.cards[avatar];
+    const name = c.data.extensions.world;
+    c.data.character_book = { name, entries: Object.values(t.worlds[name].entries).map(e => ({
+      id: e.uid, keys: e.key, secondary_keys: e.keysecondary, comment: e.comment, content: e.content, constant: e.constant, selective: e.selective,
+      insertion_order: e.order, enabled: !e.disable, position: 'after_char', use_regex: true, extensions: { ...e.extensions, position: e.position, depth: e.depth } })) };
+  };
+  const hasOurBook = c => JSON.stringify(c.data.character_book || null).includes(cardio.WORLD_PREFIX);
+
+  // 一、原卡什么世界书都没有
+  const bare = () => ({ name: '白卡', data: { name: '白卡', extensions: { fav: false } } });
+  const t = fakeTavern({ cards: { '白.png': bare() } });
+  const r = await cardio.installPreset(t.io, { avatar: '白.png', presetId: '简易', now: 'n' });
+  resave(t, r.target);
+  ok(hasOurBook(t.cards[r.target]), '（前提）酒馆保存后，内嵌世界书的名字变成了插件那本');
+  const again = await cardio.installPreset(t.io, { avatar: r.target, presetId: '重型', now: 'n2' });
+  eq([again.reinstall, t.cards[r.target].data.extensions[kit.META_KEY].shell.hadBook, again.backup.data.character_book], [true, false, null], '被酒馆抄过以后还能重装，仍记得原卡没有内嵌世界书；备份里也没有');
+  resave(t, r.target);
+  eq((await cardio.exportBackup(t.io, { avatar: r.target })).data.character_book, null, '导出的备份里也没有这本');
+  await cardio.uninstallPreset(t.io, { avatar: r.target });
+  eq(t.cards[r.target].data, bare().data, '撤回后和原卡一模一样：内嵌世界书整本去掉，酒馆没有东西可问');
+
+  // 二、原卡有内嵌世界书（叫「书」），没有绑定
+  const t2 = fakeTavern({ cards: { '甲.png': plainCard() } });
+  const r2 = await cardio.installPreset(t2.io, { avatar: '甲.png', presetId: '简易', now: 'n' });
+  resave(t2, r2.target);
+  await cardio.uninstallPreset(t2.io, { avatar: r2.target });
+  const book = t2.cards[r2.target].data.character_book;
+  eq([book.name, book.entries.length, book.entries[0].comment, book.entries[0].keys, hasOurBook(t2.cards[r2.target])], ['书', 1, '世界观', ['小镇'], false], '名字改回原来的，只剩原来那一条');
+
+  // 三、老版本装的副本（安装记录里没记原卡有没有内嵌世界书）
+  const t3 = fakeTavern({ cards: { '白.png': bare() } });
+  const r3 = await cardio.installPreset(t3.io, { avatar: '白.png', presetId: '简易', now: 'n' });
+  delete t3.cards[r3.target].data.extensions[kit.META_KEY].shell.hadBook;
+  delete t3.cards[r3.target].data.extensions[kit.META_KEY].shell.bookName;
+  resave(t3, r3.target);
+  await cardio.uninstallPreset(t3.io, { avatar: r3.target });
+  ok(!('character_book' in t3.cards[r3.target].data), '名字是插件起的、里面又是空的：去掉');
 });
 
 await test('安装：该拒绝的都在动手之前拒绝，不留下半成品', async () => {
