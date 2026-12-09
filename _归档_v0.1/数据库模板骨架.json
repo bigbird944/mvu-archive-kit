@@ -1,0 +1,755 @@
+{
+  "mate": {
+    "type": "chatSheets",
+    "version": 2,
+    "globalInjectionConfig": {
+      "readableEntryPlacement": {
+        "position": "before_character_definition",
+        "depth": 2,
+        "order": 99981
+      },
+      "wrapperPlacement": {
+        "position": "before_character_definition",
+        "depth": 2,
+        "order": 99982
+      }
+    },
+    "updateConfigUiSentinel": -1
+  },
+  "sheet_registry": {
+    "uid": "sheet_registry",
+    "name": "标识登记",
+    "sourceData": {
+      "note": "所有被记录对象的身份登记处，是其他各表「标识」的来源。每个对象一行。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】剧情中首次出现需要长期记录的对象（人物、物品、地点、组织、进程、情报）时。\nSQL示例: INSERT INTO sheet_registry (row_id, uid, name, aliases, category, reg_status, first_seen, links) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_registry), '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】剧情中首次出现需要长期记录的对象（人物、物品、地点、组织、进程、情报）时。\nSQL示例: INSERT INTO sheet_registry (row_id, uid, name, aliases, category, reg_status, first_seen, links) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_registry), '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】对象改名或获得新别称；登记状态在 活跃/休眠/归档 之间变化。\nSQL示例: UPDATE sheet_registry SET links = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】一般不删；对象终结时登记状态改为「归档」。\nSQL示例: DELETE FROM sheet_registry WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_registry (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  aliases TEXT, -- 别称\n  category TEXT, -- 类别\n  reg_status TEXT, -- 登记状态\n  first_seen TEXT, -- 首次出现\n  links TEXT, -- 关联\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "别称",
+        "类别",
+        "登记状态",
+        "首次出现",
+        "关联"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "标识登记",
+      "entryType": "keyword",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "标识登记-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 0
+  },
+  "sheet_entity_profile": {
+    "uid": "sheet_entity_profile",
+    "name": "主体档案",
+    "sourceData": {
+      "note": "人物、群体、召唤物等主体的描述性档案。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】主体首次登场并已在标识登记建行后。\nSQL示例: INSERT INTO sheet_entity_profile (row_id, uid, name, aliases, appearance, personality, background, ability_summary, speech_style, notes) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_entity_profile), '…', '…', '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】主体首次登场并已在标识登记建行后。\nSQL示例: INSERT INTO sheet_entity_profile (row_id, uid, name, aliases, appearance, personality, background, ability_summary, speech_style, notes) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_entity_profile), '…', '…', '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】剧情揭示了新的外貌、性格、背景信息。\nSQL示例: UPDATE sheet_entity_profile SET notes = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】主体终结且归档录已写入后，可按卡规则删除。\nSQL示例: DELETE FROM sheet_entity_profile WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_entity_profile (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  aliases TEXT, -- 别称\n  appearance TEXT, -- 外貌\n  personality TEXT, -- 性格\n  background TEXT, -- 背景\n  ability_summary TEXT, -- 能力概述\n  speech_style TEXT, -- 说话风格\n  notes TEXT, -- 备注\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "别称",
+        "外貌",
+        "性格",
+        "背景",
+        "能力概述",
+        "说话风格",
+        "备注"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "主体档案",
+      "entryType": "keyword",
+      "keywords": "名称,别称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "主体档案-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 1
+  },
+  "sheet_relation": {
+    "uid": "sheet_relation",
+    "name": "关系记录",
+    "sourceData": {
+      "note": "两个主体之间关系的文字记录。标识写作「甲|乙」。数值化的好感、信任不在本表。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】两个主体之间首次发生值得记录的互动。\nSQL示例: INSERT INTO sheet_relation (row_id, uid, subject_a, subject_b, relation_type, history_summary, recent_change) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_relation), '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】两个主体之间首次发生值得记录的互动。\nSQL示例: INSERT INTO sheet_relation (row_id, uid, subject_a, subject_b, relation_type, history_summary, recent_change) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_relation), '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】关系性质改变或发生关键事件。\nSQL示例: UPDATE sheet_relation SET recent_change = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】任一方归档且关系不再有后续影响时。\nSQL示例: DELETE FROM sheet_relation WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_relation (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  subject_a TEXT, -- 主体甲\n  subject_b TEXT, -- 主体乙\n  relation_type TEXT, -- 关系类型\n  history_summary TEXT, -- 经历摘要\n  recent_change TEXT, -- 最近变化\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "主体甲",
+        "主体乙",
+        "关系类型",
+        "经历摘要",
+        "最近变化"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "关系记录",
+      "entryType": "keyword",
+      "keywords": "主体甲,主体乙",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "关系记录-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 2
+  },
+  "sheet_item": {
+    "uid": "sheet_item",
+    "name": "物品档案",
+    "sourceData": {
+      "note": "物品、装备、道具、商品的说明。谁持有多少不在本表。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】剧情中首次出现需要说明的物品。\nSQL示例: INSERT INTO sheet_item (row_id, uid, name, aliases, category, description, specs, origin) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_item), '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】剧情中首次出现需要说明的物品。\nSQL示例: INSERT INTO sheet_item (row_id, uid, name, aliases, category, description, specs, origin) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_item), '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】物品被改造、鉴定出新信息。\nSQL示例: UPDATE sheet_item SET origin = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】物品彻底毁灭且不再被提及时。\nSQL示例: DELETE FROM sheet_item WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_item (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  aliases TEXT, -- 别称\n  category TEXT, -- 类别\n  description TEXT, -- 描述\n  specs TEXT, -- 规格\n  origin TEXT, -- 来源\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "别称",
+        "类别",
+        "描述",
+        "规格",
+        "来源"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "物品档案",
+      "entryType": "keyword",
+      "keywords": "名称,别称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "物品档案-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 3
+  },
+  "sheet_ability": {
+    "uid": "sheet_ability",
+    "name": "能力档案",
+    "sourceData": {
+      "note": "技能、法术、天赋、能力的说明。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】剧情中首次出现需要说明的能力。\nSQL示例: INSERT INTO sheet_ability (row_id, uid, name, owner, category, effect_desc, cost_condition) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_ability), '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】剧情中首次出现需要说明的能力。\nSQL示例: INSERT INTO sheet_ability (row_id, uid, name, owner, category, effect_desc, cost_condition) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_ability), '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】能力升级、变化或揭示新效果。\nSQL示例: UPDATE sheet_ability SET cost_condition = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】能力永久失去且不再被提及时。\nSQL示例: DELETE FROM sheet_ability WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_ability (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  owner TEXT, -- 所属\n  category TEXT, -- 类别\n  effect_desc TEXT, -- 效果说明\n  cost_condition TEXT, -- 条件与代价\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "所属",
+        "类别",
+        "效果说明",
+        "条件与代价"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "能力档案",
+      "entryType": "keyword",
+      "keywords": "名称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "能力档案-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 4
+  },
+  "sheet_location": {
+    "uid": "sheet_location",
+    "name": "地点档案",
+    "sourceData": {
+      "note": "地点的描述。谁在这里不在本表。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】剧情中首次到达或得知需要记录的地点。\nSQL示例: INSERT INTO sheet_location (row_id, uid, name, aliases, parent_location, description, danger_note, links) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_location), '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】剧情中首次到达或得知需要记录的地点。\nSQL示例: INSERT INTO sheet_location (row_id, uid, name, aliases, parent_location, description, danger_note, links) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_location), '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】地点被改变（损毁、建设、易主）或揭示新信息。\nSQL示例: UPDATE sheet_location SET links = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】地点彻底消失时，先写归档录再删。\nSQL示例: DELETE FROM sheet_location WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_location (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  aliases TEXT, -- 别称\n  parent_location TEXT, -- 上级地点\n  description TEXT, -- 描述\n  danger_note TEXT, -- 危险说明\n  links TEXT, -- 关联\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "别称",
+        "上级地点",
+        "描述",
+        "危险说明",
+        "关联"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "地点档案",
+      "entryType": "keyword",
+      "keywords": "名称,别称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "地点档案-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 5
+  },
+  "sheet_organization": {
+    "uid": "sheet_organization",
+    "name": "组织档案",
+    "sourceData": {
+      "note": "派系、团体、势力的描述。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】剧情中首次出现需要记录的组织。\nSQL示例: INSERT INTO sheet_organization (row_id, uid, name, aliases, purpose, structure, strongholds, external_relations, links) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_organization), '…', '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】剧情中首次出现需要记录的组织。\nSQL示例: INSERT INTO sheet_organization (row_id, uid, name, aliases, purpose, structure, strongholds, external_relations, links) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_organization), '…', '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】组织结构、据点、对外关系变化。\nSQL示例: UPDATE sheet_organization SET links = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】组织覆灭时，先写归档录再删。\nSQL示例: DELETE FROM sheet_organization WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_organization (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  aliases TEXT, -- 别称\n  purpose TEXT, -- 宗旨\n  structure TEXT, -- 结构与成员\n  strongholds TEXT, -- 据点\n  external_relations TEXT, -- 对外关系\n  links TEXT, -- 关联\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "别称",
+        "宗旨",
+        "结构与成员",
+        "据点",
+        "对外关系",
+        "关联"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "组织档案",
+      "entryType": "keyword",
+      "keywords": "名称,别称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "组织档案-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 6
+  },
+  "sheet_process": {
+    "uid": "sheet_process",
+    "name": "进程档案",
+    "sourceData": {
+      "note": "任务、事件、计时器的说明。进度与当前状态不在本表。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】接到任务或开始一个需要跟踪的事件。\nSQL示例: INSERT INTO sheet_process (row_id, uid, name, issuer, goal_desc, reward_desc, outcome) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_process), '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】接到任务或开始一个需要跟踪的事件。\nSQL示例: INSERT INTO sheet_process (row_id, uid, name, issuer, goal_desc, reward_desc, outcome) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_process), '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】目标说明被修订，或进程结束时写入结局。\nSQL示例: UPDATE sheet_process SET outcome = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】结局已写入归档录后，可按卡规则删除。\nSQL示例: DELETE FROM sheet_process WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_process (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  issuer TEXT, -- 来源方\n  goal_desc TEXT, -- 目标说明\n  reward_desc TEXT, -- 奖励说明\n  outcome TEXT, -- 结局\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "来源方",
+        "目标说明",
+        "奖励说明",
+        "结局"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "进程档案",
+      "entryType": "keyword",
+      "keywords": "名称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "进程档案-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 7
+  },
+  "sheet_knowledge": {
+    "uid": "sheet_knowledge",
+    "name": "情报知识",
+    "sourceData": {
+      "note": "情报、传闻、秘密与知识。必须写明知情者。\n行模式：多行。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】获得新情报、传闻或知识。\nSQL示例: INSERT INTO sheet_knowledge (row_id, uid, title, content, credibility, knowers, origin, validity) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_knowledge), '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】获得新情报、传闻或知识。\nSQL示例: INSERT INTO sheet_knowledge (row_id, uid, title, content, credibility, knowers, origin, validity) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_knowledge), '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】情报被证实、证伪，或知情者增加。\nSQL示例: UPDATE sheet_knowledge SET validity = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】情报彻底失效且不再有伏笔作用时。\nSQL示例: DELETE FROM sheet_knowledge WHERE uid = '…';",
+      "ddl": "CREATE TABLE sheet_knowledge (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  title TEXT, -- 标题\n  content TEXT, -- 内容\n  credibility TEXT, -- 可信度\n  knowers TEXT, -- 知情者\n  origin TEXT, -- 来源\n  validity TEXT, -- 时效\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "标题",
+        "内容",
+        "可信度",
+        "知情者",
+        "来源",
+        "时效"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "情报知识",
+      "entryType": "keyword",
+      "keywords": "标题",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "情报知识-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 8
+  },
+  "sheet_chronicle": {
+    "uid": "sheet_chronicle",
+    "name": "事件纪要",
+    "sourceData": {
+      "note": "剧情纪要，每轮一条，只增不改。标识写作 EV-0001 递增。\n行模式：追加。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】每轮剧情结束后追加一条。\nSQL示例: INSERT INTO sheet_chronicle (row_id, uid, occurred_at, occurred_place, participants, summary, consequence) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_chronicle), '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】每轮剧情结束后追加一条。\nSQL示例: INSERT INTO sheet_chronicle (row_id, uid, occurred_at, occurred_place, participants, summary, consequence) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_chronicle), '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】不更新。",
+      "deleteNode": "【触发】不删除。",
+      "ddl": "CREATE TABLE sheet_chronicle (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  occurred_at TEXT, -- 发生时间\n  occurred_place TEXT, -- 发生地点\n  participants TEXT, -- 参与者\n  summary TEXT, -- 摘要\n  consequence TEXT, -- 后果\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "发生时间",
+        "发生地点",
+        "参与者",
+        "摘要",
+        "后果"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "事件纪要",
+      "entryType": "keyword",
+      "keywords": "参与者,发生地点",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "事件纪要-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 9
+  },
+  "sheet_archive": {
+    "uid": "sheet_archive",
+    "name": "归档录",
+    "sourceData": {
+      "note": "已终结对象的结局记录。\n行模式：追加。主键列「标识」(uid) 唯一，取值规则见规格书 §5.1（默认＝名称，同名加 -02 编号）。\n本表不记录任何当前数值、状态效果、是否在场、所在位置、好感/信任数值、持有数量；这些由变量系统管理。",
+      "initNode": "【触发】对象终结（死亡、完成、毁灭、覆灭）时。\nSQL示例: INSERT INTO sheet_archive (row_id, uid, name, category, started, ended, outcome, legacy) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_archive), '…', '…', '…', '…', '…', '…', '…');",
+      "insertNode": "【触发】对象终结（死亡、完成、毁灭、覆灭）时。\nSQL示例: INSERT INTO sheet_archive (row_id, uid, name, category, started, ended, outcome, legacy) VALUES ((SELECT COALESCE(MAX(row_id),0)+1 FROM sheet_archive), '…', '…', '…', '…', '…', '…', '…');",
+      "updateNode": "【触发】遗留影响有新的发展。\nSQL示例: UPDATE sheet_archive SET legacy = '…' WHERE uid = '…';",
+      "deleteNode": "【触发】不删除。",
+      "ddl": "CREATE TABLE sheet_archive (\n  row_id INTEGER PRIMARY KEY,\n  uid TEXT NOT NULL, -- 标识\n  name TEXT, -- 名称\n  category TEXT, -- 类别\n  started TEXT, -- 起始\n  ended TEXT, -- 终结\n  outcome TEXT, -- 结局\n  legacy TEXT, -- 遗留影响\n  UNIQUE(uid)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "标识",
+        "名称",
+        "类别",
+        "起始",
+        "终结",
+        "结局",
+        "遗留影响"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloats": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "归档录",
+      "entryType": "keyword",
+      "keywords": "名称",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "归档录-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 10
+  }
+}

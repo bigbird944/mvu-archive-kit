@@ -1,0 +1,233 @@
+// MVU 变量库管理插件 · 设置（v0.4）
+// 三件事：① 控制台上每个开关旁边要显示的说明文字；② 切换「独立 / 对接数据库」时自动换档；
+// ③ 配置按「角色卡」为单位保存。纯逻辑，不碰酒馆；外壳负责把 profiles 存进扩展设置。
+
+import { normalizeConfig } from './core.mjs';
+import { META_KEY } from './cardkit.mjs';
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+/** 工作方式。切换时，下面 defaults 里的设置会自动跟着换；之后用户可以再手动改。 */
+export const INTEGRATIONS = Object.freeze({
+  standalone: Object.freeze({
+    label: '独立使用',
+    note: '只用本插件。提到已存档的对象时，插件把它的存档内容放进提示词，起到「召回」的作用。',
+    defaults: Object.freeze({ 'recall.mode': 'full' }),
+  }),
+  database: Object.freeze({
+    label: '对接数据库（shujuku）',
+    note: '剧情记忆交给数据库去召回。本插件只给模型一行「谁已经存档了」的清单，避免同一个对象进提示词两遍，也防止模型把已存档的角色当成新人重新造一个。',
+    defaults: Object.freeze({ 'recall.mode': 'index' }),
+  }),
+});
+
+/**
+ * 控制台上各项设置的说明。外壳照着这张表画界面：label 是标题，note 是标题下面的备注，
+ * options[].note 是每个选项旁边的备注，recommend 说明这个选项建议在哪种工作方式下用。
+ */
+export const SETTING_NOTES = Object.freeze({
+  integration: {
+    label: '工作方式',
+    note: '切换工作方式时，「提到已存档对象时」这一项会自动换到对应的建议档位，并在下方提示改了什么。有特殊需要可以在切换之后再手动调整。',
+    options: Object.entries(INTEGRATIONS).map(([value, m]) => ({ value, label: m.label, note: m.note })),
+  },
+  'recall.mode': {
+    label: '提到已存档对象时',
+    note: '插件每次生成前会在最近几条消息里找已存档对象和图鉴的名称、别名、编号（和世界书的绿灯一样是字面比对，不调用模型）。这里决定找到以后往提示词里放什么。关掉不影响存档和读回。',
+    options: [
+      { value: 'full', label: '放存档内容', note: '模型能直接看到这个对象离开时的状态。占用的提示词最多。', recommend: ['standalone'] },
+      { value: 'index', label: '只放名称和编号', note: '只告诉模型「这个对象已存档」，一行一个，花费很小。', recommend: ['database'] },
+      { value: 'off', label: '不放', note: '数据库里已经有同一批对象的资料、不想重复时选这个。模型可能把已存档的角色当成新人。', recommend: [] },
+    ],
+    warn: { database: { full: '对接数据库时选「放存档内容」，同一个对象可能被数据库和本插件各放一遍，不建议。' } },
+  },
+  lateRestore: {
+    label: '迟到读回',
+    note: '已存档的对象没经过读回就在变量里重新出现时（比如别的脚本直接改了变量），把存档里有、变量里缺的字段补回去；变量里已有的值不动。',
+    options: [
+      { value: 'absent', label: '只补插件自己移出的', note: '建议保持这一档。', recommend: ['standalone', 'database'] },
+      { value: 'all', label: '被删除的也补', note: '同名的新对象会被套上旧对象的数据，确定需要再开。', recommend: [] },
+      { value: 'off', label: '关闭', note: '完全不补。', recommend: [] },
+    ],
+  },
+  stubFields: {
+    label: '留桩',
+    note: '移出时在变量里留下哪几个字段。别的功能需要一直在变量里看到这个对象时使用（例如装了小手机的卡）。不填就是整个移走，最省变量空间。',
+  },
+  'summary.mode': {
+    label: '原卡自带摘要 / 总结时',
+    note: '只在检查到原卡有摘要或总结功能时出现，必须选一项才能安装。',
+    options: [
+      { value: 'replace-original', label: '停用原卡的', note: '原卡里很可能是摘要功能的条目、正则、脚本会被停用，撤回时恢复。存在变量里的摘要关不掉，会另外提示。' },
+      { value: 'keep-original', label: '停用本插件的', note: '原卡照旧，本插件不安装摘要部分。' },
+      { value: 'merge', label: '融合', note: '两边都保留。目前只是并存，还不会自动把原卡的摘要收进存档。' },
+    ],
+  },
+  fillFields: {
+    label: '按预设粒度补足原卡变量字段',
+    note: '默认不勾。目前只会列出原卡每组对象还缺哪种字段、缺了会少什么功能，不会改卡。',
+  },
+  scope: {
+    label: '保存范围',
+    note: '这一页的设置只对当前这张角色卡生效，换一张卡是另一套。复制出来的副本是一张新卡，可以把原卡的设置复制过去。',
+  },
+});
+
+/** 取某一项设置在当前工作方式下的说明：给每个选项标上「是否建议」，并带上当前选择的警告（如果有） */
+export function describeSetting(key, profile) {
+  const meta = SETTING_NOTES[key];
+  if (!meta) return null;
+  const integration = profile && INTEGRATIONS[profile.integration] ? profile.integration : 'standalone';
+  const current = key === 'integration' ? integration : readSetting(profile && profile.config, key);
+  const out = { key, label: meta.label, note: meta.note, current };
+  if (meta.options) {
+    out.options = meta.options.map(o => ({
+      value: o.value, label: o.label, note: o.note,
+      recommended: Array.isArray(o.recommend) && o.recommend.includes(integration),
+    }));
+  }
+  const w = meta.warn && meta.warn[integration] && meta.warn[integration][current];
+  if (w) out.warning = w;
+  return out;
+}
+
+function readSetting(config, key) {
+  let cur = config;
+  for (const seg of key.split('.')) { if (!isObj(cur)) return undefined; cur = cur[seg]; }
+  return cur;
+}
+function writeSetting(config, key, value) {
+  const segs = key.split('.');
+  let cur = config;
+  for (const seg of segs.slice(0, -1)) { if (!isObj(cur[seg])) cur[seg] = {}; cur = cur[seg]; }
+  cur[segs[segs.length - 1]] = value;
+}
+
+// ───────── 按角色卡保存 ─────────
+// profiles = { version: 1, cards: { [卡的标识]: { cardName, integration, config, updatedAt } } }
+// 卡的标识用酒馆里的头像文件名（avatar），每张卡唯一；复制出来的副本是另一个标识。
+// config 存的是用户写的原样配置（不是补全后的），这样以后默认值变了，没写的项会跟着变。
+
+export function createProfiles() { return { version: 1, cards: {} }; }
+
+export function repairProfiles(profiles) {
+  const p = isObj(profiles) ? profiles : {};
+  if (!isObj(p.cards)) p.cards = {};
+  p.version = 1;
+  return p;
+}
+
+const needId = cardId => { if (typeof cardId !== 'string' || !cardId) throw new Error('缺少角色卡标识'); };
+
+/** 读一张卡的设置；没有保存过就返回 null */
+export function getProfile(profiles, cardId) {
+  const e = isObj(profiles) && isObj(profiles.cards) ? profiles.cards[cardId] : null;
+  return isObj(e) ? clone(e) : null;
+}
+
+/**
+ * 保存一张卡的设置。配置不合格时不保存，返回错误。
+ * 新建时如果没有指定工作方式，按「独立使用」并套用它的建议档位（配置里已经写明的不覆盖）。
+ */
+export function saveProfile(profiles, cardId, { config, integration, cardName = '', now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  const old = profiles.cards[cardId];
+  const mode = integration || (old && old.integration) || 'standalone';
+  if (!INTEGRATIONS[mode]) return { ok: false, errors: [`不认识的工作方式：${mode}`] };
+  const raw = clone(config);
+  if (isObj(raw) && !old) {
+    for (const [k, v] of Object.entries(INTEGRATIONS[mode].defaults)) if (readSetting(raw, k) === undefined) writeSetting(raw, k, v);
+  }
+  const checked = normalizeConfig(raw);
+  if (checked.errors.length) return { ok: false, errors: checked.errors };
+  profiles.cards[cardId] = { cardName: cardName || (old && old.cardName) || '', integration: mode, config: raw, updatedAt: now };
+  return { ok: true, errors: [], profile: clone(profiles.cards[cardId]) };
+}
+
+/**
+ * 切换工作方式，并自动把相关设置换到建议档位。
+ * @returns {{ ok: boolean, changes: { key, label, from, to, toLabel }[], message: string }}
+ *   changes 和 message 要显示给用户看：改了什么、怎么改回去。
+ */
+export function switchIntegration(profiles, cardId, mode, { now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  const p = profiles.cards[cardId];
+  if (!p) return { ok: false, changes: [], message: '这张卡还没有保存过设置' };
+  if (!INTEGRATIONS[mode]) return { ok: false, changes: [], message: `不认识的工作方式：${mode}` };
+  const changes = [];
+  for (const [key, to] of Object.entries(INTEGRATIONS[mode].defaults)) {
+    const from = normalizeConfig(p.config).config;
+    const cur = readSetting(from, key);
+    if (cur !== to) {
+      const meta = SETTING_NOTES[key];
+      const opt = meta && meta.options && meta.options.find(o => o.value === to);
+      changes.push({ key, label: meta ? meta.label : key, from: cur, to, toLabel: opt ? opt.label : String(to) });
+    }
+    writeSetting(p.config, key, to); // 不管原来是什么都写明，免得以后默认值变化时悄悄变档
+  }
+  p.integration = mode;
+  p.updatedAt = now;
+  const message = changes.length
+    ? `已切换为「${INTEGRATIONS[mode].label}」，并自动调整：${changes.map(c => `「${c.label}」改为「${c.toLabel}」`).join('；')}。需要别的档位可以直接在下面手动改。`
+    : `已切换为「${INTEGRATIONS[mode].label}」，相关设置已经是建议档位，没有改动。`;
+  return { ok: true, changes, message };
+}
+
+/** 手动改一项设置（用户自己调档走这里）。改完会重新检查整份配置，不合格就不保存。 */
+export function setSetting(profiles, cardId, key, value, { now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  const p = profiles.cards[cardId];
+  if (!p) return { ok: false, errors: ['这张卡还没有保存过设置'] };
+  const next = clone(p.config);
+  writeSetting(next, key, value);
+  const checked = normalizeConfig(next);
+  if (checked.errors.length) return { ok: false, errors: checked.errors };
+  p.config = next;
+  p.updatedAt = now;
+  const d = describeSetting(key, p);
+  return { ok: true, errors: [], warning: d && d.warning ? d.warning : '' };
+}
+
+export function removeProfile(profiles, cardId) {
+  repairProfiles(profiles);
+  const had = cardId in profiles.cards;
+  delete profiles.cards[cardId];
+  return had;
+}
+
+/** 把一张卡的设置复制给另一张卡（比如复制出副本以后）。目标已有设置时默认不覆盖。 */
+export function copyProfile(profiles, fromId, toId, { overwrite = false, cardName = '', now = '' } = {}) {
+  needId(toId);
+  repairProfiles(profiles);
+  const src = profiles.cards[fromId];
+  if (!src) return false;
+  if (profiles.cards[toId] && !overwrite) return false;
+  profiles.cards[toId] = { ...clone(src), cardName: cardName || src.cardName, updatedAt: now };
+  return true;
+}
+
+/**
+ * 找一张卡该用哪份设置：先看已保存的；没有的话，看卡里自带的（安装时写进卡的那份，换设备、导入别人分享的卡时用得上）。
+ * @returns {{ profile: object|null, source: 'saved'|'card'|'none' }}
+ */
+export function resolveProfile(profiles, cardId, card) {
+  const saved = getProfile(profiles, cardId);
+  if (saved) return { profile: saved, source: 'saved' };
+  const meta = card && card.data && card.data.extensions && card.data.extensions[META_KEY];
+  const embedded = isObj(meta) ? meta.adapterConfig : null;
+  if (isObj(embedded) && !normalizeConfig(embedded).errors.length) {
+    const integration = INTEGRATIONS[meta.integration] ? meta.integration : 'standalone';
+    return { profile: { cardName: '', integration, config: clone(embedded), updatedAt: '' }, source: 'card' };
+  }
+  return { profile: null, source: 'none' };
+}
+
+/** 当前这张卡实际生效的配置（补全默认值之后的）；没有设置时返回 null */
+export function effectiveConfig(profile) {
+  if (!profile || !isObj(profile.config)) return null;
+  return normalizeConfig(profile.config).config;
+}

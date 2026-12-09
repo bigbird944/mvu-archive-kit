@@ -1,0 +1,8 @@
+node_modules/
+.claude/
+*.log
+.DS_Store
+Thumbs.db
+# 备份文件可能含完整角色卡内容，不进仓库
+*.mvkbackup.json
+*.unibackup.json

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>存档与图鉴 · 演示页（假数据）</title>
+<link rel="stylesheet" href="./viewer.css">
+<style>
+  body { margin: 0; padding: 16px; background: #121316; color: #dcdcd2; font-family: "Microsoft YaHei", system-ui, sans-serif; }
+  body.light { background: #ece8df; color: #2b2a27; --SmartThemeBodyColor: #2b2a27; --SmartThemeBlurTintColor: #f7f4ed; --SmartThemeQuoteColor: #9a4b1c; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; font-size: 14px; }
+  .bar button { font: inherit; padding: 4px 12px; }
+  #mount { height: min(640px, calc(100vh - 90px)); max-width: 980px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span>演示页：下面全是假数据，用来看样子。真实数据要等外壳接进酒馆。</span>
+  <button type="button" id="theme">切换浅色 / 深色</button>
+  <button type="button" id="blank">切换空仓库</button>
+  <button type="button" id="popup">用弹窗打开</button>
+  <button type="button" id="popupJump">弹窗并直接跳到 char00057</button>
+</div>
+<div id="mount"></div>
+<script type="module">
+import { mountViewer, openViewerDialog } from './viewer.mjs';
+
+const config = { name: '演示', collections: [
+  { id: '实体', label: '人物与物品' }, { id: '进程', label: '任务' },
+] };
+const store = { version: 1, tracking: {}, log: [], objects: {
+  实体: {
+    char00057: { name: '守卫', aliases: ['北门守卫', '老周'], snapshots: [
+      { floor: 12, reason: 'absent', data: { 类型: '角色', 名称: '守卫', 所在: 'loc00003', 在场: false, 立场: '中立',
+        描述: '北门值夜的老兵，左腿有旧伤，说话慢。', 资源: { 生命: { 当前: 42, 下限: 0, 上限: 60 }, 体力: { 当前: 18, 上限: 50 } },
+        状态效果: ['疲惫', '旧伤'], 态度: { 好感: 35, 信任: 20 } } },
+      { floor: 31, reason: 'absent', data: { 类型: '角色', 名称: '守卫', 图鉴: 'dex00001', 所在: 'loc00003', 在场: false, 立场: '友善',
+        描述: '北门值夜的老兵，左腿有旧伤，说话慢。收过你一壶酒。', 资源: { 生命: { 当前: 60, 下限: 0, 上限: 60 }, 体力: { 当前: 44, 上限: 50 } },
+        状态效果: [], 态度: { 好感: 58, 信任: 41 } } },
+    ] },
+    item00012: { name: '生锈的钥匙', aliases: [], snapshots: [
+      { floor: 31, reason: 'absent', data: { 类型: '物品', 名称: '生锈的钥匙', 所在: 'char00057', 数量: 1, 描述: '守卫腰间的钥匙，能开北门值房。' } },
+    ] },
+    char00058: { name: '守卫', aliases: ['南门守卫'], snapshots: [
+      { floor: 20, reason: 'removed', data: { 类型: '角色', 名称: '守卫', 所在: 'loc00004', 在场: true, 立场: '敌对', 描述: '年轻，脾气急。', 资源: { 生命: { 当前: 0, 上限: 55 } } } },
+    ] },
+  },
+  进程: {
+    proc00004: { name: '护送商队到渡口', aliases: [], snapshots: [
+      { floor: 27, reason: 'absent', data: { 名称: '护送商队到渡口', 状态: '已完成', 相关对象: ['char00057', '生锈的钥匙', '守卫'], 进度: { 当前: 3, 上限: 3 }, 步骤: [
+        { 内容: '在北门集合', 完成: true }, { 内容: '穿过林道', 完成: true }, { 内容: '抵达渡口', 完成: true } ], 奖励: '银币 30' } },
+    ] },
+  },
+}, backups: [
+  { floor: 20, data: { 时空: { 日期: '第 6 日', 时段: '夜' }, 场景: { 地点: '北门' }, 实体: { char00001: { 名称: '你' } } } },
+  { floor: 40, data: { 时空: { 日期: '第 11 日', 时段: '晨' }, 场景: { 地点: '渡口' }, 实体: { char00001: { 名称: '你' } }, 进程: {} } },
+], dex: {} };
+const presetDex = {
+  dex00001: { name: '城门守卫', keywords: ['守卫', '卫兵'], collection: '实体',
+    data: { 类型: '角色', 描述: '各城门的普通守卫。按班轮值，受城卫队长调遣。', 资源: { 生命: { 当前: 60, 上限: 60 } }, 默认立场: '中立' } },
+  dex00002: { name: '疗伤药', keywords: ['药', '药水'], collection: '实体',
+    data: { 类型: '物品', 描述: '常见的外伤药，恢复少量生命。', 效果: '生命 +15' } },
+};
+const activeKeys = { 实体: ['char00057'], 进程: [] };
+
+const full = { store, config, presetDex, activeKeys };
+const blank = { store: { objects: {}, backups: [], dex: {} }, config, presetDex: {}, activeKeys: {} };
+const view = mountViewer(document.getElementById('mount'), full);
+let isBlank = false;
+document.getElementById('blank').addEventListener('click', () => { isBlank = !isBlank; view.update(isBlank ? blank : full); });
+document.getElementById('popup').addEventListener('click', () => openViewerDialog(full));
+document.getElementById('popupJump').addEventListener('click', () => openViewerDialog({ ...full, open: 'char00057' }));
+document.getElementById('theme').addEventListener('click', () => document.body.classList.toggle('light'));
+</script>
+</body>
+</html>

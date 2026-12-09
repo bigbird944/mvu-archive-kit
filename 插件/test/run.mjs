@@ -1,0 +1,583 @@
+// 离线测试：node 插件/test/run.mjs
+// 不依赖 SillyTavern、不联网。模拟「一层楼一次变量更新」的过程，检查核心与 AI 助手模块。
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as core from '../core/core.mjs';
+import * as ai from '../core/assistant.mjs';
+import * as view from '../ui/viewer-data.mjs';
+import * as kit from '../core/cardkit.mjs';
+import * as set from '../core/settings.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
+const clone = v => JSON.parse(JSON.stringify(v));
+
+let passed = 0;
+const failures = [];
+function test(name, fn) {
+  return Promise.resolve().then(fn).then(() => { passed++; }, e => { failures.push(`${name}：${e.message}`); });
+}
+function eq(actual, expected, label) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) throw new Error(`${label}\n      期望 ${b}\n      实际 ${a}`);
+}
+function ok(cond, label) { if (!cond) throw new Error(label); }
+
+/** 模拟外壳：执行一层楼的更新，返回这一层结束后的变量 */
+function runFloor(ctx, floor, mutate, paths = []) {
+  // 取这一层之前最近一次更新后的变量；中间没有更新的楼层沿用上一份
+  let prev = ctx.initial;
+  for (let f = floor - 1; f >= 0; f--) if (ctx.floors[f] !== undefined) { prev = ctx.floors[f]; break; }
+  const before = clone(prev);
+  const working = clone(before);
+  const ref = core.resolveReferences({ store: ctx.store, config: ctx.config, variables: working, paths });
+  core.applyRestores(working, ref.restore);
+  mutate(working);
+  const res = core.onUpdateEnded({ store: ctx.store, config: ctx.config, before, after: working, floor });
+  core.applyMerges(working, res.merge);
+  core.applyEvictions(working, res.evict);
+  ctx.floors[floor] = working;
+  ctx.floors.length = floor + 1;
+  return { ref, res, vars: working };
+}
+
+const skeleton = core.normalizeConfig(loadJson('适配配置示例/通用骨架.json'));
+const uniphone = core.normalizeConfig(loadJson('适配配置示例/UniPhone.json'));
+
+const initial = () => ({
+  实体: {
+    char00001: { 类型: '角色', 名称: '主角', 在场: true, 所在: 'loc00001' },
+    char00057: { 类型: '角色', 名称: '守卫', 别称: [], 在场: true, 所在: 'loc00001',
+      资源: { 生命: { 当前: 60, 上限: 60 } }, 态度: { char00001: { 好感: 42, 信任: 30 } } },
+    item00031: { 类型: '物品', 名称: '铁钥匙', 在场: true, 所在: 'char00057' },
+    item00032: { 类型: '物品', 名称: '钥匙扣', 在场: true, 所在: 'item00031' },
+    loc00001: { 类型: '地点', 名称: '酒馆大厅', 在场: true, 所在: '' },
+  },
+  进程: { proc00001: { 名称: '寻找商队', 状态: '进行中', 进度: { 当前: 2, 目标: 5 } } },
+});
+const newCtx = () => ({ store: core.createStore(), config: skeleton.config, initial: initial(), floors: [] });
+
+await test('示例配置都能通过检查', () => {
+  eq(skeleton.errors, [], '通用骨架');
+  eq(uniphone.errors, [], 'UniPhone');
+});
+
+await test('配置错误会被报出', () => {
+  const r = core.normalizeConfig({ collections: [{ path: '' }, { path: '实体', keepRounds: -1 }, { path: '实体.子' }] });
+  ok(r.config === null, '应判为不合格');
+  ok(r.errors.some(e => e.includes('path 不能为空')), '应报空路径');
+  ok(r.errors.some(e => e.includes('keepRounds')), '应报非法 keepRounds');
+  ok(r.errors.some(e => e.includes('互相包含')), '应报路径互相包含');
+});
+
+await test('离场满 3 层后连同持有物一起存档并移出', () => {
+  const ctx = newCtx();
+  runFloor(ctx, 1, v => { v.实体.char00057.在场 = false; });
+  let r = runFloor(ctx, 2, () => {});
+  eq(r.res.evict, [], '第 2 层不应移出');
+  r = runFloor(ctx, 3, () => {});
+  eq(r.res.evict, [], '第 3 层不应移出');
+  r = runFloor(ctx, 4, () => {});
+  eq(r.res.evict.map(e => e.key).sort(), ['char00057', 'item00031', 'item00032'], '第 4 层移出守卫和他身上的东西');
+  ok(!('char00057' in r.vars.实体) && !('item00032' in r.vars.实体), '变量里应已移除');
+  ok('char00001' in r.vars.实体 && 'loc00001' in r.vars.实体, '主角和地点不应被移出');
+  eq(core.getArchived(ctx.store, '实体', 'char00057').data.态度.char00001.好感, 42, '存档保留好感');
+});
+
+await test('离场后很快回来：不存档、不移出', () => {
+  const ctx = newCtx();
+  runFloor(ctx, 1, v => { v.实体.char00057.在场 = false; });
+  runFloor(ctx, 2, v => { v.实体.char00057.在场 = true; });
+  const r = runFloor(ctx, 5, () => {});
+  eq(r.res.evict, [], '不应移出');
+  eq(core.listArchived(ctx.store, ctx.config, r.vars), [], '仓库应为空');
+});
+
+await test('30 层后再登场：状态完整读回，持有物一并回来', () => {
+  const ctx = newCtx();
+  runFloor(ctx, 1, v => { v.实体.char00057.在场 = false; v.实体.char00057.态度.char00001.好感 = 55; });
+  for (let f = 2; f <= 30; f++) runFloor(ctx, f, () => {});
+  ok(!('char00057' in ctx.floors[30].实体), '第 30 层时守卫不在变量里');
+  const r = runFloor(ctx, 31, v => { v.实体.char00057.在场 = true; }, ['实体.char00057.在场']);
+  eq(r.ref.restore.map(x => x.key).sort(), ['char00057', 'item00031', 'item00032'], '读回三件');
+  eq(r.vars.实体.char00057.态度.char00001.好感, 55, '好感恢复为离场时的值');
+  eq(r.vars.实体.char00057.在场, true, '已在场');
+  eq(r.vars.实体.item00032.所在, 'item00031', '归属链保持');
+  ok(core.listArchived(ctx.store, ctx.config, r.vars).every(x => x.borrowed), '仓库里的这几份都标记为已借出');
+});
+
+await test('路径写成 /实体/xxx 也能识别；新对象列为 unknown', () => {
+  const ctx = newCtx();
+  const ref = core.resolveReferences({ store: ctx.store, config: ctx.config, variables: initial(),
+    paths: ['/实体/新#1/名称', '实体.char00001.在场', '时空.时间'] });
+  eq(ref.restore, [], '无读回');
+  eq(ref.unknown.map(u => u.key), ['新#1'], '新对象');
+});
+
+await test('对象被别的脚本直接删掉：自动接住删除前的数据', () => {
+  const ctx = newCtx();
+  const r = runFloor(ctx, 1, v => { delete v.实体.char00057; });
+  eq(r.res.archived, [{ collection: '实体', key: 'char00057', reason: 'removed' }], '存档原因是 removed');
+  eq(core.getArchived(ctx.store, '实体', 'char00057').data.资源.生命.当前, 60, '保留删除前的数据');
+});
+
+await test('任务完成后按同样规则归档', () => {
+  const ctx = newCtx();
+  runFloor(ctx, 1, v => { v.进程.proc00001.状态 = '已完成'; });
+  const r = runFloor(ctx, 4, () => {});
+  eq(r.res.evict.map(e => e.key), ['proc00001'], '任务被移出');
+});
+
+await test('swipe：重新生成同一层会撤销那一层的存档', () => {
+  const ctx = newCtx();
+  runFloor(ctx, 1, v => { v.实体.char00057.在场 = false; });
+  runFloor(ctx, 2, () => {});
+  runFloor(ctx, 3, () => {});
+  runFloor(ctx, 4, () => {});
+  ok(core.getArchived(ctx.store, '实体', 'char00057'), '第 4 层已存档');
+  const r = runFloor(ctx, 4, v => { v.实体.char00057.在场 = true; });
+  eq(r.res.evict, [], '重新生成后没有移出');
+  eq(core.getArchived(ctx.store, '实体', 'char00057'), null, '旧存档已撤销');
+  ok('char00057' in r.vars.实体, '守卫仍在变量里');
+});
+
+await test('删楼：rollback 丢弃该层及之后的记录', () => {
+  const ctx = newCtx();
+  runFloor(ctx, 1, v => { delete v.实体.item00032; });
+  runFloor(ctx, 2, v => { delete v.实体.item00031; });
+  core.rollback(ctx.store, 2);
+  eq(core.listArchived(ctx.store, ctx.config, {}).map(x => x.key), ['item00032'], '只剩第 1 层的存档');
+});
+
+await test('每个对象最多保留 3 份快照', () => {
+  const ctx = newCtx();
+  for (let f = 1; f <= 5; f++) {
+    runFloor(ctx, f, v => {
+      if (f % 2) delete v.实体.item00032;
+      else v.实体.item00032 = { 类型: '物品', 名称: '钥匙扣', 在场: true, 所在: '', 备注: f };
+    });
+  }
+  runFloor(ctx, 6, v => { v.实体.item00032 = { 类型: '物品', 名称: '钥匙扣', 在场: true, 所在: '' }; });
+  runFloor(ctx, 7, v => { delete v.实体.item00032; });
+  runFloor(ctx, 8, v => { v.实体.item00032 = { 类型: '物品', 名称: '钥匙扣', 在场: true, 所在: '' }; });
+  runFloor(ctx, 9, v => { delete v.实体.item00032; });
+  eq(ctx.store.objects.实体.item00032.snapshots.map(s => s.floor), [5, 7, 9], '只留最近 3 份');
+});
+
+await test('整库备份：按间隔生成、只留最近几份（第 0 档，无需适配）', () => {
+  const config = core.normalizeConfig({ collections: [], backupInterval: 2, backupKeep: 2 }).config;
+  const ctx = { store: core.createStore(), config, initial: { 任意: { 结构: 1 } }, floors: [] };
+  for (let f = 1; f <= 6; f++) runFloor(ctx, f, v => { v.任意.结构 = f; });
+  eq(core.listBackups(ctx.store), [{ floor: 4 }, { floor: 6 }], '保留第 4、6 层');
+  eq(core.getBackup(ctx.store, 4), { 任意: { 结构: 4 } }, '备份内容正确');
+  eq(core.getBackup(ctx.store, 2), null, '更早的已清理');
+});
+
+await test('召回：提到名字或别名时找出存档；在场的不召回', () => {
+  const ctx = newCtx();
+  ctx.initial.实体.char00057.别称 = ['约翰'];
+  runFloor(ctx, 1, v => { delete v.实体.char00057; });
+  const vars = ctx.floors[1];
+  eq(core.recall({ store: ctx.store, config: ctx.config, variables: vars, text: '我想去找约翰问问' }).map(h => h.key), ['char00057'], '别名命中');
+  eq(core.recall({ store: ctx.store, config: ctx.config, variables: vars, text: '今天天气不错' }), [], '没提到不召回');
+  eq(core.recall({ store: ctx.store, config: ctx.config, variables: vars, text: '主角推开门' }), [], '在场对象不召回');
+  const text = core.formatRecall(core.recall({ store: ctx.store, config: ctx.config, variables: vars, text: '守卫在哪' }), ctx.config);
+  ok(text.startsWith('守卫（char00057）｜第 1 层存档：'), '格式带名称与编号');
+  ok(text.includes('"态度"') && !text.includes('"所在"'), '只带 recallFields 里的字段');
+});
+
+await test('UniPhone 默认示例：冻结不移出，只在被删除时存档', () => {
+  const ctx = { store: core.createStore(), config: uniphone.config, floors: [],
+    initial: { 角色档案: { 艾莉娅: { 姓名: '艾莉娅', 好感度: 650, 变量冻结: false } } } };
+  runFloor(ctx, 1, v => { v.角色档案.艾莉娅.变量冻结 = true; });
+  const r = runFloor(ctx, 6, () => {});
+  eq(r.res.evict, [], '冻结多久都不移出');
+  ok('艾莉娅' in r.vars.角色档案, '角色仍在变量里，小手机照常能读到');
+  const d = runFloor(ctx, 7, v => { delete v.角色档案.艾莉娅; });
+  eq(d.res.archived.map(x => [x.key, x.reason]), [['艾莉娅', 'removed']], '被删除时自动存档');
+  eq(core.getArchived(ctx.store, '角色档案', '艾莉娅').data.好感度, 650, '存的是删除前的数据');
+});
+
+await test('UniPhone 式结构（改成冻结即离场的变体）：按名字做键', () => {
+  const raw = loadJson('适配配置示例/UniPhone.json');
+  raw.collections[0].presence = { field: '变量冻结', absentValues: [true] };
+  const variant = core.normalizeConfig(raw);
+  eq(variant.errors, [], '变体配置合格');
+  const ctx = { store: core.createStore(), config: variant.config, floors: [],
+    initial: { 角色档案: { 艾莉娅: { 好感: 65, 变量冻结: false }, 布兰: { 好感: 10, 变量冻结: false } } } };
+  runFloor(ctx, 1, v => { v.角色档案.艾莉娅.变量冻结 = true; });
+  const r = runFloor(ctx, 4, () => {});
+  eq(r.res.evict.map(e => e.key), ['艾莉娅'], '冻结满 3 层后移出');
+  eq(core.listArchived(ctx.store, ctx.config, r.vars).map(x => [x.name, x.borrowed]), [['艾莉娅', false]], '前端可列出已归档角色');
+  eq(core.recall({ store: ctx.store, config: ctx.config, variables: r.vars, text: '艾莉娅还好吗' })[0].data.好感, 65, '按名字召回');
+  const back = runFloor(ctx, 5, v => { v.角色档案.艾莉娅.变量冻结 = false; }, ['角色档案.艾莉娅.变量冻结']);
+  eq(back.vars.角色档案.艾莉娅, { 好感: 65, 变量冻结: false }, '读回后解冻');
+});
+
+await test('AI 助手：结构轮廓会截短文字、折叠同类对象', () => {
+  const shape = ai.describeShape({ 角色档案: {
+    艾莉娅: { 好感: 65, 背景: '很长很长的一段背景故事，超过十二个字' },
+    布兰: { 好感: 10, 背景: '短' } }, 时间: '清晨' });
+  const s = JSON.stringify(shape);
+  ok(s.includes('一组对象，共2个'), '折叠同类对象');
+  ok(!s.includes('超过十二个字'), '长文字被截短');
+  ok(!s.includes('布兰":{'), '只展开第一个对象');
+});
+
+await test('AI 助手：解析模型回复并用真实变量核对', () => {
+  const stat = { 角色档案: { 艾莉娅: { 好感: 65, 变量冻结: false } } };
+  const good = '我的判断如下：\n```json\n' + JSON.stringify({ name: 'x', collections: [
+    { id: '角色', path: '角色档案', nameField: '', presence: { field: '变量冻结', absentValues: [true] }, matchKey: true }] }) + '\n```';
+  const r1 = ai.parseAdapterReply(good, stat);
+  ok(r1.ok && r1.config.collections[0].keepRounds === 3, '合格并补全默认值');
+  const bad = JSON.stringify({ collections: [{ path: '角色档案', nameField: '姓名', presence: { field: '在场' } }, { path: '不存在' }] });
+  const r2 = ai.parseAdapterReply(bad, stat);
+  ok(!r2.ok, '编造的字段应判为不合格');
+  ok(r2.errors.some(e => e.includes('姓名')) && r2.errors.some(e => e.includes('在场')), '指出编造的字段');
+  ok(r2.warnings.some(e => e.includes('不存在')), '不存在的路径给出提醒');
+  ok(!ai.parseAdapterReply('抱歉我不会', stat).ok, '没有 JSON 时报错');
+});
+
+await test('AI 助手：调用接口的地址、请求头正确，报错不泄露密钥', async () => {
+  const calls = [];
+  const fake = body => async (url, init) => { calls.push({ url, init }); return body; };
+  const api = { baseUrl: 'https://example.test/v1/', apiKey: 'sk-SECRET', model: 'm' };
+  const reply = await ai.callChatCompletion({ ...api, messages: [{ role: 'user', content: 'hi' }],
+    fetchImpl: fake({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '好' } }] }) }) });
+  eq(reply, '好', '返回内容');
+  eq(calls[0].url, 'https://example.test/v1/chat/completions', '地址拼接');
+  eq(calls[0].init.headers.Authorization, 'Bearer sk-SECRET', '请求头');
+  let msg = '';
+  try {
+    await ai.callChatCompletion({ ...api, messages: [],
+      fetchImpl: fake({ ok: false, status: 401, text: async () => 'invalid key sk-SECRET' }) });
+  } catch (e) { msg = e.message; }
+  ok(msg.includes('401') && !msg.includes('sk-SECRET'), '错误信息里不应出现密钥');
+});
+
+await test('AI 助手：一步生成配置（模拟模型回复）', async () => {
+  const stat = initial();
+  const answer = '```json\n' + JSON.stringify(loadJson('适配配置示例/通用骨架.json')) + '\n```';
+  const r = await ai.generateAdapterConfig({ cardName: '测试卡', statData: stat,
+    api: { baseUrl: 'https://example.test/v1', apiKey: 'k', model: 'm',
+      fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: answer } }] }) }) } });
+  ok(r.ok, `应合格：${r.errors.join('；')}`);
+  eq(r.config.collections.map(c => c.id), ['实体', '进程'], '两个集合');
+});
+
+const deepFreeze = o => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(deepFreeze); } return o; };
+
+await test('查看页：只读——冻结的仓库和配置也能整理，且不被改动', () => {
+  const ctx = { store: core.createStore(), config: skeleton.config, floors: [], initial: initial() };
+  const keys = Object.keys(ctx.initial.实体);
+  runFloor(ctx, 1, v => { delete v.实体[keys[0]]; });
+  const before = JSON.stringify(ctx.store);
+  deepFreeze(ctx.store); deepFreeze(ctx.config);
+  const vm = view.buildViewModel({ store: ctx.store, config: ctx.config, activeKeys: { 实体: [] } });
+  eq(vm.archive.total, 1, '列出 1 个存档');
+  eq(vm.archive.groups[0].items[0].active, false, '外壳告知不在变量里');
+  const snap = view.getSnapshot(ctx.store, '实体', keys[0]);
+  snap.data.被改 = true;
+  eq(JSON.stringify(ctx.store), before, '仓库没有被改动（拿到的是副本）');
+  eq(view.buildViewModel({ store: ctx.store, config: ctx.config }).archive.groups[0].items[0].active, null, '外壳没告知时不猜');
+});
+
+await test('查看页：坏数据、空数据不报错', () => {
+  for (const bad of [undefined, null, {}, { store: null }, { store: { objects: { 实体: { a: null, b: { snapshots: 'x' } } }, backups: 'x', dex: [] } }]) {
+    const vm = view.buildViewModel(bad);
+    eq([vm.archive.total, vm.dex.total, vm.backups.length], [0, 0, 0], '空清单');
+  }
+  eq(view.getSnapshot(null, 'a', 'b'), null, '没有就返回空');
+  eq(view.getBackupData({}, 3), null, '没有备份');
+});
+
+await test('查看页：多份快照、筛选、图鉴合并、备份清单', () => {
+  const store = { objects: { 实体: {
+    c1: { name: '守卫', aliases: ['老周'], snapshots: [{ floor: 3, reason: 'absent', data: { n: 1 } }, { floor: 9, reason: 'removed', data: { n: 2 } }] },
+    c2: { name: '商人', aliases: [], snapshots: [{ floor: 5, reason: 'absent', data: {} }] } },
+    没配置的集合: { x: { name: 'x', aliases: [], snapshots: [{ floor: 1, reason: 'removed', data: 1 }] } } },
+    backups: [{ floor: 20, data: { a: 1, b: 2 } }, { floor: 40, data: { a: 1 } }],
+    dex: { d1: { name: '游玩版', keywords: ['甲'], collection: '实体', floor: 7, data: { v: 2 } } } };
+  const presetDex = { d1: { name: '预置版', data: { v: 1 } }, d2: { name: '药', keywords: ['药水'], data: {} } };
+  const vm = view.buildViewModel({ store, config: skeleton.config, presetDex });
+  eq(vm.archive.groups.map(g => [g.id, g.known]), [['实体', true], ['没配置的集合', false]], '配置外的集合也列出');
+  const guard = vm.archive.groups[0].items[0];
+  eq([guard.key, guard.floor, guard.snapshots.map(s => s.floor)], ['c1', 9, [9, 3]], '最新在前');
+  eq(view.getSnapshot(store, '实体', 'c1', 3).data, { n: 1 }, '按楼层取旧快照');
+  eq(view.filterItems(vm.archive.groups[0].items, '老周').map(i => i.key), ['c1'], '按别称筛选');
+  eq(vm.dex.items.map(d => [d.id, d.name, d.source]).sort(), [['d1', '游玩版', 'store'], ['d2', '药', 'preset']], '同编号以游玩记录为准');
+  eq(view.getDexEntry(store, presetDex, 'd1').data, { v: 2 }, '图鉴内容同样以游玩记录为准');
+  eq(view.filterItems(vm.dex.items, '药水').map(d => d.id), ['d2'], '按关键词筛选图鉴');
+  eq(vm.backups, [{ floor: 40, sections: 1 }, { floor: 20, sections: 2 }], '备份新的在前');
+});
+
+await test('查看页：按形状认出进度条、短词列表、分组', () => {
+  eq(view.describeValue({ 当前: 3, 下限: 0, 上限: 10 }), { kind: 'meter', current: 3, max: 10, rest: [{ label: '下限', value: 0 }] }, '进度条');
+  eq(view.describeValue({ 当前: 3, 上限: 0 }).kind, 'group', '上限为 0 不画进度条');
+  eq(view.describeValue({ 当前: 3, 上限: 10, 说明: '字' }).kind, 'group', '混有文字不当进度条');
+  eq(view.describeValue(['疲惫', '旧伤']), { kind: 'tags', items: ['疲惫', '旧伤'] }, '短词列表');
+  eq(view.describeValue([{ a: 1 }]).kind, 'list', '对象列表');
+  eq([view.describeValue('').kind, view.describeValue([]).kind, view.describeValue({}).kind, view.describeValue(null).kind], ['empty', 'empty', 'empty', 'empty'], '空值');
+  eq(view.describeValue(false), { kind: 'bool', value: false }, '是否');
+});
+
+await test('回退：图鉴记录跟着楼层一起回退', () => {
+  const store = core.createStore();
+  store.dex.d1 = { name: '甲', floor: 5, data: {} };
+  store.dex.d2 = { name: '乙', floor: 9, data: {} };
+  core.rollback(store, 9);
+  eq(Object.keys(store.dex), ['d1'], '第 9 层及之后的图鉴记录被丢弃');
+});
+
+// ───────── v0.4：迟到读回、留桩、关键词触发、卡片侧工具 ─────────
+const people = extra => core.normalizeConfig({ collections: [{ id: '人', path: '人', nameField: '名', aliasField: ['别名', '代号'],
+  presence: { field: '在', absentValues: [false] }, keepRounds: 2, ...extra }], ...(extra && extra._top) });
+const peopleInit = () => ({ 人: { a1: { 名: '阿一', 别名: ['小一'], 代号: '夜枭', 在: true, 好感: 50, 资源: { 生命: { 当前: 5, 上限: 10 } } } } });
+const evictA1 = ctx => { runFloor(ctx, 1, v => { v.人.a1.在 = false; }); return runFloor(ctx, 3, () => {}); };
+
+await test('迟到读回：没走读回就被重新造出来的残缺对象，会被补齐', () => {
+  const ctx = { store: core.createStore(), config: people().config, floors: [], initial: peopleInit() };
+  eq(evictA1(ctx).res.evict.map(e => e.key), ['a1'], '先移出');
+  const r = runFloor(ctx, 4, v => { v.人.a1 = { 在: true, 好感: 60 }; }); // 没给 paths = 插件没来得及读回
+  eq(r.res.merge.map(m => m.key), ['a1'], '发现并补齐');
+  eq(r.vars.人.a1, { 在: true, 好感: 60, 名: '阿一', 别名: ['小一'], 代号: '夜枭', 资源: { 生命: { 当前: 5, 上限: 10 } } }, '新值保留，缺的补回');
+});
+
+await test('迟到读回：正常读回的不重复处理；可以关闭', () => {
+  const ctx = { store: core.createStore(), config: people().config, floors: [], initial: peopleInit() };
+  evictA1(ctx);
+  const r = runFloor(ctx, 4, v => { v.人.a1.在 = true; }, ['人.a1.在']);
+  eq(r.res.merge, [], '已经完整，不需要补');
+  const off = { store: core.createStore(), config: people({ _top: { lateRestore: 'off' } }).config, floors: [], initial: peopleInit() };
+  evictA1(off);
+  const r2 = runFloor(off, 4, v => { v.人.a1 = { 在: true }; });
+  eq([r2.res.merge, r2.vars.人.a1], [[], { 在: true }], '关闭后不补');
+});
+
+await test('迟到读回：被删除的对象默认不补（免得把已经删掉的人复活），设成 all 才补', () => {
+  const mk = top => ({ store: core.createStore(), config: people({ _top: top }).config, floors: [], initial: peopleInit() });
+  const a = mk({});
+  runFloor(a, 1, v => { delete v.人.a1; });
+  eq(runFloor(a, 2, v => { v.人.a1 = { 名: '另一个阿一', 在: true }; }).res.merge, [], '默认不补');
+  const b = mk({ lateRestore: 'all' });
+  runFloor(b, 1, v => { delete v.人.a1; });
+  eq(runFloor(b, 2, v => { v.人.a1 = { 在: true }; }).vars.人.a1.好感, 50, 'all 时补回');
+});
+
+await test('留桩：移出后变量里只留指定字段，仓库里是完整数据，之后不重复存档', () => {
+  const cfg = people({ stubFields: ['名'] });
+  eq(cfg.errors, [], '配置合格');
+  eq(cfg.config.collections[0].stubFields, ['在', '名'], '在场字段自动算进桩里');
+  const ctx = { store: core.createStore(), config: cfg.config, floors: [], initial: peopleInit() };
+  const r = evictA1(ctx);
+  eq(r.vars.人.a1, { 在: false, 名: '阿一' }, '只留桩');
+  const later = runFloor(ctx, 6, () => {});
+  eq([later.res.archived, later.res.evict, later.res.merge], [[], [], []], '桩不计层数、不重复存档');
+  eq(core.getArchived(ctx.store, '人', 'a1').data.好感, 50, '仓库里仍是完整数据');
+  eq(core.listArchived(ctx.store, ctx.config, later.vars).map(x => [x.borrowed, x.stub]), [[false, true]], '算作已存档（桩）');
+  eq(core.scanTriggers({ store: ctx.store, config: ctx.config, variables: later.vars, text: '夜枭回来了' }).map(h => h.key), ['a1'], '桩可以被关键词触发');
+  eq(people({ stubFields: ['名'], presence: null }).errors.length, 1, '没有离场判断时不允许设桩');
+});
+
+await test('留桩：读回时盖在桩上；桩被直接改动也会补齐；桩被删不会覆盖存档', () => {
+  const mk = () => { const c = { store: core.createStore(), config: people({ stubFields: ['名'] }).config, floors: [], initial: peopleInit() }; evictA1(c); return c; };
+  const a = mk();
+  const ra = runFloor(a, 4, v => { v.人.a1.在 = true; v.人.a1.好感 += 5; }, ['人.a1.在']);
+  eq([ra.ref.restore[0].overStub, ra.vars.人.a1.好感, ra.vars.人.a1.在, a.store.stubs], [true, 55, true, {}], '走读回：先恢复成完整对象再更新');
+  const b = mk();
+  const rb = runFloor(b, 4, v => { v.人.a1.在 = true; }); // 例如小手机直接改了变量，没经过读回
+  eq([rb.res.merge.length, rb.vars.人.a1.好感, b.store.stubs], [1, 50, {}], '没走读回：更新结束时补齐');
+  const c = mk();
+  const rc = runFloor(c, 4, v => { delete v.人.a1; });
+  eq([rc.res.archived, core.getArchived(c.store, '人', 'a1').data.好感, c.store.stubs], [[], 50, {}], '删桩不产生新存档');
+  const d = mk();
+  core.rollback(d.store, 3);
+  eq(d.store.stubs, {}, '回退到移出那一层之前，桩记录一并撤销');
+});
+
+await test('关键词触发：按名字、别名、代号、编号命中，只返回编号和名字', () => {
+  const cfg = core.normalizeConfig({ collections: [{ id: '实体', path: '实体', nameField: '名', aliasField: ['别名', '代号'] }] }).config;
+  const store = core.createStore();
+  const before = { 实体: {
+    char00057: { 名: '守卫', 别名: ['老周', '北门守卫'], 代号: 'Owl' },
+    char00058: { 名: '守卫', 别名: ['南门守卫'] },
+    item00001: { 名: 'cat' } } };
+  core.onUpdateEnded({ store, config: cfg, before, after: { 实体: {} }, floor: 1 });
+  const scan = text => core.scanTriggers({ store, config: cfg, variables: { 实体: {} }, text,
+    presetDex: { dex00001: { name: '城门守卫', keywords: ['卫兵'], collection: '实体' } } });
+  eq(scan('老周今天不在'), [{ kind: 'archive', collection: '实体', key: 'char00057', name: '守卫', matched: '老周' }], '按别名，只带编号和名字');
+  eq(scan('见到了 owl。').map(h => h.key), ['char00057'], '代号，不分大小写');
+  eq(scan('查一下 char00058 的情况').map(h => h.key), ['char00058'], '编号总能命中（即使没开 matchKey）');
+  eq(scan('守卫').map(h => h.key).sort(), ['char00057', 'char00058'], '重名的都命中，由编号区分');
+  eq(scan('a category of things'), [], '英文词要整词匹配，cat 不命中 category');
+  eq(scan('a cat sat').map(h => h.key), ['item00001'], '整词命中');
+  eq(scan('卫兵来了'), [{ kind: 'dex', collection: '实体', key: 'dex00001', name: '城门守卫', matched: '卫兵' }], '图鉴按关键词命中');
+  eq(core.scanTriggers({ store, config: cfg, variables: before, text: '老周' }), [], '已经在变量里的不触发');
+  eq(core.formatIndex(scan('老周和卫兵')), '守卫（char00057）｜已存档\n城门守卫（dex00001）｜图鉴', '清单格式');
+  eq(core.buildScanText(['一', '二', '三'], 2), '二\n三', '扫描深度');
+});
+
+await test('关键词触发：三种注入方式（带内容 / 只给清单 / 关闭）', () => {
+  const mk = mode => core.normalizeConfig({ collections: [{ id: '人', path: '人', nameField: '名' }], recall: { mode } }).config;
+  const store = core.createStore();
+  core.onUpdateEnded({ store, config: mk('full'), before: { 人: { a1: { 名: '阿一', 好感: 50 } } }, after: { 人: {} }, floor: 1 });
+  const run = mode => { const c = mk(mode); return core.formatRecall(core.recall({ store, config: c, variables: { 人: {} }, text: '阿一' }), c); };
+  ok(run('full').includes('"好感":50'), '带内容');
+  eq(run('index'), '阿一（a1）｜已存档', '只给清单');
+  eq(run('off'), '', '关闭');
+  eq(core.scanTriggers({ store, config: mk('off'), variables: { 人: {} }, text: '阿一' }).length, 1, '关闭注入后，扫描本身仍可用（给读回用）');
+  eq(core.normalizeConfig({ collections: [], recall: { mode: 'x' } }).errors.length, 1, '不认识的方式会报错');
+});
+
+const sampleCard = () => ({ name: '测试卡', data: { name: '测试卡',
+  character_book: { name: '书', entries: [
+    { id: 0, comment: '世界观', content: '这是一个城邦。', enabled: true, keys: ['城邦'] },
+    { id: 1, comment: '[mvu_update]剧情摘要规则', content: '每轮更新 摘要。', enabled: true, keys: [] },
+    { id: 2, comment: '杂项', content: '回复末尾输出 <summary> 小结。', enabled: true, keys: [] },
+    { id: 3, comment: '旧总结（已停用）', content: 'x', enabled: false, keys: [] } ] },
+  extensions: {
+    regex_scripts: [{ id: 'r1', scriptName: '隐藏总结块', findRegex: '/<summary>[\\s\\S]*?<\\/summary>/g', disabled: false },
+      { id: 'r2', scriptName: '美化', findRegex: '/x/g', disabled: false }],
+    tavern_helper: { scripts: [{ type: 'script', id: 's1', name: '自动总结', enabled: true, content: '// 每 20 层总结一次' },
+      { type: 'script', id: 's2', name: 'MVU', enabled: true, content: 'registerMvuSchema(Schema)' }], variables: { keep: 1 } },
+    world: '' } } });
+const sampleParts = () => ({
+  scripts: [{ type: 'script', id: 'mvk-core', name: '[存档] 核心', enabled: true, content: '// core' },
+    { type: 'script', id: 'mvk-summary', name: '[存档] 摘要', enabled: true, content: '// summary', role: 'summary' }],
+  regexes: [{ id: 'mvk-hide', scriptName: '[存档] 收起变化块', findRegex: '/<change_\\w+>[\\s\\S]*?<\\/change_\\w+>/g', disabled: false }],
+  entries: [{ comment: '[mvu_plot]变化块输出规则', content: '…', enabled: true, keys: [] }] });
+
+await test('卡片检查：认出原卡的摘要/总结功能和 MVU', () => {
+  const info = kit.inspectCard(deepFreeze(sampleCard()), { statData: { 记事: { 摘要: {} }, 角色: {} } });
+  ok(info.hasMvu && info.summary.found && info.summary.maybe, '有 MVU、有摘要功能');
+  eq(info.summary.findings.map(f => [f.where, f.ref, f.confidence, f.enabled]), [
+    ['worldbook', 'id:1', 'high', true], ['worldbook', 'id:2', 'low', true], ['worldbook', 'id:3', 'high', false],
+    ['regex', 'r1', 'high', true], ['script', 's1', 'high', true], ['variables', '记事', 'high', true]], '逐项列出，名字像的算很可能，只在内容里提到的算可能');
+  eq(info.summary.choices, ['replace-original', 'keep-original', 'merge'], '给出三种处理方式');
+  const plain = kit.inspectCard({ data: { name: 'x', extensions: {} } });
+  eq([plain.hasMvu, plain.summary.found, plain.summary.choices, plain.installed], [false, false, [], null], '普通卡：没有摘要功能就不用选');
+});
+
+await test('组件注入：不改原卡；停用原卡摘要；撤回后和原卡一模一样', () => {
+  const original = deepFreeze(sampleCard());
+  const inspection = kit.inspectCard(original);
+  let msg = '';
+  try { kit.planInjection(original, { components: sampleParts(), inspection }); } catch (e) { msg = e.message; }
+  ok(msg.includes('需要先选择'), '原卡有摘要功能时，必须先选处理方式');
+  const r = kit.planInjection(original, { components: sampleParts(), inspection, summaryMode: 'replace-original', now: 't1' });
+  eq(r.changes.added, { scripts: 2, regexes: 1, entries: 1 }, '加了 4 个组件');
+  eq(r.changes.disabled, { entries: ['id:1'], regexes: ['r1'], scripts: ['s1'] }, '只停用「很可能是」且原本启用着的');
+  const e = r.card.data.character_book.entries;
+  eq([e[1].enabled, e[2].enabled, e[3].enabled, e[4].id, !!e[4].extensions.mvk_module], [false, true, false, 4, true], '「可能是」的不动；新条目接着编号并带标记');
+  eq(r.card.data.extensions.tavern_helper.variables, { keep: 1 }, '脚本区的其他内容原样保留');
+  ok(!('role' in r.card.data.extensions.tavern_helper.scripts[3]), '内部标记不写进卡里');
+  eq(kit.inspectCard(r.card).installed.summaryMode, 'replace-original', '能认出已安装');
+  eq(kit.removeInjection(r.card), sampleCard(), '撤回后与原卡完全一致（被停用的也恢复启用，原本就停用的不动）');
+  const again = kit.planInjection(r.card, { components: sampleParts(), inspection, summaryMode: 'replace-original' });
+  eq(again.card.data.extensions.tavern_helper.scripts.length, 4, '重复安装不会越装越多');
+  eq(again.changes.disabled, r.changes.disabled, '重复安装后，停用记录不丢');
+});
+
+await test('组件注入：保留原卡摘要 / 两边都保留；备份与还原', () => {
+  const original = sampleCard();
+  const inspection = kit.inspectCard(original);
+  const keep = kit.planInjection(original, { components: sampleParts(), inspection, summaryMode: 'keep-original' });
+  eq([keep.changes.added.scripts, keep.changes.skippedSummaryParts, keep.changes.disabled.scripts], [1, true, []], '不装本插件的摘要部分，原卡的不动');
+  const merge = kit.planInjection(original, { components: sampleParts(), inspection, summaryMode: 'merge' });
+  eq([merge.changes.added.scripts, merge.changes.disabled.entries], [2, []], '两边都保留');
+  let msg = '';
+  try { kit.planInjection(original, { components: { scripts: [{ id: 'bad', name: 'x' }] }, summaryMode: 'merge' }); } catch (e) { msg = e.message; }
+  ok(msg.includes('mvk-'), '组件编号不带前缀会被拒绝（否则撤回时认不出来）');
+  const backup = kit.makeBackup(original, { avatar: 'a.png', now: 't0' });
+  eq([backup.schema, backup.cardName], ['mvk/card-backup/v1', '测试卡'], '备份格式');
+  eq(kit.restoreBackup(merge.card, backup), original, '用备份还原后与原卡一致');
+  msg = '';
+  try { kit.restoreBackup(original, { schema: 'other' }); } catch (e) { msg = e.message; }
+  ok(msg.includes('格式不对'), '不认识的备份会被拒绝');
+});
+
+await test('补字段建议：只列出缺什么，不改任何东西', () => {
+  const cfg = core.normalizeConfig({ collections: [{ id: '人', path: '人', nameField: '名' },
+    { id: '物', path: '物', nameField: '名', aliasField: '别名', ownerField: '归属', presence: { field: '在' } }] }).config;
+  const tips = kit.suggestFieldFill(cfg);
+  eq(tips.map(t => [t.collection, t.missing.map(m => m.role)]), [['人', ['aliasField', 'ownerField', 'presence']]], '齐全的集合不出现');
+  eq([cfg.fillFields, cfg.summary.mode], [false, ''], '补字段默认关闭；摘要处理方式默认未决定');
+});
+
+await test('查看页：跳转表——编号能跳，重名的名字不能跳', () => {
+  const store = { objects: { 实体: {
+    char00057: { name: '守卫', aliases: ['老周'], snapshots: [{ floor: 3, reason: 'absent', data: { 图鉴: 'dex00001' } }] },
+    char00058: { name: '守卫', aliases: [], snapshots: [{ floor: 3, reason: 'absent', data: {} }] },
+    item00012: { name: '钥匙', aliases: [], snapshots: [{ floor: 3, reason: 'absent', data: {} }] } } } };
+  const vm = view.buildViewModel({ store, config: skeleton.config, presetDex: { dex00001: { name: '城门守卫', data: {} } } });
+  eq(vm.links.char00057.tab, 'archive', '编号可跳');
+  eq(vm.links['老周'].id, vm.links.char00057.id, '不重名的别名可跳');
+  ok(!('守卫' in vm.links), '两个都叫「守卫」：不按名字跳，避免跳错');
+  eq([vm.links['钥匙'].tab, vm.links.dex00001.tab, vm.links['城门守卫'].id], ['archive', 'dex', 'dex00001'], '物品名、图鉴编号、图鉴名可跳');
+  eq(vm.archive.groups[0].items.find(i => i.key === 'char00057').dex, 'dex00001', '认出对象用的图鉴');
+  ok(!('toString' in vm.links), '跳转表里没有多余的东西');
+});
+
+// ───────── v0.4：设置说明、自动换档、按角色卡保存 ─────────
+const rawCfg = () => ({ collections: [{ id: '人', path: '人', nameField: '名' }] });
+
+await test('设置：按角色卡保存，互不影响；不合格的配置不保存', () => {
+  const p = set.createProfiles();
+  ok(set.saveProfile(p, 'a.png', { config: rawCfg(), cardName: '甲', now: 't1' }).ok, '保存甲');
+  ok(set.saveProfile(p, 'b.png', { config: { collections: [] }, cardName: '乙', integration: 'database' }).ok, '保存乙');
+  eq([set.getProfile(p, 'a.png').config.recall.mode, set.getProfile(p, 'b.png').config.recall.mode], ['full', 'index'], '新建时按工作方式套用建议档位');
+  eq(set.getProfile(p, 'c.png'), null, '没保存过的卡没有设置');
+  const bad = set.saveProfile(p, 'a.png', { config: { collections: 'x' } });
+  eq([bad.ok, set.getProfile(p, 'a.png').cardName], [false, '甲'], '不合格时保留原来的');
+  const got = set.getProfile(p, 'a.png'); got.config.recall.mode = 'off';
+  eq(set.getProfile(p, 'a.png').config.recall.mode, 'full', '读出来的是副本，改它不影响已保存的');
+  ok(set.copyProfile(p, 'a.png', 'a2.png', { cardName: '甲 副本' }) && !set.copyProfile(p, 'b.png', 'a2.png'), '可复制给副本；默认不覆盖已有的');
+  eq([set.getProfile(p, 'a2.png').cardName, set.removeProfile(p, 'a2.png'), set.getProfile(p, 'a2.png')], ['甲 副本', true, null], '可删除');
+  eq(set.saveProfile(p, 'x.png', { config: rawCfg(), integration: 'nope' }).ok, false, '不认识的工作方式');
+});
+
+await test('设置：切换对接数据库时自动换档，并说明改了什么；之后可以手动改', () => {
+  const p = set.createProfiles();
+  set.saveProfile(p, 'a.png', { config: rawCfg() });
+  const r = set.switchIntegration(p, 'a.png', 'database', { now: 't2' });
+  eq(r.changes, [{ key: 'recall.mode', label: '提到已存档对象时', from: 'full', to: 'index', toLabel: '只放名称和编号' }], '自动换档');
+  ok(r.message.includes('对接数据库') && r.message.includes('手动改'), '提示里说明了改动和怎么调整');
+  eq(set.effectiveConfig(set.getProfile(p, 'a.png')).recall.mode, 'index', '生效');
+  const m = set.setSetting(p, 'a.png', 'recall.mode', 'full');
+  ok(m.ok && m.warning.includes('不建议'), '手动改成不建议的档位：允许，但给出提醒');
+  eq(set.setSetting(p, 'a.png', 'recall.mode', 'off').warning, '', '手动改成「不放」不提醒');
+  eq(set.setSetting(p, 'a.png', 'recall.mode', 'bogus').ok, false, '乱填的档位不保存');
+  const back = set.switchIntegration(p, 'a.png', 'standalone');
+  eq([back.changes[0].from, back.changes[0].to, set.getProfile(p, 'a.png').integration], ['off', 'full', 'standalone'], '切回独立使用时同样自动换档');
+  eq(set.switchIntegration(p, 'a.png', 'standalone').changes, [], '已经是建议档位时不改，并如实说明');
+  eq(set.switchIntegration(p, 'none.png', 'database').ok, false, '没保存过设置的卡不能切');
+});
+
+await test('设置：控制台说明文字齐全，建议档位跟着工作方式走', () => {
+  for (const [key, meta] of Object.entries(set.SETTING_NOTES)) {
+    ok(meta.label && meta.note && meta.note.length >= 10, `「${key}」要有标题和备注`);
+    for (const o of meta.options || []) ok(o.label && o.note, `「${key}」的选项「${o.value}」要有备注`);
+  }
+  const rec = integration => set.describeSetting('recall.mode', { integration, config: rawCfg() }).options.filter(o => o.recommended).map(o => o.value);
+  eq([rec('standalone'), rec('database')], [['full'], ['index']], '建议档位');
+  eq(set.describeSetting('recall.mode', { integration: 'database', config: { collections: [], recall: { mode: 'full' } } }).warning.includes('各放一遍'), true, '当前选择不合适时带警告');
+  eq(set.describeSetting('integration', { integration: 'database', config: rawCfg() }).current, 'database', '工作方式本身也有说明');
+  eq(set.describeSetting('nope', null), null, '不认识的设置');
+});
+
+await test('设置：没保存过时，采用卡里自带的那份（换设备、导入分享卡）', () => {
+  const card = kit.planInjection(sampleCard(), { components: sampleParts(), summaryMode: 'merge',
+    inspection: kit.inspectCard(sampleCard()), adapterConfig: rawCfg(), integration: 'database' }).card;
+  const p = set.createProfiles();
+  const r = set.resolveProfile(p, 'new.png', card);
+  eq([r.source, r.profile.integration, r.profile.config.collections[0].id], ['card', 'database', '人'], '从卡里取');
+  set.saveProfile(p, 'new.png', { config: { collections: [] } });
+  eq(set.resolveProfile(p, 'new.png', card).source, 'saved', '保存过的优先');
+  eq(set.resolveProfile(p, 'other.png', sampleCard()).source, 'none', '都没有');
+});
+
+console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);
+for (const f of failures) console.log(`  ✗ ${f}`);
+process.exit(failures.length ? 1 : 0);

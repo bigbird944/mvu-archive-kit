@@ -1,0 +1,34 @@
+{
+  "_说明": "配合 ../../规格书.md 的参考规范（MVU骨架.zod.js）使用的适配配置。",
+  "name": "通用骨架",
+  "collections": [
+    {
+      "id": "实体",
+      "path": "实体",
+      "label": "实体",
+      "nameField": "名称",
+      "aliasField": "别称",
+      "ownerField": "所在",
+      "presence": { "field": "在场", "absentValues": [false] },
+      "keepRounds": 3,
+      "matchKey": false,
+      "recallFields": ["类型", "立场", "描述", "资源", "状态效果", "态度"]
+    },
+    {
+      "id": "进程",
+      "path": "进程",
+      "label": "任务与事件",
+      "nameField": "名称",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": { "field": "状态", "absentValues": ["已完成", "已失败", "已放弃"] },
+      "keepRounds": 3,
+      "matchKey": false,
+      "recallFields": ["类型", "状态", "进度", "描述"]
+    }
+  ],
+  "snapshotKeep": 3,
+  "backupInterval": 20,
+  "backupKeep": 5,
+  "recall": { "limit": 5, "minNameLength": 2, "maxChars": 600 }
+}
