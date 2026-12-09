@@ -1,0 +1,160 @@
+// MVU 变量库管理插件 · 外壳的运行部分（v0.4，第三步）
+// 把核心（core/core.mjs）接到 MVU 的事件上：指令解析完 → 读回；变量更新结束 → 存档、移出；生成前 → 把被提到的存档放进提示词；
+// 删楼、换 swipe → 回退。这里不直接碰酒馆：取配置、读写仓库、取楼层号、放提示词都由外面传进来（host），所以可以离线测试。
+//
+// 为什么放在扩展里运行，而不是打包成脚本注入到卡里（规格书 §9.8 原来的设想）：
+//   MVU 的事件是通过酒馆自己的事件通道发的（酒馆助手 4.13.0 的 eventEmit 就是调酒馆的 eventSource.emit），
+//   扩展直接就能收到，处理函数拿到的变量和 MVU 手里的是同一个对象，改它就是改结果。
+//   这样卡里不用多一段脚本，逻辑跟着插件更新，也少一个没验证过的环节。代价：别人拿到卡但没装插件时不会存档（本来也看不了存档）。
+//
+// 任何一步出错都只记日志、不往外抛：存档功能坏了不能连累 MVU 更新变量。
+//
+// 依据（只读了源码和类型声明，未在真实酒馆里验证）：
+//   - 酒馆助手 4.13.0 @types/iframe/exported.mvu.d.ts：COMMAND_PARSED(variables, commands, message_content)、
+//     VARIABLE_UPDATE_ENDED(variables, variables_before_update)；variables 是 { stat_data, ... }；commands[i].args[0] 是路径。
+//   - SillyTavern 1.18.0：eventSource.emit 按注册顺序逐个等处理函数做完。
+
+import * as core from '../core/core.mjs';
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** 从 MVU 的更新指令里取出它们涉及的路径（相对于 stat_data）。认不出的指令跳过。 */
+export function commandPaths(commands) {
+  const out = [];
+  const add = p => {
+    if (typeof p !== 'string' || !p) return;
+    const clean = p.replace(/^\/?stat_data[./]/, m => (m.startsWith('/') ? '/' : ''));
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  for (const c of (Array.isArray(commands) ? commands : [])) {
+    if (!isObj(c)) continue;
+    if (Array.isArray(c.args)) add(c.args[0]);
+    add(c.path);
+    add(c.from);
+  }
+  return out;
+}
+
+/** 放进提示词的那段文字：告诉模型这些对象存档时是什么样 */
+export function recallBlock(body, mode) {
+  if (!body) return '';
+  const head = mode === 'index'
+    ? '下面这些对象目前不在变量里，但有存档。剧情需要它们时照常写更新指令，存档的数据会自动回来：'
+    : '下面这些对象目前不在变量里，这是它们存档时的状态。剧情需要它们时照常写更新指令，存档的数据会自动回来，不要从头新建：';
+  return `<存档资料>\n${head}\n${body}\n</存档资料>`;
+}
+
+/**
+ * @param host {
+ *   getConfig(): object|null   这张卡生效的适配配置（补全过默认值的）；返回 null 表示自动存档关着
+ *   readStore(): object        从聊天变量读仓库
+ *   writeStore(store): void    把仓库存回聊天变量
+ *   getFloor(): number         正在处理的是第几层
+ *   getStat(): object|null     此刻的变量（生成前扫描用）
+ *   getMessages(): string[]    最近几条消息的文字，旧的在前
+ *   setPrompt(text): void      放进提示词；空字符串表示撤掉
+ *   log(level, message, error?): void
+ * }
+ */
+export function createRuntime(host) {
+  let store = null;
+  let prompted = false;
+  const last = { floor: -1, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' };
+
+  const getStore = () => {
+    if (!store) { store = host.readStore(); core.repairStore(store); }
+    return store;
+  };
+  const guard = (what, fn) => {
+    try { return fn(); } catch (e) {
+      last.error = `${what}：${e && e.message ? e.message : e}`;
+      try { host.log('error', last.error, e); } catch { /* 记日志也失败就算了 */ }
+      return null;
+    }
+  };
+  const clearPrompt = () => { if (prompted) { prompted = false; host.setPrompt(''); } };
+
+  return {
+    /** 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量 */
+    onCommandParsed(variables, commands) {
+      return guard('读回存档时出错', () => {
+        const config = host.getConfig();
+        const stat = isObj(variables) ? variables.stat_data : null;
+        if (!config || !isObj(stat)) return null;
+        const paths = commandPaths(commands);
+        if (!paths.length) return { restored: 0 };
+        const ref = core.resolveReferences({ store: getStore(), config, variables: stat, paths });
+        core.applyRestores(stat, ref.restore);
+        last.restored = ref.restore.length;
+        if (ref.restore.length) host.log('info', `读回了 ${ref.restore.length} 个存档对象`);
+        return { restored: ref.restore.length };
+      });
+    },
+
+    /** 变量更新结束：存档被删的和离场满期的，把满期的移出变量，到间隔就整库备份 */
+    onUpdateEnded(variables, before) {
+      return guard('存档时出错', () => {
+        const config = host.getConfig();
+        const stat = isObj(variables) ? variables.stat_data : null;
+        if (!config || !isObj(stat)) return null;
+        const floor = host.getFloor();
+        if (!Number.isInteger(floor) || floor < 0) return null;
+        const prev = isObj(before) && isObj(before.stat_data) ? before.stat_data : {};
+        const s = getStore();
+        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor });
+        core.applyMerges(stat, res.merge);
+        core.applyEvictions(stat, res.evict);
+        host.writeStore(s);
+        Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, backedUp: !!res.backedUp, error: '' });
+        if (res.archived.length || res.evict.length) host.log('info', `第 ${floor} 层：存档 ${res.archived.length} 个，移出 ${res.evict.length} 个`);
+        return { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, backedUp: !!res.backedUp };
+      });
+    },
+
+    /** 生成前：最近几条消息里提到了已存档的对象，就把它们的存档放进提示词 */
+    onGenerate() {
+      return guard('准备存档资料时出错', () => {
+        const config = host.getConfig();
+        if (!config || config.recall.mode === 'off' || config.recall.limit === 0) { clearPrompt(); return { recalled: 0 }; }
+        const text = core.buildScanText(host.getMessages(), config.recall.scanDepth);
+        const items = text ? core.recall({ store: getStore(), config, variables: host.getStat() || {}, text }) : [];
+        const block = recallBlock(core.formatRecall(items, config), config.recall.mode);
+        last.recalled = items.length;
+        if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
+        return { recalled: items.length, text: block };
+      });
+    },
+
+    /** 删楼之后：chatLength 是删完以后的楼层数，丢掉那之后的全部记录 */
+    onDeleted(chatLength) {
+      return guard('回退存档时出错', () => {
+        if (!host.getConfig() || !Number.isInteger(chatLength) || chatLength < 0) return null;
+        const s = getStore();
+        core.rollback(s, chatLength);
+        host.writeStore(s);
+        return { from: chatLength };
+      });
+    },
+
+    /** 换 swipe：这一层要重来，丢掉这一层及之后的记录 */
+    onSwiped(floor) {
+      return guard('回退存档时出错', () => {
+        if (!host.getConfig() || !Number.isInteger(floor) || floor < 0) return null;
+        const s = getStore();
+        core.rollback(s, floor);
+        host.writeStore(s);
+        return { from: floor };
+      });
+    },
+
+    /** 换了聊天或换了卡：手里的仓库作废，下次用时重新读；提示词里的存档资料撤掉 */
+    reload() {
+      store = null;
+      Object.assign(last, { floor: -1, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' });
+      guard('撤掉存档资料时出错', clearPrompt);
+    },
+
+    /** 最近一次干了什么（给控制台显示） */
+    status() { return { ...last }; },
+  };
+}

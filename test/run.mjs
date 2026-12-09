@@ -16,6 +16,7 @@ import * as upd from '../core/updater.mjs';
 import * as status from '../ui/status-data.mjs';
 import * as host from '../shell/host.mjs';
 import * as cardio from '../shell/cardio.mjs';
+import * as rt from '../shell/runtime.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -1087,7 +1088,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   const context = {
     extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
     eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
-    eventTypes: { CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
+    eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
     characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
     POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
     async callGenericPopup(box, type) { context.asked.push(all(box).map(n => n.textContent).filter(Boolean)); return type === 2 ? context.answer : 0; },
@@ -1095,6 +1096,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     async updateWorldInfoList() { context.worldsReloaded = true; },
     chat: [{ mes: '开场', swipe_id: 0, variables: [{ stat_data: JSON.parse(readPreset('简易').initVar) }] }],
     chatMetadata: {}, getRequestHeaders: () => ({}), async unshallowCharacter() {},
+    metaSaved: 0, saveMetadataDebounced() { context.metaSaved++; }, prompts: {}, setExtensionPrompt(key, text, position, depth) { context.prompts[key] = { text, position, depth }; },
   };
   const tavern = fakeTavern({ cards: { '无变量卡.png': { name: '无变量卡', data: withPreset.data }, '原卡.png': plainCard() } });
   const toasts = [];
@@ -1149,6 +1151,37 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const buttons = all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent);
     eq(buttons, ['重新检查', '更新', '打开变量面板', '打开存档查看页', '在这张副本上重装', '撤回', '导出备份', '用备份还原'], '控制台上的按钮');
     const btn = label => all(con).find(n => n.attrs.role === 'button' && n.textContent === label);
+
+    // 第三步：自动存档。这张卡装了「简易」预设，卡里带着适配配置，所以默认开
+    const archiveToggle = all(con).filter(n => n.tag === 'input')[1];
+    eq(archiveToggle.checked, true, '有适配配置的卡：自动存档默认开');
+    const emit = (name, ...args) => { for (const f of handlers[name] || []) f(...args); };
+    const stat0 = { ...JSON.parse(readPreset('简易').initVar), 角色: { 老周: { 身份: '守卫', 好感: 5, 在场: true } } };
+    const gone = { stat_data: { ...clone(stat0), 角色: {} } };
+    emit(host.MVU_UPDATE_ENDED, gone, { stat_data: clone(stat0) });
+    const saved0 = context.chatMetadata.variables[host.STORE_KEY];
+    ok(saved0 && saved0.objects.角色.老周.snapshots[0].data.好感 === 5 && context.metaSaved > 0, '收到「变量更新结束」：被删掉的角色存进了聊天变量里的仓库，并让酒馆保存');
+    context.chat.push({ mes: '北门又见到了老周。', is_user: true });
+    emit('GENERATION_AFTER_COMMANDS', 'normal', {}, true);
+    ok(!context.prompts[host.EXTENSION_ID], '试算提示词（dryRun）时不动');
+    emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
+    const p = context.prompts[host.EXTENSION_ID];
+    ok(p && p.text.includes('老周') && p.text.includes('守卫') && p.position === 1, '生成前：消息里提到了她，存档内容放进提示词');
+    const back = { stat_data: { ...clone(stat0), 角色: {} } };
+    emit(host.MVU_COMMAND_PARSED, back, [{ type: 'set', args: ['角色.老周.好感', '9'] }]);
+    eq(back.stat_data.角色.老周.身份, '守卫', '收到「指令解析完成」：指令提到她，先把存档放回变量');
+    context.chat.pop();
+    await new Promise(r => setTimeout(r, 420));
+    ok(texts().some(t => t.startsWith('最近一次（第') && t.includes('存档 1 个')), '控制台显示最近一次干了什么');
+    archiveToggle.checked = false;
+    archiveToggle.listeners.change();
+    await settle();
+    eq([context.prompts[host.EXTENSION_ID].text, context.extensionSettings[host.EXTENSION_ID].profiles.cards['无变量卡.png'].config.archive], ['', false], '手动关掉：撤掉提示词里的存档资料，按卡记住');
+    const untouched = { stat_data: { ...clone(stat0), 角色: {} } };
+    const savedCount = context.metaSaved;
+    emit(host.MVU_UPDATE_ENDED, untouched, { stat_data: clone(stat0) });
+    emit(host.MVU_COMMAND_PARSED, untouched, [{ type: 'set', args: ['角色.老周.好感', '9'] }]);
+    eq([untouched.stat_data.角色, context.metaSaved], [{}, savedCount], '关着的时候：不改变量，不写仓库');
     eq([btn('撤回').hidden, btn('用备份还原').hidden], [false, false], '当前是本插件的副本：撤回、还原可用');
 
     // 换到一张没装过的原卡，点安装
@@ -1181,6 +1214,110 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
   }
+});
+
+// ───────── 外壳（第三步）：自动存档 ─────────
+/** 假的宿主：一段聊天、一份仓库，模拟 MVU 每层楼发两次事件 */
+function fakeHost(config, initial) {
+  const h = { config, saved: null, writes: 0, prompt: null, floor: 0, messages: [], logs: [], stat: clone(initial) };
+  h.host = {
+    getConfig: () => h.config, readStore: () => (h.saved ? clone(h.saved) : core.createStore()),
+    writeStore(s) { h.saved = clone(s); h.writes++; }, getFloor: () => h.floor, getStat: () => clone(h.stat),
+    getMessages: () => h.messages, setPrompt(t) { h.prompt = t; }, log(level, msg) { h.logs.push(`${level}:${msg}`); },
+  };
+  h.rt = rt.createRuntime(h.host);
+  /** 走一层楼：commands 是模型写的指令，mutate 模拟 MVU 执行指令 */
+  h.turn = (floor, commands, mutate) => {
+    h.floor = floor;
+    const before = { stat_data: clone(h.stat) };
+    const vars = { stat_data: clone(h.stat) };
+    const parsed = h.rt.onCommandParsed(vars, commands);
+    mutate(vars.stat_data);
+    const ended = h.rt.onUpdateEnded(vars, before);
+    h.stat = vars.stat_data;
+    return { parsed, ended };
+  };
+  return h;
+}
+const simpleConfig = () => core.normalizeConfig(JSON.parse(readPreset('简易').adapter)).config;
+const simpleStat = () => ({ ...JSON.parse(readPreset('简易').initVar),
+  角色: { 艾莉娅: { 别名: ['小艾'], 身份: '船长', 好感: 32, 位置: '码头', 在场: true }, 老周: { 身份: '守卫', 好感: -3, 在场: true } },
+  物品: { 怀表: { 数量: 1, 归属: '艾莉娅', 描述: '走得不准' }, 干粮: { 数量: 3, 归属: '主角', 描述: '' } } });
+
+await test('自动存档：从指令里取路径，各种写法都认', () => {
+  eq(rt.commandPaths([{ type: 'set', args: ['角色.艾莉娅.好感', '5'] }, { type: 'x', args: ['stat_data.角色.老周.在场', false] },
+    { op: 'replace', path: '/角色/艾莉娅/位置' }, { op: 'move', from: '/stat_data/物品/怀表', path: '/物品/旧怀表' }, { type: 'bad' }, null, { args: [42] },
+    { type: 'set', args: ['角色.艾莉娅.好感', '6'] }]),
+    ['角色.艾莉娅.好感', '角色.老周.在场', '/角色/艾莉娅/位置', '/物品/旧怀表', '/物品/怀表'], '点号和斜杠两种写法都收，去掉开头的 stat_data，不重复，认不出的跳过');
+  eq(rt.commandPaths(undefined), [], '没有指令');
+});
+
+await test('自动存档：离场满期 → 连同持有物存档并移出；剧情提到 → 放进提示词；指令一写 → 数据原样回来', () => {
+  const h = fakeHost(simpleConfig(), simpleStat());
+  h.turn(1, [], s => { s.角色.艾莉娅.在场 = false; s.角色.艾莉娅.好感 = 40; });
+  ok('艾莉娅' in h.stat.角色 && h.writes === 1, '刚离场：还留在变量里；每层结束都把仓库存一次');
+  h.turn(2, [], () => {});
+  h.turn(3, [], () => {});
+  const r4 = h.turn(4, [], () => {});
+  eq([Object.keys(h.stat.角色), Object.keys(h.stat.物品), r4.ended.evicted], [['老周'], ['干粮'], 2], '离场满 3 层：她和她的怀表一起移出变量，别的不动');
+  eq([h.saved.objects.角色.艾莉娅.snapshots[0].data.好感, h.saved.objects.物品.怀表.snapshots[0].data.描述], [40, '走得不准'], '仓库里存着移出时的样子');
+  eq(h.rt.status().floor, 4, '记下最近一次是哪一层');
+
+  h.messages = ['今天风很大。', '你在码头远远看见了小艾。'];
+  const g = h.rt.onGenerate();
+  ok(g.recalled === 1 && h.prompt.startsWith('<存档资料>') && h.prompt.includes('艾莉娅') && h.prompt.includes('船长') && h.prompt.includes('不要从头新建'), `按别名命中，存档内容放进提示词：${h.prompt}`);
+  h.messages = ['今天风很大。'];
+  h.rt.onGenerate();
+  eq(h.prompt, '', '没人提到：把上次放的撤掉');
+
+  const r6 = h.turn(6, [{ type: 'set', args: ['角色.艾莉娅.在场', true] }], s => { s.角色.艾莉娅.在场 = true; });
+  eq([r6.parsed.restored > 0, h.stat.角色.艾莉娅.好感, h.stat.角色.艾莉娅.身份, h.stat.物品.怀表.归属], [true, 40, '船长', '艾莉娅'], '指令提到她：执行前先读回，好感、身份都在，怀表也跟着回来');
+  h.messages = ['小艾笑了。'];
+  eq(h.rt.onGenerate().recalled, 0, '已经回到变量里的不再放进提示词');
+});
+
+await test('自动存档：被删掉的先存一份；删楼、换 swipe 回退；换聊天重新读仓库', () => {
+  const h = fakeHost(simpleConfig(), simpleStat());
+  h.turn(1, [], s => { delete s.角色.老周; });
+  eq(h.saved.objects.角色.老周.snapshots[0].reason, 'removed', '模型把角色删了：删除前的数据存进仓库');
+  h.turn(2, [], s => { delete s.物品.干粮; });
+  ok(h.saved.objects.物品.干粮, '第 2 层删了干粮');
+  h.rt.onDeleted(2);
+  ok(!(h.saved.objects.物品 && h.saved.objects.物品.干粮) && h.saved.objects.角色.老周, '删掉第 2 层：那一层的存档撤销，之前的还在');
+  h.rt.onSwiped(1);
+  ok(!(h.saved.objects.角色 && h.saved.objects.角色.老周), '第 1 层换 swipe：那一层的存档也撤销');
+  const other = core.createStore();
+  other.objects.角色 = { 别人: { name: '别人', aliases: [], snapshots: [{ floor: 0, reason: 'removed', data: { 身份: '路人' } }] } };
+  h.saved = other;
+  h.messages = ['别人来了。'];
+  eq(h.rt.onGenerate().recalled, 0, '（对照）没通知换聊天时，用的还是手里那份仓库');
+  h.rt.reload();
+  eq([h.rt.onGenerate().recalled, h.rt.status().floor], [1, -1], '通知换聊天后：重新读仓库，状态清零');
+  h.rt.reload();
+  eq(h.prompt, '', '再换聊天：上一段聊天放的存档资料撤掉');
+});
+
+await test('自动存档：关着时什么都不做；出错不往外抛、不连累变量更新', () => {
+  const h = fakeHost(null, simpleStat());
+  const vars = { stat_data: simpleStat() };
+  delete vars.stat_data.角色.老周;
+  eq([h.rt.onUpdateEnded(vars, { stat_data: simpleStat() }), h.rt.onCommandParsed(vars, [{ args: ['角色.老周.好感'] }]), h.rt.onDeleted(0), h.rt.onSwiped(0)], [null, null, null, null], '没有配置：四个入口都直接返回');
+  eq([h.writes, h.prompt, '老周' in vars.stat_data.角色], [0, null, false], '不写仓库、不动提示词、不改变量');
+  eq(h.rt.onGenerate().recalled, 0, '生成前也不放东西');
+
+  const h2 = fakeHost(simpleConfig(), simpleStat());
+  eq([h2.rt.onUpdateEnded(null, null), h2.rt.onUpdateEnded({ stat_data: 'x' }, {}), h2.rt.onCommandParsed({}, [])], [null, null, null], '变量形状不对：跳过');
+  h2.floor = -1;
+  eq(h2.rt.onUpdateEnded({ stat_data: simpleStat() }, {}), null, '楼层号不对：跳过');
+  h2.floor = 1;
+  h2.host.writeStore = () => { throw new Error('存不进去'); };
+  const v2 = { stat_data: simpleStat() };
+  delete v2.stat_data.角色.老周;
+  eq(h2.rt.onUpdateEnded(v2, { stat_data: simpleStat() }), null, '保存仓库失败：不抛错');
+  ok(h2.rt.status().error.includes('存不进去') && h2.logs.some(l => l.startsWith('error:')), '错误记下来，控制台能看到');
+  const first = fakeHost(simpleConfig(), {});
+  const r = first.turn(0, [], s => Object.assign(s, simpleStat()));
+  eq([r.ended.archived, r.ended.evicted], [0, 0], '第一层、之前没有变量：不误存');
 });
 
 // ───────── 外壳（第二步）：写卡 ─────────

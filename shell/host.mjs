@@ -11,10 +11,12 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
 export const EXTENSION_ID = 'mvu-archive-kit';
-/** 仓库（存档、图鉴、备份）在聊天变量里的名字。运行脚本写好以后往这里存；现在还没有东西会写它。 */
+/** 仓库（存档、图鉴、备份）在聊天变量里的名字。自动存档打开时，shell/runtime.mjs 算出的结果由 index.js 存到这里。 */
 export const STORE_KEY = 'mvk_archive_store';
 /** MVU 更新完变量后发出的事件名（酒馆助手 4.13.0 类型声明里的 Mvu.events.VARIABLE_UPDATE_ENDED） */
 export const MVU_UPDATE_ENDED = 'mag_variable_update_ended';
+/** MVU 解析完更新指令、还没执行时发出的事件名（Mvu.events.COMMAND_PARSED） */
+export const MVU_COMMAND_PARSED = 'mag_command_parsed';
 
 /**
  * 取此刻的 MVU 变量：从最后一层往前找，第一个带 stat_data 的楼层就是。

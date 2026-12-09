@@ -4,8 +4,10 @@
 //   2. 打开页面时检查一次有没有新版本，有就提示。
 //   3. 在聊天界面的魔法棒菜单里放「变量面板」入口（开关打开时才显示）。
 //   4. （第二步）给卡装预设、撤回、导出备份、用备份还原。安装从不改原卡：先复制一份，只改副本。写卡逻辑在 shell/cardio.mjs。
-// 还没做什么：运行存档读回的脚本、AI 助手界面。所以现在能装变量结构、能看变量，但还不会存档。
-// 状态：第一步（1～3）用户在真实酒馆里装过，反馈没有问题；第二步（4）只做过离线测试，没有在真实酒馆里试过。
+//   5. （第三步）自动存档：接 MVU 的事件做存档、移出、读回，生成前把被提到的存档放进提示词，仓库存进聊天变量。逻辑在 shell/runtime.mjs。
+// 还没做什么：AI 助手界面、摘要功能、适配配置的编辑界面。
+// 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
+//       第三步（5）只做过离线测试，没有在真实酒馆里跑过。
 // 只用 SillyTavern.getContext() 提供的公开内容，不直接引用酒馆内部模块。
 
 import { createUpdater, extensionNameFromUrl } from './core/updater.mjs';
@@ -14,7 +16,8 @@ import { normalizeConfig } from './core/core.mjs';
 import * as settings from './core/settings.mjs';
 import { openViewerDialog } from './ui/viewer.mjs';
 import { openStatusDialog } from './ui/status.mjs';
-import { EXTENSION_ID, MVU_UPDATE_ENDED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection } from './shell/host.mjs';
+import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection } from './shell/host.mjs';
+import { createRuntime } from './shell/runtime.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall } from './shell/cardio.mjs';
 import { MVU_PRESETS } from './core/mvupreset.mjs';
 
@@ -77,6 +80,47 @@ async function refreshState() {
   const profile = state.cardId ? settings.resolveProfile(profiles(), state.cardId, state.card).profile : null;
   state.profile = profile;
   state.panel = settings.resolveStatusPanel(profile, state.inspection);
+  state.archive = settings.resolveArchive(profile);
+  cfgCache = null; // 角色数据可能刚补全，让自动存档重新取一次配置
+}
+
+// ───────── 第三步：自动存档（逻辑在 shell/runtime.mjs，这里只把酒馆的东西递给它） ─────────
+let cfgCache = null; // { id: 头像文件名, config: 生效的配置或 null }
+/** 当前这张卡生效的适配配置；自动存档关着、没选中角色、群聊时返回 null。事件里会频繁调用，所以不复制卡数据、按卡缓存。 */
+function archiveConfig() {
+  const c = ctx();
+  const ch = !c.groupId && c.characterId !== undefined && c.characterId !== null && Array.isArray(c.characters) ? c.characters[Number(c.characterId)] : null;
+  if (!ch || !ch.avatar || !ch.data) return null;
+  if (cfgCache && cfgCache.id === ch.avatar) return cfgCache.config;
+  const profile = settings.resolveProfile(profiles(), ch.avatar, { data: ch.data }).profile;
+  const config = settings.resolveArchive(profile).enabled ? settings.effectiveConfig(profile) : null;
+  cfgCache = { id: ch.avatar, config };
+  return config;
+}
+const runtime = createRuntime({
+  getConfig: archiveConfig,
+  readStore: () => readStore(ctx().chatMetadata),
+  writeStore(store) {
+    const c = ctx();
+    if (!c.chatMetadata.variables || typeof c.chatMetadata.variables !== 'object') c.chatMetadata.variables = {};
+    c.chatMetadata.variables[STORE_KEY] = store;
+    c.saveMetadataDebounced();
+  },
+  getFloor: () => ctx().chat.length - 1,
+  getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
+  getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
+  // 1 = 插在聊天记录里（按深度）；深度 1 = 最后一条消息之前；不参与世界书扫描；0 = 系统身份
+  setPrompt: text => { const c = ctx(); if (typeof c.setExtensionPrompt === 'function') c.setExtensionPrompt(EXTENSION_ID, text, 1, 1, false, 0); },
+  log(level, message, error) { (level === 'error' ? console.error : console.log)(LOG, message, error || ''); },
+});
+function describeArchiveStatus() {
+  const s = runtime.status();
+  if (s.error) return `最近一次出错：${s.error}`;
+  if (s.floor < 0) return '这段聊天里还没有处理过变量更新。';
+  const parts = [`存档 ${s.archived} 个`, `移出 ${s.evicted} 个`, `读回 ${s.restored} 个`];
+  if (s.merged) parts.push(`补回字段 ${s.merged} 个`);
+  if (s.backedUp) parts.push('做了一次整库备份');
+  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。`;
 }
 
 async function panelLayout() {
@@ -148,6 +192,17 @@ function buildConsole() {
   row.append(button('打开变量面板', openStatus), button('打开存档查看页', openViewer));
   panel.append(label, ui.panelReason, row, ui.panelFloor, el('div', 'mvk-con-note', panelMeta.note));
 
+  const archiveMeta = settings.SETTING_NOTES.archive;
+  const archive = section(archiveMeta.label);
+  const archiveLabel = el('label', 'checkbox_label mvk-con-check');
+  ui.archiveToggle = el('input');
+  ui.archiveToggle.type = 'checkbox';
+  ui.archiveToggle.addEventListener('change', () => saveToggle('archive', !!ui.archiveToggle.checked));
+  archiveLabel.append(ui.archiveToggle, el('span', '', '对这张卡自动存档、移出、读回'));
+  ui.archiveReason = el('div', 'mvk-con-line');
+  ui.archiveStatus = el('div', 'mvk-con-note');
+  archive.append(archiveLabel, ui.archiveReason, ui.archiveStatus, el('div', 'mvk-con-note', archiveMeta.note));
+
   const presets = section(settings.SETTING_NOTES.mvuPreset.label);
   ui.installWhy = el('div', 'mvk-con-line');
   ui.presetSelect = el('select', 'text_pole mvk-con-select');
@@ -199,7 +254,7 @@ function buildConsole() {
     presets.append(item);
   }
 
-  body.append(ver, card, panel, presets);
+  body.append(ver, card, panel, archive, presets);
   drawer.append(head, body);
   return drawer;
 }
@@ -214,6 +269,11 @@ function renderConsole() {
   ui.panelReason.textContent = state.cardId ? `${p.source === 'user' ? '' : '默认：'}${p.reason}` : '选中一张角色卡后才能设置。';
   ui.panelFloor.textContent = state.stat ? `当前变量取自第 ${state.floor} 层。` : '这段聊天里还没有 MVU 变量。';
   if (ui.menuItem) ui.menuItem.hidden = !p.enabled;
+  const a = state.archive || { enabled: false, reason: '', source: 'default' };
+  ui.archiveToggle.checked = !!(state.cardId && a.enabled);
+  ui.archiveToggle.disabled = !state.cardId;
+  ui.archiveReason.textContent = state.cardId ? `${a.source === 'user' ? '' : '默认：'}${a.reason}` : '选中一张角色卡后才能设置。';
+  ui.archiveStatus.textContent = state.cardId && a.enabled ? describeArchiveStatus() : '';
 
   // 安装这一块：按这张卡的情况决定哪些按钮出现
   const ours = !!(state.inspection && state.inspection.installed);
@@ -383,19 +443,22 @@ const doRestore = () => guarded(async () => {
   return true;
 });
 
-function onPanelToggle() {
+function onPanelToggle() { saveToggle('statusPanel', !!ui.panelToggle.checked); }
+/** 保存一个按卡的开关（变量面板、自动存档） */
+function saveToggle(key, value) {
   if (!state.cardId) return;
   const all = profiles();
-  const value = !!ui.panelToggle.checked;
   let res;
-  if (settings.getProfile(all, state.cardId)) res = settings.setSetting(all, state.cardId, 'statusPanel', value, { now: new Date().toISOString() });
+  if (settings.getProfile(all, state.cardId)) res = settings.setSetting(all, state.cardId, key, value, { now: new Date().toISOString() });
   else {
     // 这张卡还没保存过设置：以卡里自带的配置（没有就用空配置）为底，建一份
     const base = (state.profile && state.profile.config) || { collections: [] };
-    res = settings.saveProfile(all, state.cardId, { config: { ...base, statusPanel: value }, cardName: state.card ? state.card.name : '', now: new Date().toISOString() });
+    res = settings.saveProfile(all, state.cardId, { config: { ...base, [key]: value }, cardName: state.card ? state.card.name : '', now: new Date().toISOString() });
   }
   if (!res.ok) { toast('error', `没能保存：${(res.errors || []).join('；')}`); }
   else saveSettings();
+  cfgCache = null;
+  if (key === 'archive' && !value) runtime.reload(); // 关掉时把提示词里的存档资料撤掉
   refreshAll();
 }
 
@@ -469,12 +532,21 @@ function mount() {
 /** 卸掉本扩展放进页面的东西（界面、事件监听、定时器） */
 export function dispose() {
   clearTimeout(refreshTimer);
+  runtime.reload();
   while (cleanups.length) { try { cleanups.pop()(); } catch (e) { console.debug(LOG, e); } }
 }
 
 function start() {
   mount();
   const t = ctx().eventTypes || {};
+  // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
+  on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); });
+  on(t.CHARACTER_EDITED, () => { cfgCache = null; });
+  on(MVU_COMMAND_PARSED, (variables, commands) => { runtime.onCommandParsed(variables, commands); });
+  on(MVU_UPDATE_ENDED, (variables, before) => { runtime.onUpdateEnded(variables, before); });
+  on(t.GENERATION_AFTER_COMMANDS, (_type, _opts, dryRun) => { if (!dryRun) runtime.onGenerate(); });
+  on(t.MESSAGE_DELETED, () => { runtime.onDeleted(ctx().chat.length); });
+  on(t.MESSAGE_SWIPED, id => { runtime.onSwiped(Number(id)); });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();
   // 更新检查会让酒馆在服务器上联网查一次，可能要等几秒，所以放在后台，不挡界面

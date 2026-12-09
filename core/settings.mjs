@@ -90,6 +90,14 @@ export const SETTING_NOTES = Object.freeze({
       { value: false, label: '关闭', note: '不提供入口。卡自己有状态栏、或者用小手机看变量时选这个。' },
     ],
   },
+  archive: {
+    label: '自动存档',
+    note: '打开后，插件在每次变量更新结束时工作：被删掉的对象先存一份；离场满几层的对象存档后从变量里移出；剧情再提到它们时，把存档放进提示词，模型一写更新指令数据就自动回来。这张卡有适配配置（写明了角色、物品这些对象放在哪）时默认打开；没有配置时默认关闭。关掉以后插件不再碰变量，已有的存档还在，查看页照常能看。',
+    options: [
+      { value: true, label: '打开', note: '按这张卡的适配配置存档、移出、读回。' },
+      { value: false, label: '关闭', note: '插件不改变量、不往提示词里加东西。' },
+    ],
+  },
   fillFields: {
     label: '按预设粒度补足原卡变量字段',
     note: '默认不勾。目前只会列出原卡每组对象还缺哪种字段、缺了会少什么功能，不会改卡。',
@@ -151,6 +159,22 @@ export function resolveStatusPanel(profile, inspection, { pendingPreset = '' } =
   const chosen = readSetting(profile && profile.config, 'statusPanel');
   if (typeof chosen === 'boolean') return { enabled: chosen, source: 'user', defaultValue, reason: chosen === defaultValue ? reason : `你手动${chosen ? '打开' : '关闭'}了它。${reason}` };
   return { enabled: defaultValue, source: 'default', defaultValue, reason };
+}
+
+/**
+ * 这张卡要不要自动存档。用户手动选过就听用户的；没选过：有适配配置且配置里列了对象集合 → 开，否则关。
+ * @returns {{ enabled: boolean, source: 'user'|'default', defaultValue: boolean, hasCollections: boolean, reason: string }}
+ */
+export function resolveArchive(profile) {
+  const cfg = profile && isObj(profile.config) ? profile.config : null;
+  const hasCollections = !!cfg && Array.isArray(cfg.collections) && cfg.collections.length > 0;
+  const defaultValue = hasCollections;
+  const reason = hasCollections
+    ? `这张卡有适配配置（${cfg.collections.length} 组对象），所以默认打开。`
+    : '这张卡没有适配配置，插件不知道角色、物品这些对象放在变量的哪里，所以默认关闭。手动打开的话只会定期给整个变量库做备份。';
+  const chosen = readSetting(cfg, 'archive');
+  if (typeof chosen === 'boolean') return { enabled: chosen, source: 'user', defaultValue, hasCollections, reason: chosen === defaultValue ? reason : `你手动${chosen ? '打开' : '关闭'}了它。${reason}` };
+  return { enabled: defaultValue, source: 'default', defaultValue, hasCollections, reason };
 }
 
 // ───────── 按角色卡保存 ─────────
