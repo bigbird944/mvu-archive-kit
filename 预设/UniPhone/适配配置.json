@@ -1,0 +1,86 @@
+{
+  "_说明": "预设「UniPhone」（方案二）配套的适配配置。注入预设后，插件会把这份设为这张卡的适配配置。",
+  "_为什么默认不移出角色": "角色档案默认只在「被删除」时存档（presence 为 null），不会把冻结的角色从变量里移走。原因：小手机的花名册、幽讯、直播等 APP 直接读 角色档案，角色不在里面时会被当成「已离开」，和「冻结」的显示不同，幽讯里的聊天记录入口也会消失。",
+  "_想让冻结角色移出变量": "给 角色档案 同时加上 \"presence\": { \"field\": \"变量冻结\", \"absentValues\": [true] } 和 \"stubFields\": [\"姓名\", \"角色类型\", \"羁绊标签\", \"冻结原因\", \"冻结时间\", \"最后互动摘要\", \"最后已知位置\"]。这样移出时会在变量里留一个只含这几个字段的「桩」，小手机仍能认出这个角色是冻结状态；完整数据在仓库里，角色回来时自动补齐。注意：小手机拿到桩以后各个 APP 怎么显示，没有在真实酒馆里试过；羁绊角色（羁绊标签为 true）小手机不当作冻结处理，目前插件没有按它排除的设置。",
+  "name": "UniPhone 结构（预设）",
+  "collections": [
+    {
+      "id": "角色档案",
+      "path": "角色档案",
+      "label": "角色档案",
+      "nameField": "姓名",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": null,
+      "matchKey": true,
+      "recallFields": [
+        "身份",
+        "与user的关系",
+        "好感度",
+        "外貌描写",
+        "最后互动摘要",
+        "最后已知位置",
+        "备注"
+      ]
+    },
+    {
+      "id": "近期事件",
+      "path": "近期事件",
+      "label": "近期事件",
+      "nameField": "",
+      "presence": null,
+      "matchKey": false,
+      "recallFields": [
+        "时间",
+        "地点",
+        "参与者",
+        "摘要",
+        "影响",
+        "后续钩子"
+      ]
+    },
+    {
+      "id": "物品",
+      "path": "资产库.物品",
+      "label": "物品",
+      "nameField": "名称",
+      "presence": null,
+      "matchKey": true,
+      "recallFields": [
+        "名称",
+        "类型",
+        "数量",
+        "品质",
+        "状态",
+        "归属",
+        "当前位置"
+      ]
+    },
+    {
+      "id": "居所",
+      "path": "居所",
+      "label": "居所",
+      "nameField": "",
+      "presence": null,
+      "matchKey": true,
+      "recallFields": null
+    },
+    {
+      "id": "载具",
+      "path": "载具",
+      "label": "载具",
+      "nameField": "",
+      "presence": null,
+      "matchKey": true,
+      "recallFields": null
+    }
+  ],
+  "snapshotKeep": 3,
+  "backupInterval": 20,
+  "backupKeep": 5,
+  "recall": {
+    "limit": 5,
+    "minNameLength": 2,
+    "maxChars": 600
+  }
+}

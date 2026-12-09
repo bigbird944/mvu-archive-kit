@@ -31,7 +31,7 @@ function linkOrText(text, cls, ctx) {
   return b;
 }
 
-function renderNode(node, depth, ctx) {
+export function renderNode(node, depth, ctx) {
   switch (node.kind) {
     case 'empty': return el('span', 'mvk-v mvk-v-empty', '（空）');
     case 'bool': return el('span', 'mvk-v mvk-v-bool', node.value ? '是' : '否');

@@ -5,7 +5,9 @@
 //
 // 依据：参考卡（轮回空间）里 MVU 的组成方式；TavernWeave 制卡工具链的 MVU 基础组件约定
 // （[InitVar] 默认停用、变量列表 @D2、[mvu_update]更新规则 @D1、[mvu_update]输出格式 @D0）。
-// 加载脚本、规则文字、正则均为本插件自写；只沿用 TavernWeave 选定的 MVU 版本。均未在真实酒馆中运行验证。
+// 加载脚本、正则，以及「简易」「重型」的规则文字均为本插件自写；只沿用 TavernWeave 选定的 MVU 版本。
+// 「UniPhone」「联动」两套用到了 ST-UniPhone 的变量结构、更新规则和输出格式原文（原作者 MTTT.Sir，已获许可加入并署名，见 UNIPHONE_CREDIT；不含二次授权）。
+// 均未在真实酒馆中运行验证。
 
 export const MVU_PRESET_VERSION = '0.4.0';
 
@@ -14,11 +16,25 @@ export const PINNED = Object.freeze({
   mvuBundle: 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@571f5d6439fc66415effb6fc45547cec88ab4062/artifact/bundle.js',
   mvuZod: 'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource@a796a5da2cc5993182d2ed44ddefac156e11af1c/dist/util/mvu_zod.js',
 });
+// 方案二、方案四用到的 ST-UniPhone 的署名信息；控制台要原样显示
+export const UNIPHONE_CREDIT = Object.freeze({
+  name: 'ST-UniPhone（通用小手机）',
+  author: 'MTTT.Sir',
+  post: 'https://discord.com/channels/1134557553011998840/1579025355908579479',
+  repo: 'https://github.com/LiarMTTT/ST-UniPhone',
+  version: 'v1.2.1（提交 54bf570）',
+});
+// 取得的许可只有「把变量结构加入本插件」，没有二次授权的许可；LICENSE 第六条写明了这一点
+const creditLine = c => `变量结构与规则来自 ${c.name}，原作者 ${c.author}，已获许可加入本插件；在它的基础上二次开发需另向原作者申请授权。原帖：${c.post}`;
+
 // 没有固定版本的写法；注入时统一换成上面的固定版本
 const UNPINNED_ZOD = /https:\/\/(?:testingcf|cdn)\.jsdelivr\.net\/gh\/StageDog\/tavern_resource(?:@[^/]+)?\/dist\/util\/mvu_zod\.js/g;
 
 /**
- * 可选的预设。files 是这套预设需要的文件（相对插件目录）；genericRules 是可选的通用规则文字；extract 表示从 Markdown 里取某一节的代码块。
+ * 可选的预设。files 是这套预设需要的文件（相对插件目录）；genericRules 是可选的通用规则文字；outputFormat 是这套预设自带的输出格式
+ * （不写就用本插件的 OUTPUT_FORMAT）；extract 表示从 Markdown 里取某一节的代码块。
+ * credit 是要署名的来源；installNotes 是装好后要告诉用户的话。
+ * panel 是变量面板（ui/status.mjs）的排版：先画哪块、卡片上露出哪几项；只影响显示，不进卡。
  * requires 列出这套预设依赖、但插件还没实现的功能：有未满足的依赖时，默认不允许注入。
  * pending 不为空表示这套预设的内容还没有（例如在等原作者授权），只占位，任何情况下都不能装。
  */
@@ -32,19 +48,31 @@ export const MVU_PRESETS = Object.freeze({
       initVar: '预设/简易/初始变量.json',
       updateRules: '预设/简易/更新规则.md',
       adapter: '预设/简易/适配配置.json',
+      panel: '预设/简易/面板布局.json',
     }),
     requires: Object.freeze([]),
     pending: '',
     needsExtraModel: false,
   }),
-  // 方案二：等 UniPhone 原作者授权后再写，现在只占位
+  // 方案二：小手机的变量结构里不靠小手机也成立的部分（原文照搬，已授权）
   UniPhone: Object.freeze({
     label: 'UniPhone 结构',
-    note: '沿用小手机（ST-UniPhone）的变量结构，装了小手机的人可以直接接上。正在等原作者授权，暂时不能装。',
-    files: null,
+    note: '沿用小手机（ST-UniPhone，原作者 MTTT.Sir）的变量结构和更新规则，只留不靠小手机也成立的十二个数据区：环境、雷达、主角、角色档案、资产库、居所、载具、编队、近期事件、舆论新闻、世界演化、规则变化。偏现代日常，内容较多。建议同时安装小手机：各个 APP 的界面，以及商店、任务、锻造等功能要装了它才有。',
+    files: Object.freeze({
+      schema: '预设/UniPhone/结构.zod.js',
+      initVar: '预设/UniPhone/初始变量.json',
+      updateRules: '预设/UniPhone/更新规则.md',
+      outputFormat: '预设/UniPhone/输出格式.md',
+      adapter: '预设/UniPhone/适配配置.json',
+      panel: '预设/UniPhone/面板布局.json',
+    }),
     requires: Object.freeze([]),
-    pending: '等待 UniPhone 原作者授权',
+    pending: '',
     needsExtraModel: false,
+    credit: UNIPHONE_CREDIT,
+    installNotes: Object.freeze([
+      '建议同时安装小手机（ST-UniPhone）：这套预设只有变量结构和规则，没有界面；商店、任务、锻造等要靠小手机 APP 的数据区没有包含在内，装上小手机后由它补齐。',
+    ]),
   }),
   // 方案三：全面重型
   重型: Object.freeze({
@@ -55,20 +83,33 @@ export const MVU_PRESETS = Object.freeze({
       initVar: '预设/重型/初始变量.json',
       updateRules: '预设/重型/更新规则.md',
       adapter: '预设/重型/适配配置.json',
+      panel: '预设/重型/面板布局.json',
       genericRules: '预设/重型/通用规则.md',
     }),
     requires: Object.freeze([]),
     pending: '',
     needsExtraModel: false,
   }),
-  // 方案四：重型 + UniPhone 并与小手机联动；同样等授权
+  // 方案四：小手机的结构原样保留，再加上重型的成长字段和六个数据区；检定用小手机的骰子模块
   联动: Object.freeze({
     label: '重型 + UniPhone 联动',
-    note: '把重型结构和小手机的结构合在一起，并和小手机联动。正在等 UniPhone 原作者授权，暂时不能装。',
-    files: null,
+    note: '小手机（ST-UniPhone，原作者 MTTT.Sir）的变量结构原样保留，小手机可以直接读；再加上重型的等级、资源、技能、能力，以及世界、群体、势力、地点、任务、情报六个数据区。是四套里最重的，每轮输出最长。要安装小手机才能使用完整功能：检定用的是小手机骰子模块的掷骰规则，没装小手机时不做检定。',
+    files: Object.freeze({
+      schema: '预设/联动/结构.zod.js',
+      initVar: '预设/联动/初始变量.json',
+      updateRules: '预设/联动/更新规则.md',
+      outputFormat: '预设/UniPhone/输出格式.md',
+      adapter: '预设/联动/适配配置.json',
+      panel: '预设/联动/面板布局.json',
+      genericRules: '预设/联动/成长与计算规则.md',
+    }),
     requires: Object.freeze([]),
-    pending: '等待 UniPhone 原作者授权',
+    pending: '',
     needsExtraModel: false,
+    credit: UNIPHONE_CREDIT,
+    installNotes: Object.freeze([
+      '要安装小手机（ST-UniPhone）才能使用完整功能：各个 APP 的界面、商店、任务、锻造，以及检定用的骰子模块都由小手机提供。没装小手机时变量照常记录，但不做检定。',
+    ]),
   }),
   通用骨架: Object.freeze({
     label: '通用骨架（参考规范，带编号）',
@@ -90,7 +131,7 @@ export const MVU_PRESETS = Object.freeze({
 export function listMvuPresets() {
   return Object.entries(MVU_PRESETS).map(([id, p]) => {
     const blocked = p.pending || (p.requires.length ? `需要的功能还没实现：${p.requires.join('、')}` : '');
-    return { id, label: p.label, note: p.note, available: !blocked, blocked };
+    return { id, label: p.label, note: p.note, available: !blocked, blocked, credit: p.credit ? creditLine(p.credit) : '' };
   });
 }
 
@@ -171,7 +212,7 @@ export function runtimeScriptContent() {
  * @param files     { schema, initVar, updateRules, changeBlockRules?, adapter } 对应文件的文字内容
  *                  initVar 可以是对象或 JSON 文字；通用骨架没有 initVar 文件时传 null，会写入空对象（由结构的默认值补全）
  * @param withRules 预设带有通用规则（检定、熟练度、升级）时是否一起装；默认装，可以关
- * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object, notes: string[], hasRules: boolean }}
+ * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object, panelLayout: object|null, notes: string[], hasRules: boolean }}
  */
 export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
   const preset = MVU_PRESETS[presetId];
@@ -196,11 +237,19 @@ export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
   if (typeof adapter === 'string') adapter = JSON.parse(adapter);
   if (!isObj(adapter)) throw new Error(`预设「${presetId}」缺少适配配置`);
 
+  // 预设自带输出格式时用它的（小手机系的两套沿用小手机的写法），否则用本插件的
+  const outputFormat = preset.files && preset.files.outputFormat ? need('outputFormat', '输出格式').trim() : OUTPUT_FORMAT;
+
+  let panelLayout = files.panel === undefined || files.panel === null ? null : files.panel;
+  if (typeof panelLayout === 'string') {
+    try { panelLayout = JSON.parse(panelLayout); } catch (e) { throw new Error(`预设「${presetId}」的面板布局不是合法的 JSON：${e.message}`); }
+  }
+
   const entries = [
     entry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
     entry({ comment: '[存档插件]当前变量', content: VARIABLE_LIST, depth: 2, order: 9996 }),
     entry({ comment: '[mvu_update][存档插件]变量更新规则', content: rules, depth: 1, order: 9997 }),
-    entry({ comment: '[mvu_update][存档插件]变量输出格式', content: OUTPUT_FORMAT, depth: 0, order: 9998 }),
+    entry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
   ];
   if (preset.needsExtraModel) {
     const plot = need('changeBlockRules', '变化块规则').trim();
@@ -208,9 +257,11 @@ export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
   }
 
   const hasRules = withRules && !!(preset.files && preset.files.genericRules);
+  let rulesText = '';
   if (hasRules) {
-    // 规则里的骰池是 20 个 {{roll:1d20}}，由酒馆在每次生成前换成真随机数，所以不需要掷骰脚本
-    entries.push(entry({ comment: '[存档插件]通用规则', content: need('genericRules', '通用规则').trim(), depth: 1, order: 9994 }));
+    // 重型的规则自带骰池（20 个 {{roll:1d20}}，酒馆每次生成前换成真随机数）；联动的规则不带骰池，用小手机骰子模块的
+    rulesText = need('genericRules', '通用规则').trim();
+    entries.push(entry({ comment: '[存档插件]通用规则', content: rulesText, depth: 1, order: 9994 }));
   }
 
   const UPD = '<UpdateVariable(?:\\s[^<>]*)?>';
@@ -238,12 +289,17 @@ export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
   const notes = [
     '注入后要开一个新聊天，第一条消息才会带上初始变量；已有的聊天没有变量。',
     'MVU 是从网上（jsDelivr）加载的，第一次打开需要联网。',
+    '装上的只是变量结构，卡里不会多出状态栏；要看当前变量，用本插件控制台里的「变量面板」（只读）。',
   ];
-  if (hasRules) notes.push('通用规则里的骰子用的是酒馆的 {{roll:1d20}} 宏，每次生成前自动换成随机数；不想要这套规则，可以在世界书里停用「[存档插件]通用规则」这一条。');
+  if (hasRules && rulesText.includes('{{roll:')) notes.push('通用规则里的骰子用的是酒馆的 {{roll:1d20}} 宏，每次生成前自动换成随机数；不想要这套规则，可以在世界书里停用「[存档插件]通用规则」这一条。');
+  else if (hasRules) notes.push('附带的规则只管算式和成长，掷骰用小手机骰子模块的；不想要这套规则，可以在世界书里停用「[存档插件]通用规则」这一条。');
+  if (preset.installNotes) notes.push(...preset.installNotes);
+  if (preset.credit) notes.push(creditLine(preset.credit));
   if (preset.needsExtraModel) notes.push('这套预设需要在 MVU 设置里打开「额外模型更新变量」，并填好额外模型的接口。');
   return {
     components: { scripts: mark(scripts), regexes: mark(regexes), entries: mark(entries) },
     adapterConfig: adapter,
+    panelLayout,
     notes,
     hasRules,
   };

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import * as core from '../core/core.mjs';
 import * as ai from '../core/assistant.mjs';
 import * as view from '../ui/viewer-data.mjs';
@@ -12,6 +13,7 @@ import * as kit from '../core/cardkit.mjs';
 import * as set from '../core/settings.mjs';
 import * as mvu from '../core/mvupreset.mjs';
 import * as upd from '../core/updater.mjs';
+import * as status from '../ui/status-data.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -732,20 +734,224 @@ await test('MVU 预设「重型」：文件齐全，结构、初始变量、规�
   eq(kit.removeInjection(r.card), plainCard(), '注入再撤回与原卡一致');
 });
 
-await test('MVU 预设：四套方案都在清单里；等授权的两套只占位、不能装', () => {
-  const list = mvu.listMvuPresets();
-  eq(list.map(p => [p.id, p.available]), [['简易', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', false]], '清单与可用状态');
-  const info = kit.inspectCard(plainCard());
-  for (const id of ['UniPhone', '联动']) {
-    const c = mvu.checkMvuInjection(info, id, { acceptMissing: true });
-    ok(!c.ok && c.reasons[0].includes('授权'), `「${id}」强行也不能装`);
-    let msg = '';
-    try { mvu.buildMvuComponents(id, {}); } catch (e) { msg = e.message; }
-    ok(msg.includes('授权'), `「${id}」不能组装`);
+// 小手机系两套结构里照搬的那一段，以及在本机有 Zod 时把结构真跑起来
+const uniBlock = text => /\/\/ ── UniPhone 原结构开始 ──\n([\s\S]*?)\n\/\/ ── UniPhone 原结构结束 ──/.exec(text)[1];
+const uniRules = text => /<!-- @uniphone-rules:start -->[\s\S]*<!-- @uniphone-rules:end -->/.exec(text)[0];
+const checkSyntax = (code, tag) => {
+  const tmp = join(tmpdir(), `mvk-schema-${tag}-${process.pid}.mjs`);
+  writeFileSync(tmp, code);
+  try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe' }); } finally { unlinkSync(tmp); }
+};
+let zodLib = null;
+try { zodLib = createRequire(import.meta.url)('zod'); } catch { /* 本机没有 Zod：只做语法检查和字段对照 */ }
+const runSchema = code => {
+  if (!zodLib) return null;
+  let registered = null;
+  const win = { addEventListener() {} };
+  win.parent = win;
+  new Function('z', 'registerMvuSchema', '$', 'window', code.replace(/^import [^\n]+\n/m, ''))(zodLib, s => { registered = s; }, fn => fn(), win);
+  ok(registered && win.__phMvuSchema === registered, '结构已注册，并按小手机的约定挂出全局名字');
+  return registered;
+};
+const UNI_ROOTS = ['环境', '雷达系统', 'user', '角色档案', '资产库', '居所', '载具', '编队', '近期事件', '舆论新闻', '世界演化', '规则变化'];
+const checkAdapterFields = (adapter, schema, init) => {
+  const checked = ai.validateConfig(adapter, init);
+  ok(checked.ok, `适配配置合格：${(checked.errors || []).join('；')}`);
+  for (const c of adapter.collections) {
+    for (const f of [c.nameField, c.aliasField, c.ownerField, c.presence && c.presence.field, ...(c.recallFields || [])].filter(Boolean)) {
+      ok(schema.includes(`${f}:`), `适配配置「${c.id}」用到的字段「${f}」在结构里`);
+    }
   }
+};
+
+await test('MVU 预设「UniPhone」（方案二）：照搬的部分完整，只留不靠小手机的十二个区，署名齐全，可以装', () => {
+  const files = readPreset('UniPhone');
+  checkSyntax(files.schema, 'uni');
+  const block = uniBlock(files.schema);
+  for (const root of [...UNI_ROOTS, '配方', '系统', 'ero_power']) ok(new RegExp(`^  ${root}: \\w+\\.optional\\(\\),$`, 'm').test(block), `结构认得「${root}」`);
+  const init = JSON.parse(files.initVar);
+  eq(Object.keys(init), UNI_ROOTS, '初始变量只有不靠小手机的十二个区');
+  const rules = uniRules(files.updateRules);
+  eq(rules, files.updateRules.trim(), '更新规则整份都是照搬的原文');
+  const sections = [...rules.matchAll(/<!-- @uniphone-section:(\w+) -->/g)].map(m => m[1]);
+  eq(sections, ['_bootstrap', 'env', 'me', 'wardrobe', 'ch', 'bd', 'zc', 'home', 'vehicle', 'memory', 'news', 'world', 'rules'], '留下十三节，靠小手机 APP 的七节不收');
+  for (const s of sections) ok(rules.includes(`<!-- /@uniphone-section:${s} -->`), `「${s}」一节有头有尾`);
+  for (const root of UNI_ROOTS.filter(r => r !== '雷达系统')) ok(rules.includes(`${root}：`), `更新规则里讲了「${root}」`);
+  ok(rules.includes('雷达系统：record'), '更新规则里讲了「雷达系统」');
+  checkAdapterFields(JSON.parse(files.adapter), files.schema, init);
+  ok(files.schema.includes(mvu.PINNED.mvuZod) && !/cdn\.jsdelivr\.net/.test(files.schema), '结构适配器用的是固定版本');
+  const built = mvu.buildMvuComponents('UniPhone', files);
+  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length, built.hasRules], [2, 3, 4, false], '组件数量；没有附带规则');
+  const fmt = built.components.entries.find(e => e.comment === '[mvu_update][存档插件]变量输出格式').content;
+  ok(fmt.includes('<UpdateVariable>') && fmt.includes('add 需 op') && fmt !== mvu.OUTPUT_FORMAT, '输出格式用小手机的写法（add / replace / remove）');
+  ok(built.notes.some(n => n.includes('MTTT.Sir') && n.includes(mvu.UNIPHONE_CREDIT.post)), '装好后的提示里有原作者和原帖');
+  ok(built.notes.some(n => n.includes('建议同时安装小手机')), '提示建议安装小手机');
+  const credit = readFileSync(plugin('预设/UniPhone/来源说明.md'), 'utf8');
+  ok(credit.includes('MTTT.Sir') && credit.includes(mvu.UNIPHONE_CREDIT.post) && credit.includes('54bf570'), '来源说明写明原作者、原帖、取用的版本');
+  const S = runSchema(files.schema);
+  if (S) {
+    eq(S.parse(init), init, '初始变量通过校验且原样不变');
+    eq(S.parse({ 系统: { 积分: '12' }, 自定义区: { a: 1 }, user: { 现金: -5, 没见过: 1 } }), { user: { 现金: 0, 没见过: 1 }, 系统: { 积分: 12 }, 自定义区: { a: 1 } }, '小手机专属区和没见过的字段原样保留，数字夹回范围');
+    ok(!S.safeParse({ user: { 体力: '很多' } }).success, '类型不对会报错');
+  }
+  const info = kit.inspectCard(plainCard());
+  eq(mvu.checkMvuInjection(info, 'UniPhone'), { ok: true, reasons: [], warnings: [] }, '可以装');
+  const r = kit.planInjection(plainCard(), { components: built.components, inspection: info, mvuPreset: 'UniPhone', adapterConfig: built.adapterConfig });
+  eq(kit.removeInjection(r.card), plainCard(), '注入再撤回与原卡一致');
+});
+
+await test('MVU 预设「联动」（方案四）：小手机部分与方案二一字不差，重型增补对得上，检定交给小手机', () => {
+  const files = readPreset('联动');
+  const uni = readPreset('UniPhone');
+  checkSyntax(files.schema, 'link');
+  eq(uniBlock(files.schema), uniBlock(uni.schema), '结构里照搬的那一段和方案二完全相同');
+  eq(uniRules(files.updateRules), uni.updateRules.trim(), '更新规则里照搬的部分和方案二完全相同');
+  eq(files.outputFormat, uni.outputFormat, '输出格式共用同一份');
+  const extra = files.updateRules.slice(files.updateRules.indexOf('<!-- @mvk-section:linkage -->'));
+  ok(extra.includes('<!-- /@mvk-section:linkage -->'), '增补一节有头有尾');
+  const init = JSON.parse(files.initVar);
+  const NEW_ROOTS = ['天赋与技能', '世界', '群体', '势力', '地点', '任务', '情报'];
+  eq(Object.keys(init), [...UNI_ROOTS, ...NEW_ROOTS], '初始变量 = 小手机十二个区 + 新增七个区');
+  eq(init.天赋与技能, { 技能: {}, 天赋: {} }, '主角的技能和天赋放在小手机「自身」会读的位置');
+  ok(!('技能' in init.user) && !('能力' in init.user), '主角的技能不再放在 user 下面');
+  eq(Object.fromEntries(UNI_ROOTS.filter(k => k !== 'user').map(k => [k, init[k]])), Object.fromEntries(UNI_ROOTS.filter(k => k !== 'user').map(k => [k, JSON.parse(uni.initVar)[k]])), '小手机各区的初始内容不变');
+  for (const root of NEW_ROOTS) {
+    ok(new RegExp(`^  ${root}: [\\w()]+\\.optional\\(\\),$`, 'm').test(files.schema), `结构里有「${root}」`);
+    ok(extra.includes(`\n${root}：`), `增补规则里讲了「${root}」`);
+  }
+  for (const f of Object.keys(init.user).filter(k => !(k in JSON.parse(uni.initVar).user))) {
+    ok(files.schema.includes(`${f}:`) && extra.includes(f), `主角多出的「${f}」在结构和增补规则里都有`);
+  }
+  for (const f of ['别名', '立场', '所属势力', '信任度', '弱点', '变量冻结']) ok(files.schema.includes(`${f}:`) && extra.includes(f), `角色多出的「${f}」对得上`);
+  for (const must of ['不要因为好感', '本人在场', '已知事件', '隐秘事件', '系统.任务 是小手机']) ok(extra.includes(must), `增补规则写明：${must}`);
+  ok(!/\binsert\b|\bdelta\b/.test(extra), '增补规则只用小手机输出格式里有的操作');
+  for (const gone of ['在场', '据点', '记事', '道具', '装备', '着装']) ok(!new RegExp(`^\\s*${gone}:`, 'm').test(files.schema), `和小手机重叠的「${gone}」不再另设`);
+  checkAdapterFields(JSON.parse(files.adapter), files.schema, init);
+  const built = mvu.buildMvuComponents('联动', files);
+  eq([built.components.entries.length, built.hasRules, mvu.buildMvuComponents('联动', files, { withRules: false }).components.entries.length], [5, true, 4], '附带一条规则，可以不装');
+  const rules = built.components.entries.find(e => e.comment === '[存档插件]通用规则').content;
+  ok(!rules.includes('{{roll') && rules.includes('<掷骰规则>') && rules.includes('不做检定'), '不带骰池：掷骰用小手机的，没装小手机时不做检定');
+  const tiers = /const 熟练度档 = \[([^\]]+)\]/.exec(files.schema)[1].replace(/['\s]/g, '').split(',');
+  ok(tiers.every(t => rules.includes(t) && extra.includes(t)), '规则里的熟练度档位和结构一致');
+  for (const f of ['核心属性', '熟练度', '经验', '升级所需', '属性点', '等级', '资源', '状态效果', '好感度', '信任度', '声望']) ok(rules.includes(f) && files.schema.includes(`${f}:`), `规则提到的「${f}」在结构里`);
+  ok(built.notes.some(n => n.includes('要安装小手机') && n.includes('完整功能')) && built.notes.some(n => n.includes('MTTT.Sir')), '提示：装了小手机才有完整功能；署名');
+  ok(!built.notes.some(n => n.includes('{{roll')), '不再说骰子用的是酒馆的宏');
+  ok(readFileSync(plugin('预设/联动/来源说明.md'), 'utf8').includes('MTTT.Sir'), '有来源说明');
+  const S = runSchema(files.schema);
+  if (S) {
+    eq(S.parse(init), init, '初始变量通过校验且原样不变');
+    const d = S.parse({
+      user: { 等级: '3', 经验: { 当前: 120, 升级所需: 0 }, 资源: { 生命: 80, 法力: { 当前: 50, 上限: 30 } }, 核心属性: { 力量: 1200 } },
+      天赋与技能: { 技能: { 剑术: { 熟练度: '宗师', 经验: -2 } } },
+      角色档案: { 艾莉娅: { 立场: '盟友', 信任度: 150, 好感度: 2000, 变量冻结: 'false', 自定义: 'x' } },
+      势力: { 商会: { 声望: -300 } }, 群体: { 卫队: { 人数: -1, 状况: '解散' } }, 系统: { 积分: '7' },
+    });
+    eq(d.user, { 核心属性: { 力量: 999 }, 等级: 3, 资源: { 生命: { 当前: 80, 上限: 80 }, 法力: { 当前: 30, 上限: 30 } }, 经验: { 当前: 120, 升级所需: 1 } }, '主角的成长字段：资源夹在上限内');
+    eq(d.天赋与技能, { 技能: { 剑术: { 熟练度: '新手', 经验: 0 } } }, '认不出的熟练度回到新手');
+    eq(d.角色档案.艾莉娅, { 好感度: 1000, 变量冻结: false, 立场: '中立', 信任度: 100, 自定义: 'x' }, '角色：好感沿用小手机的刻度，信任度 0~100，没见过的字段保留');
+    eq([d.势力.商会.声望, d.群体.卫队, d.系统.积分], [-100, { 人数: 0, 状况: '解散' }, 7], '新增区夹取正常，小手机专属区照常保留');
+  }
+  const info = kit.inspectCard(plainCard());
+  eq(mvu.checkMvuInjection(info, '联动'), { ok: true, reasons: [], warnings: [] }, '可以装');
+  const r = kit.planInjection(plainCard(), { components: built.components, inspection: info, mvuPreset: '联动', adapterConfig: built.adapterConfig });
+  eq(kit.removeInjection(r.card), plainCard(), '注入再撤回与原卡一致');
+});
+
+await test('MVU 预设：四套方案都在清单里且都能装；用到小手机内容的两套带署名', () => {
+  const list = mvu.listMvuPresets();
+  eq(list.map(p => [p.id, p.available]), [['简易', true], ['UniPhone', true], ['重型', true], ['联动', true], ['通用骨架', false]], '清单与可用状态');
+  eq(list.map(p => !!p.credit), [false, true, false, true, false], '只有用到小手机内容的两套带署名');
   const d = set.describeSetting('mvuPreset', null);
-  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['简易', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', true]], '控制台选项跟着清单走');
-  ok(d.options.filter(o => o.disabled).every(o => /授权|还没实现/.test(o.note)), '不能装的选项写明原因');
+  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['简易', false], ['UniPhone', false], ['重型', false], ['联动', false], ['通用骨架', true]], '控制台选项跟着清单走');
+  ok(d.options.filter(o => o.disabled).every(o => /还没实现/.test(o.note)), '不能装的选项写明原因');
+  for (const id of ['UniPhone', '联动']) {
+    const o = d.options.find(x => x.value === id);
+    ok(o.note.includes('MTTT.Sir') && o.note.includes(mvu.UNIPHONE_CREDIT.post) && o.note.includes('安装小手机'), `「${id}」的说明里有原作者、原帖，并提到安装小手机`);
+  }
+  ok(set.describeSetting('mvuRules', null).note.includes('联动'), '通用规则的说明提到联动');
+});
+
+// ───────── 变量面板（只读展示当前变量） ─────────
+await test('变量面板：按预设的排版整理当前变量；只读；排版里没有的顶层键也看得到', () => {
+  const stat = deepFreeze({
+    世界: { 时间: '第三天 傍晚', 地点: '王国·港口', 天气: '' },
+    主角: { 状态: '疲惫', 生命: { 当前: 40, 上限: 100 }, 金钱: 12 },
+    角色: { 艾莉娅: { 身份: '船长', 好感: 15, 在场: true, 位置: '码头' }, 老周: { 身份: '守卫', 好感: -3, 在场: false } },
+    物品: {}, 任务: { 送信: { 状态: '已完成', 进度: '送到了' }, 找船: { 状态: '进行中', 进度: '问了两家' } },
+    近期事件: ['在码头遇见艾莉娅'], 卡自己加的: { 声望: 5 }, _内部: 1,
+  });
+  const layout = deepFreeze(JSON.parse(readPreset('简易').panel));
+  eq(status.checkLayout(layout), [], '布局合格');
+  const m = status.buildStatusModel(stat, layout);
+  eq(m.header.map(h => h.text), ['第三天 傍晚', '王国·港口'], '页头只放有内容的项');
+  eq(m.sections.map(s => [s.label, s.kind, s.empty]), [['主角', 'fields', false], ['世界', 'fields', false], ['角色', 'collection', false],
+    ['物品', 'collection', true], ['任务', 'collection', false], ['近期事件', 'fields', false], ['卡自己加的', 'fields', false]], '各区；空的标出来；排版外的键排在最后；下划线开头的不显示');
+  const chars = m.sections[2].items;
+  eq(chars.map(i => [i.name, i.badge, i.sub, i.dim, i.dimLabel]), [['艾莉娅', '好感 15', '船长 · 码头', false, ''], ['老周', '好感 -3', '守卫', true, '不在场']], '角色卡片：名字、好感、身份位置；不在场的变淡并排后');
+  eq(m.sections[4].items.map(i => [i.name, i.dim]), [['找船', false], ['送信', true]], '结束的任务排到后面');
+  eq(m.sections[0].node.entries.find(e => e.label === '生命').node.kind, 'meter', '当前 / 上限 画成进度条');
+  const auto = status.buildStatusModel(stat, null);
+  eq(auto.sections.map(s => [s.label, s.kind]), [['世界', 'fields'], ['主角', 'fields'], ['角色', 'collection'], ['物品', 'fields'], ['任务', 'collection'], ['近期事件', 'fields'], ['卡自己加的', 'fields']], '没有布局时按形状自动排');
+  eq([status.buildStatusModel(null, layout).empty, status.buildStatusModel({}, null).sections.length], [true, 0], '没有变量时不报错');
+  ok(status.checkLayout({ sections: [{ path: 'a' }, { path: 'a' }, { kind: 'x', path: 'b' }, {}] }).length === 3, '布局写错会被指出来');
+});
+
+await test('变量面板：四套预设都带排版，排版里的每一块都对得上初始变量', () => {
+  for (const id of ['简易', 'UniPhone', '重型', '联动']) {
+    const files = readPreset(id);
+    const layout = JSON.parse(files.panel);
+    eq(status.checkLayout(layout), [], `「${id}」的布局合格`);
+    const init = JSON.parse(files.initVar);
+    for (const s of layout.sections) {
+      ok(status.getPath(init, s.path) !== undefined, `「${id}」排版里的「${s.path}」在初始变量里`);
+      for (const f of [s.nameField, s.badgeField, s.dimWhen && s.dimWhen.field, ...(s.subFields || []), ...(s.fields || [])].filter(Boolean)) {
+        ok(files.schema.includes(`${f}:`) || files.schema.includes(`${f},`), `「${id}」排版用到的字段「${f}」在结构里`);
+      }
+    }
+    for (const h of layout.header) ok(files.schema.includes(`${h.path.split('.').pop()}:`), `「${id}」页头的「${h.path}」在结构里`);
+    const covered = new Set(layout.sections.map(s => s.path.split('.')[0]));
+    eq(Object.keys(init).filter(k => !covered.has(k)), [], `「${id}」初始变量的每个顶层区都排进了面板`);
+    const built = mvu.buildMvuComponents(id, files);
+    eq(built.panelLayout, layout, `「${id}」组装结果带上布局`);
+    ok(built.notes.some(n => n.includes('变量面板')), `「${id}」装好后提示去哪里看变量`);
+    ok(!status.buildStatusModel(init, layout).sections.some(s => s.note.includes('不在预设的排版里')), `「${id}」初始变量没有落到排版外`);
+  }
+});
+
+await test('变量面板：界面代码能画出来（用假的页面环境跑），没有任何按钮会改数据', async () => {
+  // 最小的假页面：只记下标签、类名、文字和子节点，够检查画了什么
+  const mk = tag => {
+    const n = { tag, className: '', textContent: '', children: [], attrs: {}, style: {}, listeners: {},
+      append(...c) { n.children.push(...c.filter(x => x !== undefined && x !== null)); },
+      replaceChildren(...c) { n.children = c; },
+      setAttribute(k, v) { n.attrs[k] = String(v); },
+      addEventListener(t, f) { n.listeners[t] = f; },
+      remove() { n.removed = true; }, focus() {} };
+    return n;
+  };
+  const prev = globalThis.document;
+  globalThis.document = { createElement: mk, body: mk('body') };
+  try {
+    const ui = await import('../ui/status.mjs');
+    const host = mk('div');
+    const stat = deepFreeze({ 世界: { 时间: '傍晚', 地点: '港口' }, 主角: { 生命: { 当前: 40, 上限: 100 } },
+      角色: { 艾莉娅: { 身份: '船长', 好感: 15, 在场: true, 描述: '<img src=x onerror=alert(1)>' } }, 物品: {}, 任务: {}, 近期事件: [] });
+    const panel = ui.mountStatusPanel(host, { data: stat, layout: JSON.parse(readPreset('简易').panel) });
+    const all = n => [n, ...n.children.flatMap(all)];
+    const texts = () => all(host).map(n => String(n.textContent)).filter(Boolean);
+    ok(texts().includes('变量面板 · 基础') && texts().includes('只读') && texts().includes('傍晚'), '画出标题、只读标记和页头');
+    const tabs = all(host).filter(n => n.className.startsWith('mvk-st-tab'));
+    eq(tabs.map(t => t.children[0].textContent), ['主角', '世界', '角色', '物品', '任务', '近期事件'], '左边是各个分区');
+    eq(all(host).filter(n => n.tag === 'button').length, tabs.length, '页面上的按钮只有切换分区这一种');
+    tabs[2].listeners.click();
+    ok(texts().includes('艾莉娅') && texts().includes('好感 15') && texts().includes('<img src=x onerror=alert(1)>'), '切到角色：卡片画出来；变量里的内容当纯文字，不当网页代码');
+    all(host).filter(n => n.className.startsWith('mvk-st-tab'))[3].listeners.click();
+    ok(texts().includes('「物品」现在是空的'), '空的分区有说明');
+    panel.update({ data: {} });
+    ok(texts().includes('变量面板 · 基础'), '换成空变量不报错');
+    panel.destroy();
+    ok(host.children[0].removed, '可以卸掉');
+  } finally { globalThis.document = prev; }
 });
 
 // ───────── 更新检查 ─────────

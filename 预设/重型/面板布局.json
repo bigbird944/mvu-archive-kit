@@ -1,0 +1,202 @@
+{
+  "title": "变量面板 · 重型",
+  "header": [
+    {
+      "path": "世界.时间"
+    },
+    {
+      "path": "世界.地点"
+    },
+    {
+      "label": "等级",
+      "path": "主角.等级"
+    }
+  ],
+  "sections": [
+    {
+      "path": "主角",
+      "label": "主角 · 概况",
+      "kind": "fields",
+      "id": "主角-概况",
+      "fields": [
+        "姓名",
+        "种族",
+        "性别",
+        "年龄",
+        "身份",
+        "等级",
+        "经验",
+        "属性点",
+        "状态",
+        "外貌",
+        "着装",
+        "货币"
+      ]
+    },
+    {
+      "path": "主角",
+      "label": "主角 · 属性与资源",
+      "kind": "fields",
+      "id": "主角-属性",
+      "fields": [
+        "属性",
+        "资源",
+        "状态效果"
+      ]
+    },
+    {
+      "path": "主角",
+      "label": "主角 · 技能与能力",
+      "kind": "fields",
+      "id": "主角-本事",
+      "fields": [
+        "技能",
+        "能力"
+      ]
+    },
+    {
+      "path": "主角",
+      "label": "主角 · 装备与道具",
+      "kind": "fields",
+      "id": "主角-物品",
+      "fields": [
+        "装备",
+        "道具"
+      ]
+    },
+    {
+      "path": "世界",
+      "label": "世界",
+      "kind": "fields"
+    },
+    {
+      "path": "角色",
+      "label": "角色",
+      "kind": "collection",
+      "badgeField": "立场",
+      "subFields": [
+        "身份",
+        "位置"
+      ],
+      "dimWhen": {
+        "field": "在场",
+        "values": [
+          false
+        ],
+        "label": "不在场"
+      }
+    },
+    {
+      "path": "群体",
+      "label": "群体",
+      "kind": "collection",
+      "badgeField": "状况",
+      "subFields": [
+        "归属",
+        "位置"
+      ],
+      "dimWhen": {
+        "field": "状况",
+        "values": [
+          "全灭",
+          "解散"
+        ],
+        "label": ""
+      }
+    },
+    {
+      "path": "势力",
+      "label": "势力",
+      "kind": "collection",
+      "badgeField": "声望",
+      "badgePrefix": "声望 ",
+      "subFields": [
+        "定位"
+      ],
+      "dimWhen": {
+        "field": "状态",
+        "values": [
+          "已解散",
+          "已合并"
+        ],
+        "label": "已不存在"
+      }
+    },
+    {
+      "path": "地点",
+      "label": "地点",
+      "kind": "collection",
+      "badgeField": "状态",
+      "subFields": [
+        "上级",
+        "层级"
+      ],
+      "dimWhen": {
+        "field": "状态",
+        "values": [
+          "已消失"
+        ],
+        "label": ""
+      }
+    },
+    {
+      "path": "据点",
+      "label": "据点",
+      "kind": "collection",
+      "subFields": [
+        "类型",
+        "所在地"
+      ]
+    },
+    {
+      "path": "载具",
+      "label": "载具",
+      "kind": "collection",
+      "subFields": [
+        "类型",
+        "所在地"
+      ]
+    },
+    {
+      "path": "任务",
+      "label": "任务",
+      "kind": "collection",
+      "badgeField": "状态",
+      "subFields": [
+        "类型",
+        "进度"
+      ],
+      "dimWhen": {
+        "field": "状态",
+        "values": [
+          "已完成",
+          "已失败",
+          "已放弃"
+        ],
+        "label": ""
+      }
+    },
+    {
+      "path": "情报",
+      "label": "情报",
+      "kind": "collection",
+      "badgeField": "可信度",
+      "subFields": [
+        "类别",
+        "来源"
+      ],
+      "dimWhen": {
+        "field": "时效",
+        "values": [
+          "已过期"
+        ],
+        "label": "已过期"
+      }
+    },
+    {
+      "path": "记事",
+      "label": "记事",
+      "kind": "fields"
+    }
+  ]
+}

@@ -71,12 +71,12 @@ export const SETTING_NOTES = Object.freeze({
     options: [
       { value: '', label: '不装', note: '保持原卡的样子，只用本插件的整库备份（第 0 档）。' },
       // 预设清单只在 mvupreset.mjs 里维护一份；不能装的标 disabled，并在备注里写原因
-      ...listMvuPresets().map(p => ({ value: p.id, label: p.label, note: p.available ? p.note : `${p.note}（${p.blocked}）`, disabled: !p.available })),
+      ...listMvuPresets().map(p => ({ value: p.id, label: p.label, note: (p.available ? p.note : `${p.note}（${p.blocked}）`) + (p.credit ? ` ${p.credit}` : ''), disabled: !p.available })),
     ],
   },
   mvuRules: {
     label: '附带通用规则（检定、熟练度、升级）',
-    note: '只有「重型」预设有。一份不挑世界观的最小规则：什么时候检定、怎么算、技能怎么涨熟练度、怎么升级。骰子由酒馆每次生成前给出真随机数，不需要额外脚本。卡里或世界书里已经有自己的规则时建议关掉，免得两套规则打架。装上以后也可以随时在世界书里停用那一条。',
+    note: '「重型」和「重型 + UniPhone 联动」两套预设有。一份不挑世界观的最小规则：什么时候检定、怎么算、技能怎么涨熟练度、怎么升级。「重型」自带骰子，由酒馆每次生成前给出真随机数，不需要额外脚本；「联动」不带骰子，掷骰用小手机骰子模块的规则，没装小手机时不做检定。卡里或世界书里已经有自己的规则时建议关掉，免得两套规则打架。装上以后也可以随时在世界书里停用那一条。',
     options: [
       { value: true, label: '装', note: '默认。' },
       { value: false, label: '不装', note: '只要变量结构，判定和成长全交给卡自己的规则或模型自由发挥。' },

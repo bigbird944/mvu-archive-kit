@@ -1,0 +1,120 @@
+{
+  "title": "变量面板 · UniPhone 结构",
+  "note": "没装小手机时用这个面板看变量；装了小手机以后，这些内容在小手机的各个 APP 里看更方便。",
+  "header": [
+    {
+      "path": "环境.日期"
+    },
+    {
+      "path": "环境.时间"
+    },
+    {
+      "path": "环境.当前位置"
+    }
+  ],
+  "sections": [
+    {
+      "path": "user",
+      "label": "主角",
+      "kind": "fields"
+    },
+    {
+      "path": "环境",
+      "label": "环境",
+      "kind": "fields"
+    },
+    {
+      "path": "角色档案",
+      "label": "角色",
+      "kind": "collection",
+      "nameField": "姓名",
+      "badgeField": "好感度",
+      "badgePrefix": "好感 ",
+      "subFields": [
+        "身份",
+        "位置"
+      ],
+      "dimWhen": {
+        "field": "变量冻结",
+        "values": [
+          true
+        ],
+        "label": "已冻结"
+      }
+    },
+    {
+      "path": "编队",
+      "label": "编队",
+      "kind": "fields"
+    },
+    {
+      "path": "资产库.物品",
+      "label": "物品",
+      "kind": "collection",
+      "id": "物品",
+      "nameField": "名称",
+      "badgeField": "数量",
+      "badgePrefix": "×",
+      "subFields": [
+        "类型",
+        "归属",
+        "当前位置"
+      ]
+    },
+    {
+      "path": "资产库.容器",
+      "label": "存放处",
+      "kind": "fields",
+      "id": "存放处"
+    },
+    {
+      "path": "居所",
+      "label": "居所",
+      "kind": "collection",
+      "subFields": [
+        "居所类型",
+        "所在位置"
+      ]
+    },
+    {
+      "path": "载具",
+      "label": "载具",
+      "kind": "collection",
+      "subFields": [
+        "载具类型",
+        "所在位置"
+      ]
+    },
+    {
+      "path": "近期事件",
+      "label": "近期事件",
+      "kind": "collection",
+      "nameField": "摘要",
+      "badgeField": "类型",
+      "subFields": [
+        "时间",
+        "地点"
+      ]
+    },
+    {
+      "path": "雷达系统",
+      "label": "雷达",
+      "kind": "fields"
+    },
+    {
+      "path": "舆论新闻",
+      "label": "舆论新闻",
+      "kind": "fields"
+    },
+    {
+      "path": "世界演化",
+      "label": "世界演化",
+      "kind": "fields"
+    },
+    {
+      "path": "规则变化",
+      "label": "规则变化",
+      "kind": "fields"
+    }
+  ]
+}

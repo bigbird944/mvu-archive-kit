@@ -34,11 +34,10 @@ node 一致性检查.mjs
 查看页用了浏览器模块，直接双击 `demo.html` 打不开，要起一个本地网页服务：
 
 ```
-cd 插件
 python -m http.server 8765 --bind 127.0.0.1
 ```
 
-然后打开 <http://127.0.0.1:8765/ui/demo.html>。
+然后打开 <http://127.0.0.1:8765/ui/demo.html>（存档查看页）或 <http://127.0.0.1:8765/ui/status-demo.html>（变量面板）。
 
 ## 使用许可
 
@@ -55,4 +54,15 @@ python -m http.server 8765 --bind 127.0.0.1
 ## 致谢与关系
 
 - 运行在 [SillyTavern](https://github.com/SillyTavern/SillyTavern)、酒馆助手（JS-Slash-Runner）和 MVU（MagVarUpdate）之上。
-- 「控制台 + 注入到卡副本」的产品形态参考了 [ST-UniPhone](https://github.com/LiarMTTT/ST-UniPhone)，并把它作为默认支持的测试对象。本仓库不包含它的代码。
+- 「控制台 + 注入到卡副本」的产品形态参考了 [ST-UniPhone](https://github.com/LiarMTTT/ST-UniPhone)，并把它作为默认支持的测试对象。
+
+## 第三方内容
+
+`预设/UniPhone/` 和 `预设/联动/` 两个文件夹里收录了 **ST-UniPhone（通用小手机）** 的变量结构、变量更新规则、变量输出格式和初始变量的原文。
+
+- 原作者：**MTTT.Sir**
+- 原帖：<https://discord.com/channels/1134557553011998840/1579025355908579479>
+- 仓库：<https://github.com/LiarMTTT/ST-UniPhone>
+- 取用的版本：v1.2.1（提交 54bf570）
+
+授权情况：本插件作者取得的是「把 UniPhone 的变量结构加入本插件」的许可，版权仍属于原作者；**没有申请二次授权的许可**。所以本仓库的 `LICENSE` 给出的授权不包括这部分内容——要在它的基础上做二次开发，需要自己向原作者另外申请授权（见 `LICENSE` 第六条）。哪些是原文、哪些是本插件自写的，见两个文件夹里的 `来源说明.md`。本仓库没有收录小手机的界面和 APP 代码，要用小手机请到原帖安装。

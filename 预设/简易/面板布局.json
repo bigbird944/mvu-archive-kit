@@ -1,0 +1,77 @@
+{
+  "title": "变量面板 · 基础",
+  "header": [
+    {
+      "path": "世界.时间"
+    },
+    {
+      "path": "世界.地点"
+    },
+    {
+      "path": "世界.天气"
+    }
+  ],
+  "sections": [
+    {
+      "path": "主角",
+      "label": "主角",
+      "kind": "fields"
+    },
+    {
+      "path": "世界",
+      "label": "世界",
+      "kind": "fields"
+    },
+    {
+      "path": "角色",
+      "label": "角色",
+      "kind": "collection",
+      "badgeField": "好感",
+      "badgePrefix": "好感 ",
+      "subFields": [
+        "身份",
+        "位置"
+      ],
+      "dimWhen": {
+        "field": "在场",
+        "values": [
+          false
+        ],
+        "label": "不在场"
+      }
+    },
+    {
+      "path": "物品",
+      "label": "物品",
+      "kind": "collection",
+      "badgeField": "数量",
+      "badgePrefix": "×",
+      "subFields": [
+        "归属"
+      ]
+    },
+    {
+      "path": "任务",
+      "label": "任务",
+      "kind": "collection",
+      "badgeField": "状态",
+      "subFields": [
+        "进度"
+      ],
+      "dimWhen": {
+        "field": "状态",
+        "values": [
+          "已完成",
+          "已失败",
+          "已放弃"
+        ],
+        "label": ""
+      }
+    },
+    {
+      "path": "近期事件",
+      "label": "近期事件",
+      "kind": "fields"
+    }
+  ]
+}

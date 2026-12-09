@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>变量面板 · 演示页（假数据）</title>
+<link rel="stylesheet" href="./viewer.css">
+<style>
+  body { margin: 0; padding: 16px; background: #121316; color: #dcdcd2; font-family: "Microsoft YaHei", system-ui, sans-serif; }
+  body.light { background: #ece8df; color: #2b2a27; --SmartThemeBodyColor: #2b2a27; --SmartThemeBlurTintColor: #f7f4ed; --SmartThemeQuoteColor: #9a4b1c; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; font-size: 14px; }
+  .bar button, .bar select { font: inherit; padding: 4px 12px; }
+  #mount { height: min(640px, calc(100vh - 90px)); max-width: 980px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span>演示页：下面全是假数据。要通过本地网页服务打开（在仓库根目录运行 python -m http.server 8765 --bind 127.0.0.1）。</span>
+  <select id="preset" aria-label="预设">
+    <option value="重型">重型</option><option value="简易">基础</option><option value="联动">联动</option><option value="">不带排版（自动）</option>
+  </select>
+  <button type="button" id="theme">切换浅色 / 深色</button>
+  <button type="button" id="blank">切换空变量</button>
+  <button type="button" id="popup">用弹窗打开</button>
+</div>
+<div id="mount"></div>
+<script type="module">
+import { mountStatusPanel, openStatusDialog } from './status.mjs';
+
+const 艾莉娅 = { 别名: ['小艾'], 在场: true, 立场: '同伴', 所属势力: '海风商会', 身份: ['船长'], 等级: 4, 位置: '王国·港口·码头',
+  好感度: 32, 信任度: 41, 态度: '觉得你靠得住，但还没说出她为什么急着出海。', 资源: { 生命: { 当前: 70, 上限: 90 } },
+  技能: { 航海: { 关联属性: '感知', 熟练度: '专家', 经验: 96, 说明: '看云识风' } }, 弱点: '怕火' };
+const samples = {
+  重型: {
+    世界: { 名称: '碎星海', 时间: '第三天 傍晚', 地点: '王国·港口·码头', 环境: '起风了，浪头拍着栈桥。', 物价: '银币；一顿饭 2，住一晚 5', 法则: ['夜里出海要点蓝灯'], 主线: { 当前阶段: '找一条肯出海的船', 下一节点: '午夜前离港' } },
+    主角: { 姓名: '林', 种族: '人类', 性别: '', 年龄: '二十出头', 身份: ['见习领航员'], 经验: { 当前: 60, 升级所需: 200 }, 属性点: 2, 等级: 2,
+      属性: { 力量: 11, 敏捷: 14, 感知: 13 }, 资源: { 生命: { 当前: 46, 上限: 80 }, 体力: { 当前: 20, 上限: 60 } }, 状态: '左臂擦伤，有点累',
+      状态效果: { 晕船: { 类别: '减益', 效果: '敏捷检定 -2', 持续: '到上岸', 来源: '风浪' } },
+      技能: { 绳结: { 关联属性: '敏捷', 熟练度: '学徒', 经验: 18, 说明: '' } }, 能力: { 听潮: { 来源: '血统', 类型: '被动', 效果: '能听出暗流的方向', 代价: '', 限制: '只在海上' } },
+      装备: { 旧短刀: { 部位: '腰间', 已装备: true, 品质: '普通', 状况: '磨损', 效果: '', 描述: '' } }, 道具: { 干粮: { 类型: '食物', 数量: 3, 效果: '', 存放: '背包' } },
+      外貌: '', 着装: '防水斗篷', 货币: { 银币: 12 } },
+    角色: { 艾莉娅, 老周: { 别名: ['北门守卫'], 在场: false, 立场: '中立', 身份: ['守卫'], 等级: 3, 位置: '王国·港口·北门', 好感度: -3, 信任度: 10, 最后互动: '收了酒，放你进了港。' } },
+    群体: { 灰帆水手: { 类型: '船员', 归属: '艾莉娅', 人数: 9, 编制: 12, 实力: '熟手，怕打硬仗', 位置: '码头', 当前指令: '装货', 状况: '减员', 描述: '' } },
+    势力: { 海风商会: { 定位: '垄断近海贸易', 实力: '三条大船', 首领: '不明', 声望: 8, 态度: '观望', 状态: '活跃' } },
+    地点: { 蓝灯礁: { 上级: '碎星海', 层级: '礁群', 危险: '暗流', 状态: '正常', 描述: '夜里有蓝光', 隐情: '光不是灯' } },
+    据点: {}, 载具: { 灰帆号: { 类型: '单桅船', 归属: '艾莉娅', 所在地: '码头', 状况: '帆补过，能走', 描述: '' } },
+    任务: { 午夜离港: { 类型: '主线', 委托方: '艾莉娅', 目标: '午夜前备齐淡水', 奖励: '带你出海', 期限: '今晚', 进度: '淡水 2/5', 状态: '进行中' }, 送信: { 类型: '委托', 状态: '已完成', 进度: '送到了' } },
+    情报: { 蓝灯的来历: { 类别: '传闻', 来源: '酒馆老板', 可信度: '存疑', 时效: '生效中', 关联: ['蓝灯礁'], 内容: '说是沉船上的灯。' } },
+    记事: { 近期事件: ['在码头遇见艾莉娅', '用一壶酒过了北门'], 阶段总结: {} },
+  },
+  简易: {
+    世界: { 时间: '第三天 傍晚', 地点: '王国·港口', 天气: '起风', 环境: '' }, 主角: { 状态: '有点累', 生命: { 当前: 46, 上限: 80 }, 体力: { 当前: 20, 上限: 60 }, 金钱: 12 },
+    角色: { 艾莉娅: { 别名: ['小艾'], 身份: '船长', 与主角关系: '同伴', 好感: 32, 状态: '', 位置: '码头', 在场: true, 描述: '' }, 老周: { 身份: '守卫', 好感: -3, 位置: '北门', 在场: false } },
+    物品: { 干粮: { 数量: 3, 归属: '主角', 描述: '' } }, 任务: { 午夜离港: { 状态: '进行中', 进度: '淡水 2/5', 描述: '' } }, 近期事件: ['在码头遇见艾莉娅'],
+  },
+  联动: {
+    环境: { 日期: '第三天', 时间: '傍晚', 当前位置: '港口码头', 天气: '起风' }, user: { 姓名: '林', 身份: '见习领航员', 体力: 40, 饱腹值: 70, 现金: 12, 等级: 2, 核心属性: { 力量: 11, 敏捷: 14 }, 资源: { 生命: { 当前: 46, 上限: 80 } } },
+    天赋与技能: { 技能: { 绳结: { 熟练度: '学徒', 经验: 18 } }, 天赋: { 听潮: { 类型: '被动', 效果: '能听出暗流的方向' } } },
+    世界: { 名称: '碎星海', 主线: { 当前阶段: '找船' } },
+    角色档案: { 艾莉娅: { 姓名: '艾莉娅', 身份: '船长', 立场: '同伴', 好感度: 320, 信任度: 41, 位置: '码头', 变量冻结: false }, 老周: { 姓名: '老周', 身份: '守卫', 立场: '中立', 好感度: 60, 变量冻结: true, 冻结原因: '离场' } },
+    编队: { 艾莉娅: { 位置: '码头', 分工: '掌舵' } }, 资产库: { 物品: { I001: { 名称: '干粮', 类型: '食物', 数量: 3, 归属: '主角', 当前位置: '随身' } }, 容器: { 随身: ['I001'] } },
+    势力: { 海风商会: { 定位: '垄断近海贸易', 声望: 8, 状态: '活跃' } }, 任务: { 午夜离港: { 类型: '主线', 状态: '进行中', 进度: '淡水 2/5' } },
+    近期事件: { EVT001: { 事件id: 'EVT001', 时间: '第三天', 地点: '码头', 类型: '相遇', 摘要: '在码头遇见艾莉娅' } }, 系统: { 积分: 30 },
+  },
+};
+const layouts = {};
+async function layoutOf(id) {
+  if (!id) return null;
+  if (!layouts[id]) layouts[id] = await (await fetch(`../预设/${id}/面板布局.json`)).json();
+  return layouts[id];
+}
+const sel = document.getElementById('preset');
+let isBlank = false;
+const current = async () => { const id = sel.value; return { data: isBlank ? {} : samples[id || '重型'], layout: await layoutOf(id) }; };
+const panel = mountStatusPanel(document.getElementById('mount'), await current());
+const refresh = async () => panel.update(await current());
+sel.addEventListener('change', refresh);
+document.getElementById('blank').addEventListener('click', () => { isBlank = !isBlank; refresh(); });
+document.getElementById('popup').addEventListener('click', async () => openStatusDialog(await current()));
+document.getElementById('theme').addEventListener('click', () => document.body.classList.toggle('light'));
+</script>
+</body>
+</html>
