@@ -14,6 +14,7 @@ import * as set from '../core/settings.mjs';
 import * as mvu from '../core/mvupreset.mjs';
 import * as upd from '../core/updater.mjs';
 import * as status from '../ui/status-data.mjs';
+import * as host from '../shell/host.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -977,6 +978,115 @@ await test('变量面板：界面代码能画出来（用假的页面环境跑�
     panel.destroy();
     ok(host.children[0].removed, '可以卸掉');
   } finally { globalThis.document = prev; }
+});
+
+// ───────── 外壳（第一步）：取数函数 + 入口脚本在假酒馆里跑一遍 ─────────
+await test('外壳：从聊天记录取此刻的变量、读仓库、把角色变成卡片形状，都不改动原数据', () => {
+  const chat = deepFreeze([
+    { mes: '开场', swipe_id: 0, variables: [{ stat_data: { 主角: { 金钱: 1 } } }] },
+    { mes: '玩家', is_user: true },
+    { mes: '回复', swipe_id: 1, variables: [{ stat_data: { 主角: { 金钱: 5 } } }, { stat_data: { 主角: { 金钱: 9 } }, 别的: 1 }] },
+    { mes: '没有变量的一层', swipe_id: 0, variables: [{}] },
+  ]);
+  eq(host.latestStatData(chat), { floor: 2, data: { 主角: { 金钱: 9 } } }, '从后往前找第一层带 stat_data 的，取当前 swipe 的那份');
+  eq([host.latestStatData([]), host.latestStatData(null), host.latestStatData([{ mes: 'x' }])], [null, null, null], '没有变量时返回空');
+  const empty = host.readStore({});
+  eq([Object.keys(empty.objects).length, empty.backups.length], [0, 0], '没有仓库时给一个空仓库');
+  const meta = deepFreeze({ variables: { [host.STORE_KEY]: { version: 1, objects: { 角色: { a: { name: 'a', aliases: [], snapshots: [] } } }, backups: [], dex: {} } } });
+  eq(Object.keys(host.readStore(meta).objects.角色), ['a'], '读到聊天变量里的仓库');
+  eq(Object.keys(host.readStore({ variables: { [host.STORE_KEY]: JSON.stringify(meta.variables[host.STORE_KEY]) } }).objects), ['角色'], '存成文字的也认');
+  const chars = deepFreeze([{ name: '甲', avatar: '甲.png', data: { name: '甲', extensions: {} } }, { name: '乙', avatar: '乙.png' }]);
+  eq(host.cardOf(chars, '0'), { id: '甲.png', card: { name: '甲', data: { name: '甲', extensions: {} } } }, '角色 → 卡片，标识用头像文件名');
+  eq([host.cardOf(chars, undefined), host.cardOf(chars, 1), host.cardOf(chars, 9)], [null, null, null], '没选角色、数据没加载全、序号不对：都返回空');
+  eq(host.activeKeysOf({ 角色: { 艾莉娅: {} }, 系统: { 任务: { T1: {} } } }, { collections: [{ id: '角色', path: '角色' }, { id: '任务', path: '系统.任务' }, { id: '物品', path: '物品' }] }),
+    { 角色: ['艾莉娅'], 任务: ['T1'], 物品: [] }, '告诉查看页哪些对象还在变量里（只给键名）');
+  const plain = kit.inspectCard(plainCard());
+  ok(host.describeInspection(plain)[0].includes('没有 MVU'), '没有变量的卡');
+  ok(host.describeInspection(kit.inspectCard(sampleCard()))[0].includes('自己带有 MVU'), '卡自己带 MVU');
+  ok(host.describeInspection(null)[0].includes('还没有选中'), '没选卡');
+});
+
+await test('外壳：入口脚本在假的酒馆页面里能跑起来——控制台、菜单入口、面板开关、更新提示', async () => {
+  const mk = tag => {
+    const n = { tag, className: '', textContent: '', children: [], attrs: {}, style: {}, listeners: {}, hidden: false,
+      append(...c) { n.children.push(...c.filter(x => x !== undefined && x !== null)); },
+      replaceChildren(...c) { n.children = c; },
+      setAttribute(k, v) { n.attrs[k] = String(v); },
+      addEventListener(t, f) { n.listeners[t] = f; },
+      remove() { n.removed = true; }, focus() {}, showModal() { n.open = true; }, close() { n.open = false; if (n.listeners.close) n.listeners.close(); } };
+    return n;
+  };
+  const all = n => [n, ...n.children.flatMap(all)];
+  const hosts = { extensions_settings2: mk('div'), extensionsMenu: mk('div') };
+  for (const [id, n] of Object.entries(hosts)) n.id = id;
+  const body = mk('body');
+  const find = id => [...Object.values(hosts), body].flatMap(all).find(n => n.id === id && !n.removed) || null;
+  const built = mvu.buildMvuComponents('简易', readPreset('简易'));
+  const info = kit.inspectCard(plainCard());
+  const withPreset = kit.planInjection(plainCard(), { components: built.components, inspection: info, mvuPreset: '简易', adapterConfig: built.adapterConfig }).card;
+  const handlers = {};
+  const context = {
+    extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
+    eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
+    eventTypes: { CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
+    characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }], characterId: '0',
+    chat: [{ mes: '开场', swipe_id: 0, variables: [{ stat_data: JSON.parse(readPreset('简易').initVar) }] }],
+    chatMetadata: {}, getRequestHeaders: () => ({}), async unshallowCharacter() {},
+  };
+  const toasts = [];
+  const saved = { document: globalThis.document, SillyTavern: globalThis.SillyTavern, fetch: globalThis.fetch, toastr: globalThis.toastr };
+  globalThis.document = { readyState: 'complete', createElement: mk, body, getElementById: find, addEventListener() {},
+    querySelector: sel => (sel.includes('mvk-dialog') ? all(body).find(n => n.tag === 'dialog' && n.open && !n.removed) || null : null) };
+  globalThis.SillyTavern = { getContext: () => context };
+  globalThis.toastr = { info: m => toasts.push(m), error: m => toasts.push(`错误：${m}`), success: m => toasts.push(m) };
+  globalThis.fetch = async url => {
+    const rel = decodeURIComponent(String(url).split('/通用分域架构/').pop().split('mvu-archive-kit/').pop());
+    const file = ['manifest.json', '预设/简易/面板布局.json'].find(f => String(decodeURIComponent(String(url))).endsWith(f));
+    if (!file) return { ok: false, status: 404, json: async () => ({}), text: async () => rel };
+    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(plugin(file), 'utf8')) };
+  };
+  const settle = () => new Promise(r => setTimeout(r, 30));
+  try {
+    const entry = await import('../index.js');
+    await settle();
+    const con = find(`${host.EXTENSION_ID}-console`);
+    ok(con && con.className.includes('inline-drawer'), '控制台放进了酒馆的扩展设置区');
+    const texts = () => all(con).map(n => String(n.textContent)).filter(Boolean);
+    ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「简易」')), '显示当前角色卡和检查结果');
+    ok(texts().some(t => t.includes('当前版本 0.4.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
+    ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
+    const toggle = all(con).find(n => n.tag === 'input');
+    const menu = find(`${host.EXTENSION_ID}-menu`);
+    eq([toggle.checked, menu.hidden], [true, false], '用自带预设的卡：面板默认开，菜单入口显示');
+    ok(texts().some(t => t.startsWith('默认：') && t.includes('简易')), '说明为什么默认开');
+    toggle.checked = false;
+    toggle.listeners.change();
+    await settle();
+    eq([toggle.checked, menu.hidden, context.saved > 0], [false, true, true], '手动关掉：菜单入口收起，并保存');
+    eq(context.extensionSettings[host.EXTENSION_ID].profiles.cards['无变量卡.png'].config.statusPanel, false, '按角色卡记住，放在扩展设置里');
+    toggle.checked = true;
+    toggle.listeners.change();
+    await settle();
+    menu.listeners.click();
+    await settle();
+    const dlg = all(body).find(n => n.tag === 'dialog' && n.open);
+    ok(dlg && all(dlg).some(n => n.textContent === '变量面板 · 基础'), '点菜单入口：弹出变量面板，用的是这套预设的排版');
+    context.chat.push({ mes: '回复', swipe_id: 0, variables: [{ stat_data: { ...JSON.parse(readPreset('简易').initVar), 角色: { 艾莉娅: { 身份: '船长', 好感: 5, 在场: true } } } }] });
+    for (const f of handlers.message_received) f();
+    await new Promise(r => setTimeout(r, 420));
+    ok(all(dlg).some(n => n.className === 'mvk-count' && String(n.textContent) === '1'), '来了新消息：开着的面板跟着刷新');
+    ok(texts().some(t => t.includes('当前变量取自第 1 层')), '控制台也跟着刷新');
+    ok(Object.keys(handlers).includes(host.MVU_UPDATE_ENDED), '也监听了 MVU 的「变量更新结束」');
+    dlg.close();
+    const buttons = all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent);
+    eq(buttons, ['重新检查', '更新', '打开变量面板', '打开存档查看页'], '控制台上的按钮：没有任何一个会改卡或改变量');
+    eq(all(con).filter(n => n.tag === 'details').map(n => n.children[0].textContent), ['基础（按名字记录）', 'UniPhone 结构', '重型（全面）', '重型 + UniPhone 联动', '通用骨架（参考规范，带编号）（暂时不能装）'].map(x => x), '列出预设说明');
+    ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
+    entry.dispose();
+    ok(con.removed && menu.removed && Object.values(handlers).every(l => l.length === 0), '卸载时把界面和事件监听都收走');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
+  }
 });
 
 // ───────── 更新检查 ─────────

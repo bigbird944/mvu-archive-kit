@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "minimum": { "sillytavern": "1.18.0", "tavernHelper": null },
+  "requirements": [
+    { "id": "host-context", "owner": "sillytavern", "symbol": "SillyTavern.getContext", "required": true, "fallback": null },
+    { "id": "events", "owner": "sillytavern", "symbol": "context.eventSource", "required": true, "fallback": null },
+    { "id": "event-types", "owner": "sillytavern", "symbol": "context.eventTypes", "required": true, "fallback": null },
+    { "id": "settings", "owner": "sillytavern", "symbol": "context.extensionSettings", "required": true, "fallback": null },
+    { "id": "save-settings", "owner": "sillytavern", "symbol": "context.saveSettingsDebounced", "required": true, "fallback": null },
+    { "id": "request-headers", "owner": "sillytavern", "symbol": "context.getRequestHeaders", "required": true, "fallback": null },
+    { "id": "unshallow", "owner": "sillytavern", "symbol": "context.unshallowCharacter", "required": false, "fallback": "不补全角色数据，直接用列表里已有的；角色数据没加载全时显示为「还没有选中角色卡」。" },
+    { "id": "message-variables", "owner": "tavern-helper", "symbol": "TavernHelper", "required": false, "fallback": "没装酒馆助手就没有楼层变量，变量面板显示「还没有变量」。" }
+  ]
+}

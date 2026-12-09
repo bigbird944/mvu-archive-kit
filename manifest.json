@@ -1,0 +1,11 @@
+{
+  "display_name": "MVU 变量库管理（存档插件）",
+  "loading_order": 100,
+  "js": "index.js",
+  "css": "style.css",
+  "author": "血色凤凰",
+  "version": "0.4.0",
+  "homePage": "https://github.com/bigbird944/mvu-archive-kit",
+  "auto_update": false,
+  "minimum_client_version": "1.18.0"
+}
