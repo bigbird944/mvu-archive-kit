@@ -872,6 +872,31 @@ await test('MVU 预设：四套方案都在清单里且都能装；用到小手�
 });
 
 // ───────── 变量面板（只读展示当前变量） ─────────
+await test('设置：变量面板的开关——用自带预设默认开，卡自己有 MVU 默认关，都可以手动改', () => {
+  const plain = kit.inspectCard(plainCard());
+  eq(set.resolveStatusPanel(null, plain), { enabled: false, source: 'default', defaultValue: false, reason: '这张卡没有 MVU 变量，没有内容可以显示。' }, '没有变量的卡：关');
+  const picking = set.resolveStatusPanel(null, plain, { pendingPreset: '重型' });
+  ok(picking.enabled && picking.source === 'default' && picking.reason.includes('重型'), '安装向导里选了自带预设：默认勾上');
+  const built = mvu.buildMvuComponents('简易', readPreset('简易'));
+  const injected = kit.planInjection(plainCard(), { components: built.components, inspection: plain, mvuPreset: '简易', adapterConfig: built.adapterConfig }).card;
+  const mine = kit.inspectCard(injected);
+  ok(mine.hasMvu && mine.installed.mvuPreset === '简易', '装了自带预设的卡，检查结果里既有 MVU 也记着是哪套预设');
+  ok(set.resolveStatusPanel(null, mine).enabled, '装了自带预设的卡：默认开（不会因为「有 MVU」被当成原生卡）');
+  const native = kit.inspectCard(sampleCard());
+  const off = set.resolveStatusPanel(null, native);
+  ok(native.hasMvu && !off.enabled && off.reason.includes('冲突'), '卡自己带 MVU：默认关，并说明原因');
+  const profiles = set.createProfiles();
+  ok(set.saveProfile(profiles, 'a.png', { config: built.adapterConfig }).ok, '先保存一份设置');
+  ok(set.setSetting(profiles, 'a.png', 'statusPanel', false).ok, '用自带预设的卡可以手动关掉');
+  eq([set.resolveStatusPanel(set.getProfile(profiles, 'a.png'), mine).enabled, set.resolveStatusPanel(set.getProfile(profiles, 'a.png'), mine).source], [false, 'user'], '手动关掉后以用户的选择为准');
+  set.setSetting(profiles, 'a.png', 'statusPanel', true);
+  const forced = set.resolveStatusPanel(set.getProfile(profiles, 'a.png'), native);
+  ok(forced.enabled && forced.source === 'user' && forced.reason.includes('手动打开'), '原生 MVU 卡也可以手动打开');
+  ok(core.normalizeConfig(set.getProfile(profiles, 'a.png').config).errors.length === 0, '多这一项不影响配置检查');
+  const d = set.describeSetting('statusPanel', set.getProfile(profiles, 'a.png'));
+  eq([d.current, d.options.map(o => o.value)], [true, [true, false]], '控制台能读到当前选择和两个选项');
+  ok(d.note.includes('默认打开') && d.note.includes('默认关闭'), '说明里写了两种默认');
+});
 await test('变量面板：按预设的排版整理当前变量；只读；排版里没有的顶层键也看得到', () => {
   const stat = deepFreeze({
     世界: { 时间: '第三天 傍晚', 地点: '王国·港口', 天气: '' },

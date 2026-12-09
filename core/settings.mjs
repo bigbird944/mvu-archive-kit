@@ -82,6 +82,14 @@ export const SETTING_NOTES = Object.freeze({
       { value: false, label: '不装', note: '只要变量结构，判定和成长全交给卡自己的规则或模型自由发挥。' },
     ],
   },
+  statusPanel: {
+    label: '变量面板（只读，看此刻的变量）',
+    note: '本插件自带的一个展示页，按分区显示当前变量。给卡装了本插件自带的预设时默认打开，因为预设不带状态栏；检查到这张卡自己就有 MVU 变量结构时默认关闭，免得和卡原生的状态栏重复或冲突。两种情况都可以手动改。只是开关显示，不改卡、不改变量。',
+    options: [
+      { value: true, label: '打开', note: '在控制台和聊天界面提供「变量面板」入口。' },
+      { value: false, label: '关闭', note: '不提供入口。卡自己有状态栏、或者用小手机看变量时选这个。' },
+    ],
+  },
   fillFields: {
     label: '按预设粒度补足原卡变量字段',
     note: '默认不勾。目前只会列出原卡每组对象还缺哪种字段、缺了会少什么功能，不会改卡。',
@@ -124,6 +132,25 @@ function writeSetting(config, key, value) {
   let cur = config;
   for (const seg of segs.slice(0, -1)) { if (!isObj(cur[seg])) cur[seg] = {}; cur = cur[seg]; }
   cur[segs[segs.length - 1]] = value;
+}
+
+/**
+ * 这张卡要不要显示变量面板。用户手动选过就听用户的；没选过按情况给默认值：
+ *   用的是本插件自带的预设 → 开（预设不带状态栏）；卡自己带 MVU 变量结构 → 关（避免和卡原生的前端冲突）；没有变量 → 关。
+ * @param profile     这张卡的设置（可为空）
+ * @param inspection  cardkit.inspectCard 的结果（可为空）
+ * @param pendingPreset  正在安装、还没写进卡里的预设名（安装向导里用）
+ * @returns {{ enabled: boolean, source: 'user'|'default', defaultValue: boolean, reason: string }}
+ */
+export function resolveStatusPanel(profile, inspection, { pendingPreset = '' } = {}) {
+  const preset = pendingPreset || (inspection && inspection.installed && inspection.installed.mvuPreset) || '';
+  let defaultValue = false;
+  let reason = '这张卡没有 MVU 变量，没有内容可以显示。';
+  if (preset) { defaultValue = true; reason = `这张卡用的是本插件自带的预设「${preset}」，预设不带状态栏，所以默认打开。`; }
+  else if (inspection && inspection.hasMvu) reason = '这张卡自己带有 MVU 变量结构，通常也有自己的状态栏，所以默认关闭，免得重复或冲突。';
+  const chosen = readSetting(profile && profile.config, 'statusPanel');
+  if (typeof chosen === 'boolean') return { enabled: chosen, source: 'user', defaultValue, reason: chosen === defaultValue ? reason : `你手动${chosen ? '打开' : '关闭'}了它。${reason}` };
+  return { enabled: defaultValue, source: 'default', defaultValue, reason };
 }
 
 // ───────── 按角色卡保存 ─────────
