@@ -547,6 +547,20 @@ await test('关键词触发：按名字、别名、代号、编号命中，只�
   eq(core.buildScanText(['一', '二', '三'], 2), '二\n三', '扫描深度');
 });
 
+await test('关键词扫描只读正文：去掉变量更新块和思维链（§9.24 第二条）', () => {
+  const UPD = '<UpdateVariable>\n<JSONPatch>\n[{"op":"replace","path":"/地点","value":"巡检司"}]\n</JSONPatch>\n</UpdateVariable>';
+  eq(core.stripNonStory(`二人进了二堂。\n${UPD}`), '二人进了二堂。', '更新块整块去掉（12-10 实机第 3 轮：「巡检司」只在更新块里，却调出了两条旧摘要）');
+  eq(core.stripNonStory(`二人进了二堂。\n<UpdateVariable>\n<JSONPatch>\n[{"path":"/地点","value":"巡检司"}]\n</UpdateVariable>`), '二人进了二堂。', '里面漏了 </JSONPatch> 也整块去掉');
+  eq(core.stripNonStory('二人进了二堂。\n<UpdateVariable>\n<JSONPatch>\n[{"path":"/地点","value":"巡检司"}]'), '二人进了二堂。', '更新块没闭合：从标签头去到结尾');
+  eq(core.stripNonStory(`开头。\n<updatevariable type="x">巡检司</UpdateVariable>\n结尾。`), '开头。\n\n结尾。', '标签大小写不同、带属性也认；更新块后面的正文留着');
+  eq(core.stripNonStory('<think>先想想要不要写 <UpdateVariable> 去巡检司</think>\n二人进了二堂。\n' + UPD), '二人进了二堂。', '思维链去掉；思维链里写到的标签不会被当成更新块开头、把正文一起去掉');
+  eq(core.stripNonStory('<thinking>巡检司</thinking>二人进了二堂。'), '二人进了二堂。', '<thinking> 也去掉');
+  eq(core.stripNonStory('<think>还没想完，二人进了二堂。'), '<think>还没想完，二人进了二堂。', '思维链没闭合：不动，免得把整条正文去掉');
+  eq(core.stripNonStory('他说「UpdateVariable」这个词。'), '他说「UpdateVariable」这个词。', '只是长得像的词不去');
+  eq(core.buildScanText(['甲', `乙\n${UPD}`, '丙'], 2), '乙\n丙', '扫描深度照旧按消息条数算，每条只取正文');
+  eq(core.buildScanText(['甲', UPD], 2), '甲', '整条都是更新块的消息去掉后不留空行');
+});
+
 await test('关键词触发：三种注入方式（带内容 / 只给清单 / 关闭）', () => {
   const mk = mode => core.normalizeConfig({ collections: [{ id: '人', path: '人', nameField: '名' }], recall: { mode } }).config;
   const store = core.createStore();
@@ -2247,6 +2261,8 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   // 关键词命中总结：合并成它的那批摘要里含这个词的
   eq(ask(['那艘黑帆船后来去了哪里？']), ['第 20 层｜艾莉娅第10轮：远处有一艘黑帆船'], '关键词「黑帆」命中总结：只调它那 20 条里写到黑帆的；第 48 层那条也写了黑帆，但不是合并成这条总结的，不调');
   eq(ask(['今天风很大。']), [], '什么都没提到：不调');
+  eq(ask(['今天风很大。\n<UpdateVariable>\n<JSONPatch>\n[{"op":"replace","path":"/记事/摘要/-","value":"灰衣人和老周都没来，远处有黑帆"}]\n</JSONPatch>\n</UpdateVariable>']), [],
+    '名字和关键词只写在变量更新块里：不算提到，不调（§9.24 第二条）');
   eq(ask(['艾莉娅忽然问起当年码头上那个灰衣人。'], 0), [], '上限填 0：不调旧摘要');
   h.config = config;
 });

@@ -774,10 +774,24 @@ export function getBackup(store, floor) {
   return b ? clone(b.data) : null;
 }
 
-/** 取最近几条消息拼成要扫描的文字（类似世界书的「扫描深度」） */
+/**
+ * 去掉不算「正文」的部分，只留剧情文字（§9.24 第二条）：
+ * - 思维链 `<think>…</think>`、`<thinking>…</thinking>`：只去成对的（没闭合的不动，免得把整条正文当成思维链去掉）；
+ * - 变量更新块 `<UpdateVariable>…</UpdateVariable>`：没闭合时从标签头去到结尾（模型漏写结束标签时，后面也都是更新指令）。
+ * 先去思维链，再去更新块：思维链里写到的 `<UpdateVariable>` 不会被当成更新块的开头，把后面的正文一起去掉。
+ */
+export function stripNonStory(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text
+    .replace(/<(think|thinking)(?:\s[^<>]*)?>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<UpdateVariable(?:\s[^<>]*)?>[\s\S]*?(?:<\/UpdateVariable\s*>|$)/gi, '')
+    .trim();
+}
+
+/** 取最近几条消息拼成要扫描的文字（类似世界书的「扫描深度」）；每条只取正文，变量更新块和思维链不算 */
 export function buildScanText(messages, depth) {
   const list = (Array.isArray(messages) ? messages : [messages]).filter(m => typeof m === 'string' && m);
-  return list.slice(-Math.max(1, depth || 1)).join('\n');
+  return list.slice(-Math.max(1, depth || 1)).map(stripNonStory).filter(Boolean).join('\n');
 }
 
 export function makeMatcher(text, config) {
