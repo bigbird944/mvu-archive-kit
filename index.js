@@ -12,7 +12,7 @@
 //       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
 // 只用 SillyTavern.getContext() 提供的公开内容，不直接引用酒馆内部模块。
 
-import { createUpdater, extensionNameFromUrl } from './core/updater.mjs';
+import { createAutoUpdater, extensionNameFromUrl } from './core/updater.mjs';
 import { inspectCard, removeInjection, SUMMARY_MODE_LABELS } from './core/cardkit.mjs';
 import { normalizeConfig } from './core/core.mjs';
 import * as settings from './core/settings.mjs';
@@ -553,13 +553,8 @@ let updatedNow = false; // 这次打开页面期间是否已经更新过
 async function makeUpdater() {
   const extensionName = extensionNameFromUrl(import.meta.url);
   if (!extensionName) return null; // 不在第三方扩展目录里（比如直接拿文件夹调试），没法查
-  const base = { fetchFn: (...a) => fetch(...a), getHeaders: () => ctx().getRequestHeaders(), extensionName, currentVersion: state.manifest ? state.manifest.version : '' };
-  // 扩展可能装给当前用户，也可能装给所有用户；酒馆没有把这一点放进公开接口，所以两种各问一次，用问得到提交号的那个
-  const local = createUpdater({ ...base, global: false });
-  const first = await local.checkOnce();
-  if (first.commit) return local;
-  const global = createUpdater({ ...base, global: true });
-  return (await global.checkOnce()).commit ? global : local;
+  // 装给当前用户还是所有用户由 createAutoUpdater 判断；问不通时不记住，下次检查重新判断
+  return createAutoUpdater({ fetchFn: (...a) => fetch(...a), getHeaders: () => ctx().getRequestHeaders(), extensionName, currentVersion: state.manifest ? state.manifest.version : '' });
 }
 async function checkUpdate(force) {
   if (ui.version) ui.version.textContent = '正在检查更新…';

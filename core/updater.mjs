@@ -71,7 +71,7 @@ export function createUpdater({ fetchFn, getHeaders = () => ({}), extensionName,
     const base = { ok: true, status: 'unknown', currentVersion, latestVersion: '', commit: '', branch: '', remoteUrl: '', message: '' };
     let data;
     try { data = await post(fetchFn, '/api/extensions/version', getHeaders(), body); }
-    catch (e) { return { ...base, ok: false, message: `检查更新失败：${e.message}。当前版本 ${cur}。` }; }
+    catch (e) { return { ...base, ok: false, httpStatus: Number(e && e.status) || 0, message: `检查更新失败：${e.message}。当前版本 ${cur}。` }; }
     const commit = str(data && data.currentCommitHash).slice(0, 7);
     const out = { ...base, commit, branch: str(data && data.currentBranchName), remoteUrl: str(data && data.remoteUrl) };
     if (!commit) return { ...out, message: `当前版本 ${cur}。这个插件不是用酒馆的「安装扩展」装的，没法自动检查和更新，请手动下载新版本。` };
@@ -108,5 +108,46 @@ export function createUpdater({ fetchFn, getHeaders = () => ({}), extensionName,
       if (data && data.isUpToDate) return { ok: true, updated: false, commit, message: `已经是最新（${commit}），没有需要更新的内容。` };
       return { ok: true, updated: true, commit, message: `已更新到 ${commit}。刷新页面后生效，新的版本号刷新后显示。` };
     },
+  };
+}
+
+/**
+ * 不知道扩展装给了谁时用这个：参数和 createUpdater 一样（不用给 global）。
+ * 扩展可能装给当前用户，也可能装给所有用户，酒馆没有把这一点放进公开接口，所以先问「当前用户」、问不通再问「所有用户」。
+ * 酒馆正常回答了（ok）才记住是哪一边；两边都没问通（比如那一刻联网失败）就不记，下次检查（含「重新检查」）重新判断。
+ * 以前是不管问没问通都记住，联网失败一次以后「重新检查」就一直走错的那一边（12-10 实机发现）。
+ */
+export function createAutoUpdater(options = {}) {
+  const make = global => createUpdater({ ...options, global });
+  make(false); // 参数不对时在这里就报错，和 createUpdater 一样
+  let picked = null;
+  let pickedGlobal = null;
+  let once = null;
+
+  async function pick() {
+    const tries = [];
+    for (const global of [false, true]) {
+      const u = make(global);
+      const r = await u.checkOnce();
+      if (r.ok) { picked = u; pickedGlobal = global; return { ...r, global }; }
+      tries.push({ r, global });
+    }
+    // 两边都没问通：「当前用户」那边是 404（目录不存在）说明不装在那儿，报「所有用户」那边的错才有用
+    const t = tries[0].r.httpStatus === 404 ? tries[1] : tries[0];
+    return { ...t.r, global: t.global };
+  }
+
+  return {
+    /** 打开页面／激活插件时调用：同一次页面加载只真正检查一次 */
+    checkOnce() { return once || (once = picked ? picked.checkOnce() : pick()); },
+    /** 用户点「重新检查」时调用；还没确定是哪一边时两边重新问 */
+    recheck() { once = picked ? picked.recheck() : pick(); return once; },
+    /** 确定了是哪一边才能更新（有新版本的提示只会在确定以后出现） */
+    async update() {
+      if (!picked) return { ok: false, updated: false, commit: '', message: '还没问到这个插件装在哪里，先点「重新检查」；也可以在酒馆的扩展管理器里更新。' };
+      return picked.update();
+    },
+    /** 已经确定的是哪一边：true 所有用户 / false 当前用户 / null 还没确定 */
+    resolved() { return pickedGlobal; },
   };
 }

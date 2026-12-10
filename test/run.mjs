@@ -1926,6 +1926,51 @@ await test('更新检查：直接更新、已是最新、没有权限', async ()
   ok(msg.includes('文件夹名'), '缺少扩展文件夹名时拒绝');
 });
 
+await test('更新检查：不知道装给了谁时两边都问；问通了才记住，联网失败一次不会一直走错路', async () => {
+  // 假的酒馆：当前用户目录不存在（404）；所有用户那边按 plan 依次给结果（'fail' = 联网失败 500）
+  const mkFetch = plan => {
+    const calls = [];
+    const fn = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      calls.push({ url, global: body.global });
+      const reply = (status, json, text = '') => ({ ok: status < 400, status, json: async () => json, text: async () => text });
+      if (!body.global) return reply(404, null, 'Directory does not exist at data\\default-user\\extensions\\mvu-archive-kit');
+      if (url === '/api/extensions/update') return reply(200, { shortCommitHash: 'd12e248', isUpToDate: false });
+      const step = plan.length > 1 ? plan.shift() : plan[0];
+      return step === 'fail' ? reply(500, null, 'git fetch failed') : reply(200, verData({ isUpToDate: step === 'latest' }).json);
+    };
+    fn.calls = calls;
+    return fn;
+  };
+  const f = mkFetch(['fail', 'available']);
+  const u = upd.createAutoUpdater({ fetchFn: f, extensionName: '/mvu-archive-kit', currentVersion: '0.4.0', fetchLatestVersion: false });
+  const a = await u.checkOnce();
+  ok(!a.ok && a.message.includes('git fetch failed') && !a.message.includes('Directory does not exist') && u.resolved() === null,
+    `第一次：当前用户 404、所有用户联网失败 → 报所有用户那边的错，不记住：${a.message}`);
+  eq((await u.checkOnce()).message, a.message, '同一次页面加载里不重复问');
+  const up0 = await u.update();
+  ok(!up0.ok && up0.message.includes('重新检查'), '还没确定装在哪：不让更新，提示先重新检查');
+  const b = await u.recheck();
+  eq([b.status, u.resolved(), f.calls.filter(c => c.url === '/api/extensions/version').map(c => c.global)], ['available', true, [false, true, false, true]], '重新检查：两边重新问，这次所有用户那边问通了，记住，显示有新版本');
+  const before = f.calls.length;
+  await u.recheck();
+  eq(f.calls.slice(before).map(c => c.global), [true], '记住以后：重新检查只问所有用户那边');
+  const up = await u.update();
+  ok(up.ok && up.updated && f.calls.at(-1).url === '/api/extensions/update' && f.calls.at(-1).global === true, '更新也走所有用户那边');
+
+  // 装给当前用户的：第一问就通，不再问所有用户
+  const f2 = fakeFetch({ '/api/extensions/version': verData() });
+  const u2 = upd.createAutoUpdater({ fetchFn: f2, extensionName: '/mvu-archive-kit', currentVersion: '0.4.0' });
+  eq([(await u2.checkOnce()).status, u2.resolved(), f2.calls.length], ['latest', false, 1], '当前用户那边问通：记住，只问一次');
+  // 两边都联网失败（不是 404）：报当前用户那边的错
+  const u3 = upd.createAutoUpdater({ fetchFn: fakeFetch({}), extensionName: '/mvu-archive-kit', currentVersion: '0.4.0' });
+  const c = await u3.checkOnce();
+  ok(!c.ok && c.message.includes('网络不通') && u3.resolved() === null, '两边都不通：报错、不记住');
+  let msg = '';
+  try { upd.createAutoUpdater({ fetchFn: async () => ({}) }); } catch (e) { msg = e.message; }
+  ok(msg.includes('文件夹名'), '缺少扩展文件夹名时同样拒绝');
+});
+
 // ───────── 记事（摘要、总结、大总结）与「仅记录」预设 ─────────
 await test('删掉的重复条目不会被当成「已存档的那个人」提出来', () => {
   const config = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', nameField: '名称', uidPrefix: 'char' }] }).config;
