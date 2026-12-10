@@ -63,6 +63,7 @@ export function recallBlock(body, mode) {
  *   getChatSigs(): string[]    可选。现在每一层消息的标识（下标就是楼层号）；不提供就照旧按剩下的楼层数回退
  *   getStat(): object|null     此刻的变量（生成前扫描用）
  *   getMessages(): string[]    最近几条消息的文字，旧的在前
+ *   getFloorText(floor): string 可选。某一层消息的原文；用来认出「回复里写了变量更新，但变量没变」
  *   getVisibleFloors(): number[] 可选。聊天里没被隐藏（is_system）的楼层号，旧的在前；推算这次会发哪些楼层用
  *   setPrompt(text): void      放进提示词；空字符串表示撤掉
  *   log(level, message, error?): void
@@ -72,6 +73,7 @@ export function createRuntime(host) {
   let store = null;
   let prompted = false;
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
+  let staleFloor = -1; // 哪一层的回复里写了变量更新、变量却没变（没有就是 -1）；之后有一层正常更新了、或者这一层被重来，就清掉
   const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
   const last = blank();
 
@@ -102,11 +104,13 @@ export function createRuntime(host) {
   const buildPrompt = (stat, sent) => {
     const config = host.getConfig();
     if (!config) { clearPrompt(); return { recalled: 0 }; }
-    const text = core.buildScanText(host.getMessages(), config.recall.scanDepth);
+    const messages = host.getMessages();
+    const text = core.buildScanText(messages, config.recall.scanDepth);
+    const latest = core.buildScanText(messages, 1); // 最后一条消息（通常是用户刚发的）：调旧摘要时，这里面提到的对象先挑
     const off = config.recall.mode === 'off' || config.recall.limit === 0;
     const variables = isObj(stat) ? stat : (host.getStat() || {});
     const items = text && !off ? core.recall({ store: getStore(), config, variables, text }) : [];
-    const notes = buildNotesBlock({ store: getStore(), config, text, sent: Array.isArray(sent) ? sent : predictSent(config) });
+    const notes = buildNotesBlock({ store: getStore(), config, text, latest, sent: Array.isArray(sent) ? sent : predictSent(config) });
     const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text].filter(Boolean).join('\n\n');
     last.recalled = items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
@@ -151,6 +155,11 @@ export function createRuntime(host) {
         const prev = isObj(before) && isObj(before.stat_data) ? before.stat_data : {};
         const s = getStore();
         const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor() : false;
+        // 回复里有 <UpdateVariable>，变量却和更新前一模一样：多半是更新块的格式坏了（比如漏了结束标签），MVU 没有执行，
+        // 这一轮的摘要也就没存下。要在插件自己动变量之前比。只看得出「随正文输出」的情形；用额外模型更新变量时回复里没有这个块。
+        const reply = !isUser && typeof host.getFloorText === 'function' ? String(host.getFloorText(floor) || '') : '';
+        const stale = /<UpdateVariable[\s>]/i.test(reply) && JSON.stringify(prev) === JSON.stringify(stat);
+        if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
         const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
         const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig });
         core.applyMerges(stat, res.merge);
@@ -160,7 +169,8 @@ export function createRuntime(host) {
         host.writeStore(s);
         Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
         if (res.archived.length || res.evict.length) host.log('info', `第 ${floor} 层：存档 ${res.archived.length} 个，移出 ${res.evict.length} 个`);
-        return { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, user: isUser };
+        if (stale) host.log('warn', `第 ${floor} 层的回复里写了变量更新，但变量没有变化`);
+        return { stale, floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, user: isUser };
       });
       if (res && res.user) guard('准备存档资料时出错', () => buildPrompt(variables.stat_data));
       return res;
@@ -207,6 +217,7 @@ export function createRuntime(host) {
         const sigs = typeof host.getChatSigs === 'function' ? host.getChatSigs() : null;
         const r = core.reconcileFloors(s, sigs, chatLength, config);
         host.writeStore(s);
+        if (staleFloor >= chatLength) staleFloor = -1;
         if (r.mode === 'middle' && r.deleted.length) {
           host.log('warn', `中间楼层被删除：原来的第 ${r.deleted.join('、')} 层${r.summaries.length ? `，对应摘要 ${r.summaries.join('、')} 已标记` : ''}；之后的楼层号已对齐`);
         }
@@ -221,6 +232,7 @@ export function createRuntime(host) {
         const s = getStore();
         core.rollback(s, floor);
         host.writeStore(s);
+        if (staleFloor >= floor) staleFloor = -1;
         return { from: floor };
       });
     },
@@ -230,11 +242,12 @@ export function createRuntime(host) {
       store = null;
       Object.assign(last, blank());
       touched = [];
+      staleFloor = -1;
       guard('撤掉存档资料时出错', clearPrompt);
     },
 
     /** 最近一次干了什么（给控制台显示） */
-    status() { return { ...last }; },
+    status() { return { ...last, staleFloor }; },
 
     /** 记事现在各有多少条（没有记事的卡返回 null） */
     notes() { return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },

@@ -9,7 +9,8 @@
 // 放进提示词的内容：
 //   固定：较早的摘要（跳过这次发给模型的那些楼层上的，再往前 showSummaries 条；不知道发了哪些楼层时跳过最近 skipRecent 条）
 //         + 最新 showDigests 条总结 + 最新 showEvents 条大总结（简版）
-//   按需：最近的消息里提到了某个对象或某件事 → 相关的旧摘要（最多 recallSummaries 条）、旧总结（最多 recallDigests 条）、旧大总结（不限）
+//   按需：最近的消息里提到了某个对象或某件事 → 相关的旧摘要（最多 recallSummaries 条；被提到的对象、大总结、总结各成一队轮流挑，
+//         每队先挑同时涉及更多被提到对象的；贴着编号或文字里写到名字都算涉及）、旧总结（最多 recallDigests 条）、旧大总结（不限）
 //
 // 纯逻辑，不碰酒馆。仓库里多一块 notes = { summaries: [{ id, floor, text, uids, gone? }], marks: [{ floor, count }], offset }；
 // marks 记「第几层写了一条总结，那时已有多少条摘要」，最后一个 mark 的 count 就是已经合并到第几条。回退由 core.rollback 一起做。
@@ -124,9 +125,10 @@ function entriesOf(store, id) {
  * 拼出放进提示词的那段记事。
  * @param text  最近几条消息的文字（用来判断提到了谁、提到了哪件事）
  * @param sent  这次实际发给模型的楼层号（不知道就不给）：这些楼层的摘要聊天记录里看得到，不重复放
+ * @param latest 最后一条消息的文字（通常是用户刚发的）：这里面提到的对象，调旧摘要时排在前面
  * @returns {{ text: string, fixed: {summaries, digests, events}, recalled: {summaries, digests, events}, merge: boolean, unmerged: number }}
  */
-export function buildNotesBlock({ store, config, text = '', sent = null }) {
+export function buildNotesBlock({ store, config, text = '', sent = null, latest = '' }) {
   const nc = config && config.notes;
   const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0 };
   if (!nc) return out;
@@ -136,11 +138,19 @@ export function buildNotesBlock({ store, config, text = '', sent = null }) {
   const min = config.recall.minNameLength;
   const matches = words => words.some(w => typeof w === 'string' && w.length >= min && hit(w));
 
-  // 最近的消息里提到了哪些对象
-  const mentioned = new Set();
+  // 最近的消息里提到了哪些对象。顺带记两件事，给旧摘要分名额时排先后用：
+  //   latest = 最后一条消息（通常是用户刚发的那条）里就提到了；archived = 已经存档、不在变量里
+  const hitLatest = latest ? makeMatcher(String(latest), config) : () => false;
+  const mentioned = new Map();
   for (const col of config.collections) {
     if (col.inbox) continue;
-    for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && matches([entry.name, ...(entry.aliases || []), key])) mentioned.add(key);
+    for (const [key, entry] of Object.entries(store.objects[col.id] || {})) {
+      const words = entry ? [entry.name, ...(entry.aliases || []), key] : [];
+      if (!matches(words)) continue;
+      const snap = last(entry);
+      const names = [entry.name, ...(entry.aliases || [])].filter(w => typeof w === 'string' && w.length >= min); // 在摘要文字里找它时用（编号不会出现在文字里）
+      mentioned.set(key, { names, latest: words.some(w => typeof w === 'string' && w.length >= min && hitLatest(w)), archived: !(snap && snap.reason === 'live') });
+    }
   }
 
   const lines = [];
@@ -190,9 +200,57 @@ export function buildNotesBlock({ store, config, text = '', sent = null }) {
   const oldDigests = digests.slice(0, digests.length - fixedDigests.length).reverse()
     .filter(d => matches([str(d.snap.data.名称), ...list(d.snap.data.关键词)])).slice(0, nc.recallDigests);
   for (const d of oldDigests) { extra.push(digestLine(d)); out.recalled.digests++; }
-  if (mentioned.size && nc.recallSummaries) {
-    const old = older.filter(s => (s.uids || []).some(u => mentioned.has(u))).slice(-nc.recallSummaries);
-    for (const s of old) { extra.push(sumLine(s)); out.recalled.summaries++; }
+  if (nc.recallSummaries && older.length) {
+    // 旧摘要按「来源」轮流挑（§9.22 问题二），挑满 recallSummaries 条为止。来源有三种，每个来源一队：
+    //   1. 被提到的对象：贴着它编号的摘要，加上文字里写到它名字、别名的摘要（编号是按「这一轮的更新指令动了谁」贴的，
+    //      只是被说起、变量没动的那几轮不会贴上，所以文字也要看）。常驻对象（一半以上的摘要都有它）不单独成队——
+    //      它哪儿都在，筛不出东西，单独成队等于每轮都固定多带一批摘要。
+    //   2. 被提到名字的大总结：贴着这件事的编号、或它「来自」的那条未了结的编号的摘要（这件事一步步推进的那几轮）。
+    //   3. 被关键词命中的总结：合并成它的那一批摘要里，文字含有命中的那个词的。
+    // 每一队里先挑「同时涉及更多被提到对象」的，再挑新的；一条摘要在几队里都有时只算一次。
+    // 原来是全部合在一起取最新几条，常驻角色几乎每条都有份，会把早期配角的摘要全挤掉。
+    const readers = new Map(); // 摘要 → 在它的文字里找词的函数（用到才建）
+    const says = (s, words) => {
+      if (!words.length) return false;
+      let find = readers.get(s);
+      if (!find) readers.set(s, find = makeMatcher(String(s.text || ''), config));
+      return words.some(find);
+    };
+    const about = (s, key) => (s.uids || []).includes(key) || says(s, mentioned.get(key).names); // 这条摘要涉及这个对象
+    const resident = key => all.filter(s => about(s, key)).length * 2 > all.length;
+    const pos = new Map(older.map((s, i) => [s, i]));
+    const keys = [...mentioned.keys()];
+    const score = s => keys.filter(key => about(s, key)).length;
+    const team = keep => older.filter(keep).map(s => [s, score(s)]).sort((a, b) => b[1] - a[1] || pos.get(b[0]) - pos.get(a[0])).map(x => x[0]);
+    const queues = [];
+    // 对象：最后一条消息里提到的先挑，其次是已经存档的
+    const rank = m => (m.latest ? 2 : 0) + (m.archived ? 1 : 0);
+    for (const [key] of [...mentioned].filter(([key]) => !resident(key)).sort((a, b) => rank(b[1]) - rank(a[1]))) queues.push(team(s => about(s, key)));
+    // 大总结
+    for (const e of events.slice().reverse()) {
+      if (!named(e)) continue;
+      const ids = [e.key, str(e.snap.data.来自)].filter(Boolean);
+      queues.push(team(s => (s.uids || []).some(u => ids.includes(u))));
+    }
+    // 总结：marks 记着每条总结写下时已有多少条摘要，上一个记号到这一个记号之间的就是合并成它的那一批
+    for (const d of digests.slice().reverse()) {
+      const words = [str(d.snap.data.名称), ...list(d.snap.data.关键词)].filter(w => w.length >= min && hit(w));
+      const at = notes.marks.findIndex(m => m.floor === d.snap.floor);
+      if (!words.length || at < 0) continue;
+      const source = new Set(all.slice(at ? notes.marks[at - 1].count : 0, notes.marks[at].count));
+      queues.push(team(s => source.has(s) && words.some(makeMatcher(String(s.text), config))));
+    }
+    const picked = new Set();
+    for (let more = true; more && picked.size < nc.recallSummaries;) {
+      more = false;
+      for (const q of queues) {
+        while (q.length && picked.has(q[0])) q.shift();
+        if (!q.length || picked.size >= nc.recallSummaries) continue;
+        picked.add(q.shift());
+        more = true;
+      }
+    }
+    for (const s of older) if (picked.has(s)) { extra.push(sumLine(s)); out.recalled.summaries++; } // 放出来时按楼层从早到晚
   }
   if (extra.length) lines.push('【和眼下有关的旧记录】', ...extra);
 

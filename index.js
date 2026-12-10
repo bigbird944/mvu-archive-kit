@@ -138,6 +138,7 @@ const runtime = createRuntime({
   getFloorSig: floor => messageSig(ctx().chat[floor]),
   getChatSigs: () => ctx().chat.map(messageSig),
   getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
+  getFloorText: floor => { const m = ctx().chat[floor]; return m && typeof m.mes === 'string' ? m.mes : ''; },
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
   // 没被隐藏的楼层（别的隐藏脚本、/hide 会把旧楼层标成 is_system，酒馆不发它们）：推算这次会发哪些楼层用
   getVisibleFloors: () => ctx().chat.map((m, i) => (m && !m.is_system ? i : -1)).filter(i => i >= 0),
@@ -158,7 +159,11 @@ function describeArchiveStatus() {
   const gapNote = gaps.length
     ? ` 注意：这段聊天里删掉过 ${gaps.length} 处中间楼层，最近一次是原来的第 ${gaps[gaps.length - 1].floors.join('、')} 层。那几层的存档变化保留着，摘要标为「楼层已删除」，可以在存档查看页的「摘要」里看到。`
     : '';
-  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。${gapNote}`;
+  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。${gapNote}${s.staleFloor >= 0 ? ` 注意：${staleNote(s.staleFloor)}` : ''}`;
+}
+/** 回复里写了变量更新，变量却没变时给用户看的话 */
+function staleNote(floor) {
+  return `第 ${floor} 层的回复里写了变量更新，但变量没有变化。多半是更新块的格式有问题（比如漏了结束标签），MVU 没有执行，这一轮的摘要也没有存下。重新生成这一层可以补上。`;
 }
 function messageSig(m) {
   if (!m || m.send_date === undefined || m.send_date === null || m.send_date === '') return '';
@@ -340,6 +345,11 @@ function buildConsole() {
   ui.hideGreeting = greet.input;
   ui.hideStatus = el('div', 'mvk-con-note');
   ui.hideBox.append(hide.label, keepLine, greet.label, ui.hideStatus, help([notes.hide.note]));
+  // 别的脚本（或 /hide）隐藏、取消隐藏楼层时酒馆不发事件，状态行收不到通知：点开控制台、鼠标或焦点进到这一块时现算一遍
+  const freshen = () => { if (!ui.hideBox.hidden) ui.hideStatus.textContent = describeHideStatus(); };
+  head.addEventListener('click', freshen);
+  ui.hideBox.addEventListener('pointerenter', freshen);
+  ui.hideBox.addEventListener('focusin', freshen);
   show.append(panel.label, archive.label, row, ui.archiveStatus, ui.hideBox, ui.notesBox, help([
     el('div', 'mvk-con-h2', notes.statusPanel.label), ui.panelReason, ui.panelFloor, notes.statusPanel.note,
     el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
@@ -707,7 +717,7 @@ function start() {
   on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); });
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
   on(MVU_COMMAND_PARSED, (variables, commands) => { runtime.onCommandParsed(variables, commands); });
-  on(MVU_UPDATE_ENDED, (variables, before) => { runtime.onUpdateEnded(variables, before); });
+  on(MVU_UPDATE_ENDED, (variables, before) => { const r = runtime.onUpdateEnded(variables, before); if (r && r.stale) toast('warning', staleNote(r.floor)); });
   on(t.GENERATION_AFTER_COMMANDS, (_type, _opts, dryRun) => { if (!dryRun) runtime.onGenerate(); });
   // 酒馆先发上面那个事件、后把用户这条消息加进聊天（1.19.1 public/script.js 的 Generate），所以消息加进来以后再算一次。
   // 装了 MVU 时它在同一个事件里处理用户楼层，runtime 会在「变量更新结束」里再算；这一条管没有 MVU 处理的情况。两次谁先谁后都一样。

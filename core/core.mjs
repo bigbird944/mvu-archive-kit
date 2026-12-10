@@ -249,7 +249,7 @@ export const NOTE_DEFAULTS = Object.freeze({
   mergeMax: 30,        // 合并时最多给多少条摘要做材料（多出来的是已经合并过的，只当衔接）
   showDigests: 5,      // 固定放最新几条总结
   showEvents: 5,       // 固定放最新几条大总结（只放名称、关键对象、起因、结果、影响）
-  recallSummaries: 10, // 提到旧对象时，最多调出几条相关的旧摘要
+  recallSummaries: 20, // 提到旧对象、旧事时，最多调出几条相关的旧摘要（对象、大总结、总结各成一队轮流挑，见 core/notes.mjs）
   recallDigests: 10,   // 最多调出几条相关的旧总结（旧的大总结不限）
   openWarn: 12,        // 未了结超过几条时提醒模型清理
 });

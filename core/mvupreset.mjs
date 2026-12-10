@@ -228,6 +228,16 @@ export const VARIABLE_LIST = `<status_current_variables>
 {{format_message_variable::stat_data}}
 </status_current_variables>`;
 
+/**
+ * 写正文时的一条约束：查不到的旧原话、旧细节不要编。12-10 实机试里模型被问到旧事时会自信地编原话，还会把编的写进摘要。
+ * 跟在「当前变量」那一条后面，不另建条目：那一条的名字里没有 [mvu_update]、[mvu_plot]，
+ * MVU 用额外模型更新变量时它两边都发；放进 [mvu_update] 的更新规则里的话，写正文的模型就看不到了。
+ */
+export const CONSISTENCY_NOTE = `<前后一致>
+写到以前发生过的事时（角色回忆、复述、被问起旧事），原话、数字和细节以聊天记录、<记事>、<存档资料>、上面的变量里写着的为准。
+这几处都查不到的，不要编：只写大意，或者让角色说记不清了。不要把大意说成「一字不差」的原话。
+</前后一致>`;
+
 /** 运行 MVU 的脚本：只有一行，加载固定版本的 MVU */
 export function runtimeScriptContent() {
   return `// [存档插件] 加载 MVU（版本固定，见插件规格书 §9.11）。由 MVU 变量库管理插件注入，撤回时会被移除。\nimport '${PINNED.mvuBundle}';\n`;
@@ -278,7 +288,7 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
 
   const entries = [
     entry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
-    entry({ comment: '[存档插件]当前变量', content: VARIABLE_LIST, depth: 2, order: 9996 }),
+    entry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}`, depth: 2, order: 9996 }),
     entry({ comment: '[mvu_update][存档插件]变量更新规则', content: rules, depth: 1, order: 9997 }),
     entry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
   ];
