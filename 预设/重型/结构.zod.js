@@ -9,7 +9,7 @@
 //       新对象由模型先写临时键「新#1」，插件在执行前换成正式编号。人物身上的技能、装备等仍按名字做键。
 //   3. 留下的数字只有三类：模型能直接加减的（数量、货币、好感、声望、经验），有上下限的（资源），以及等级。
 //      结构只做「夹在范围内」这一件事，不做任何换算。
-//   4. 存档插件需要的字段保留：别名、在场、归属、状态。
+//   4. 存档插件需要的字段保留：别名、活跃（每种对象都有，离场的开关）、归属、状态。
 //   5. 同一件事只存一处：谁在据点、谁在载具上，看角色的 位置，不另存名单；强弱只用 等级 一个刻度。
 // 配套的《通用规则》（检定、熟练度、升级）是另一份可选文字，不装也不影响这份结构。
 // 用法：由插件作为酒馆助手脚本注入角色卡副本；z 由酒馆助手环境全局提供（Zod 4）。
@@ -135,7 +135,7 @@ const 主角 = z.object({
 const 角色 = z.object({
   名称: safeStr(''),             // 键是编号，名字写这里
   别名: tags(),                   // 昵称、外号、代号；插件按它们触发召回
-  在场: safeBool(true),           // 离场写 false，不要删除；插件据此存档
+  活跃: safeBool(true),           // 离开、死亡、不再出场时写 false，不要删除；用户发出下一条消息时插件把它移出变量（存档里一直有）
   立场: softEnum(['同伴', '友好', '中立', '敌对', '俘虏'], '中立'),
   所属势力: safeStr(''),
   种族: safeStr(''),
@@ -155,6 +155,7 @@ const 角色 = z.object({
 
 const 群体 = z.object({           // 以「一群」为单位行动的：部队、手下、召唤物、兽群、船员
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   别名: tags(),
   类型: safeStr(''),
   归属: safeStr('主角'),          // 「主角」、某个角色或某个势力的名字；主人存档时一起带走
@@ -169,6 +170,7 @@ const 群体 = z.object({           // 以「一群」为单位行动的：部�
 
 const 势力 = z.object({
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   别名: tags(),
   定位: safeStr(''),              // 是什么样的组织、想要什么
   实力: limitedStr(),
@@ -185,6 +187,7 @@ const 势力 = z.object({
 
 const 地点 = z.object({
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   别名: tags(),
   上级: safeStr(''),              // 它在哪个更大的地方里面；最顶层留空
   层级: safeStr(''),              // 例如 世界、大区、城市、建筑、房间
@@ -199,6 +202,7 @@ const 地点 = z.object({
 
 const 据点 = z.object({           // 主角一方拥有、长期使用的地方
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   别名: tags(),
   类型: safeStr(''),
   所在地: safeStr(''),
@@ -212,6 +216,7 @@ const 据点 = z.object({           // 主角一方拥有、长期使用的地�
 
 const 载具 = z.object({
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   别名: tags(),
   类型: safeStr(''),
   归属: safeStr('主角'),          // 主人存档时一起带走
@@ -225,6 +230,7 @@ const 载具 = z.object({
 
 const 任务 = z.object({
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   类型: safeStr(''),              // 例如 主线、支线、委托、约定
   委托方: safeStr(''),
   目标: limitedStr(),
@@ -237,6 +243,7 @@ const 任务 = z.object({
 
 const 情报 = z.object({
   名称: safeStr(''),
+  活跃: safeBool(true),           // 不再需要留在变量里时写 false（见更新规则「离场」）
   类别: softEnum(['情报', '传闻', '公告', '线索'], '情报'),
   来源: safeStr(''),
   可信度: softEnum(['已证实', '存疑', '谣言'], '存疑'),
@@ -246,27 +253,44 @@ const 情报 = z.object({
 }).prefault({});
 
 // @记事:begin —— 这一段在「仅记录」「简易」「重型」三套结构里一字不差（test/run.mjs 会核对）
-const 摘要上限 = 30;   // 规则要求攒到 10 条就合并成总结；这里只是防止模型一直不合并
+// 摘要、总结、大总结三栏只是投递口：模型写进来，插件收进存档后清空，再把该看的部分放进提示词。未了结留在变量里。
+const 记事字 = (max, def = '') => z.preprocess(v => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : def)), z.string())
+  .transform(s => (s.length > max ? s.slice(0, max) : s)).prefault(def);
+const 记事表 = () => z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])), z.array(记事字(60)))
+  .transform(l => Array.from(new Set(l.filter(Boolean)))).prefault([]);
+const 记事栏 = item => z.preprocess(v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}), z.record(z.string(), item)).prefault({});
+const 记事开关 = z.preprocess(v => (v === false || v === 'false' || v === '否' ? false : true), z.boolean()).prefault(true);
 const 总结 = z.object({
-  名称: safeStr(''),              // 这一段的标题；键是编号
-  时间范围: safeStr(''),
-  内容: limitedStr(800),
-  关键词: tags(),                 // 插件按它们触发召回
+  名称: 记事字(60),               // 这一段的标题；键是编号
+  时间范围: 记事字(60),
+  内容: 记事字(500),              // 走向和变化；规则要求 400 字以内
+  关键词: 记事表(),
 }).prefault({});
 const 大总结 = z.object({
-  名称: safeStr(''),              // 事件名；键是编号
-  时间范围: safeStr(''),
-  起因: limitedStr(400),
-  经过: limitedStr(1200),
-  结果: limitedStr(600),
-  关键信息: listOf(limitedStr(200)).transform(l => l.filter(Boolean)),
-  涉及: tags(),                   // 人物、地点、势力的名字
-  关键词: tags(),                 // 插件按它们触发召回
+  名称: 记事字(60),               // 事件的正式名称；键是编号
+  别称: 记事表(),                 // 其他叫法、代称；提到它们时插件放出全文
+  时间范围: 记事字(60),
+  关键对象: 记事表(),             // 这件事特有的对象的编号
+  关联对象: 记事表(),             // 由插件按这段时间的摘要自动填
+  来自: 记事字(40),               // 对应哪一条未了结（编号）
+  起因: 记事字(150),
+  经过: 记事字(450),
+  结果: 记事字(200),
+  影响: 记事字(200),
+}).prefault({});
+const 未了结 = z.object({
+  名称: 记事字(40),
+  起因: 记事字(100),
+  进度: 记事字(100),
+  关键点: 记事字(100),            // 只记已经呈现的客观事实
+  关键对象: 记事表(),
+  活跃: 记事开关,                 // 有了结果改成 false；插件存档后移出
 }).prefault({});
 const 记事 = z.object({
-  摘要: listOf(limitedStr(300)).transform(l => l.filter(Boolean).slice(-摘要上限)),
-  总结: recordOf(总结),
-  大总结: recordOf(大总结),
+  摘要: z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])), z.array(记事字(200))).transform(l => l.filter(Boolean)).prefault([]),
+  总结: 记事栏(总结),
+  大总结: 记事栏(大总结),
+  未了结: 记事栏(未了结),
 }).prefault({});
 // @记事:end
 

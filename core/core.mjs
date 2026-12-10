@@ -162,6 +162,8 @@ export function normalizeConfig(raw) {
       ownerField: str(c.ownerField, `${at}.ownerField`, false),
       presence,
       keepRounds: num(c.keepRounds, DEFAULTS.keepRounds, `${at}.keepRounds`),
+      // 投递口：写进来的对象存档后立刻移出变量，不在变量里停留（记事的 总结、大总结 用）
+      inbox: c.inbox === true,
       // 只留最新的几个：超出的（排在最前面的、最早建的）存档后移出。0 = 不限。给「总结」这类只增不减的集合用
       keepLatest: num(c.keepLatest, 0, `${at}.keepLatest`),
       matchKey: c.matchKey === true,
@@ -196,8 +198,41 @@ export function normalizeConfig(raw) {
     // 原卡自带摘要/总结时怎么办：'' 未决定 / replace-original 停用原卡的 / keep-original 停用本插件的 / merge 两边并用
     summary: { mode: pick(sm.mode, ['', 'replace-original', 'keep-original', 'merge'], '', 'summary.mode') },
     fillFields: raw.fillFields === true, // 是否按参考规范的粒度给原卡变量补字段（默认不补）
+    // 每轮全量存档：变量里的每个对象，一出现就整份存下，有变化就换成最新的。关掉后只在被删除、移出时才存（旧做法）
+    mirror: raw.mirror !== false,
+    // 什么时候把离场的对象移出变量：rounds = 离场满 keepRounds 层；user = 用户发出消息时（keepRounds 是再缓冲几轮，0 = 不缓冲）
+    sweep: pick(raw.sweep, ['rounds', 'user'], 'rounds', 'sweep'),
+    notes: normalizeNotes(raw.notes, errors),
   };
   return { config: errors.length ? null : config, errors };
+}
+
+/** 记事（摘要、总结、大总结、未了结）的默认数量；都可以在适配配置的 notes 里改 */
+export const NOTE_DEFAULTS = Object.freeze({
+  path: '记事',        // 记事放在变量的哪里
+  summary: '摘要', digest: '总结', event: '大总结', open: '未了结', // 四栏各自的键名；digest、event 同时是对应集合的 id
+  skipRecent: 10,      // 最近几条摘要不放进提示词（聊天记录里还看得到）
+  showSummaries: 10,   // 再往前的摘要放几条
+  mergeAt: 20,         // 没合并的摘要满几条时，要求模型合并成一条总结
+  mergeMax: 30,        // 合并时最多给多少条摘要做材料（多出来的是已经合并过的，只当衔接）
+  showDigests: 5,      // 固定放最新几条总结
+  showEvents: 5,       // 固定放最新几条大总结（只放名称、关键对象、起因、结果、影响）
+  recallSummaries: 10, // 提到旧对象时，最多调出几条相关的旧摘要
+  recallDigests: 10,   // 最多调出几条相关的旧总结（旧的大总结不限）
+  openWarn: 12,        // 未了结超过几条时提醒模型清理
+});
+function normalizeNotes(raw, errors) {
+  if (raw === undefined || raw === null || raw === false) return null;
+  if (!isObj(raw)) { errors.push('notes 必须是对象'); return null; }
+  const out = {};
+  for (const [k, def] of Object.entries(NOTE_DEFAULTS)) {
+    const v = raw[k];
+    if (v === undefined) out[k] = def;
+    else if (typeof def === 'string') { if (typeof v === 'string' && v) out[k] = v; else { errors.push(`notes.${k} 应为非空文字`); out[k] = def; } }
+    else if (isNonNegInt(v)) out[k] = v;
+    else { errors.push(`notes.${k} 应为非负整数`); out[k] = def; }
+  }
+  return out;
 }
 
 /** 没有任何适配配置时使用：只做整库备份（第 0 档） */
@@ -207,7 +242,7 @@ export function defaultConfig() {
 
 /** 新建空仓库。仓库是普通对象，由外壳负责保存（建议存聊天变量）。 */
 export function createStore() {
-  return { version: 1, objects: {}, tracking: {}, backups: [], log: [], dex: {}, stubs: {} };
+  return { version: 1, objects: {}, tracking: {}, backups: [], log: [], dex: {}, stubs: {}, seen: {} };
 }
 
 export function repairStore(store) {
@@ -218,6 +253,7 @@ export function repairStore(store) {
   if (!Array.isArray(s.log)) s.log = [];
   if (!isObj(s.dex)) s.dex = {}; // 图鉴条目：{ name, keywords[], collection, floor, data }；生成逻辑在第二版
   if (!isObj(s.stubs)) s.stubs = {}; // 留桩：{ 集合id: { 键: 留桩时的楼层 } }
+  if (!isObj(s.seen)) s.seen = {};   // { 集合id: { 键: 第一次见到它的楼层 } }
   s.version = 1;
   return s;
 }
@@ -253,6 +289,14 @@ export function rollback(store, floor) {
   for (const [id, entry] of Object.entries(store.dex)) {
     if (isObj(entry) && Number.isInteger(entry.floor) && entry.floor >= floor) delete store.dex[id];
   }
+  for (const [colId, t] of Object.entries(store.seen)) {
+    for (const [key, since] of Object.entries(t)) if (since >= floor) delete t[key];
+    if (!Object.keys(t).length) delete store.seen[colId];
+  }
+  if (isObj(store.notes)) { // 记事（core/notes.mjs）：摘要和「合并到第几条」的记号一起回退
+    if (Array.isArray(store.notes.summaries)) store.notes.summaries = store.notes.summaries.filter(x => x.floor < floor);
+    if (Array.isArray(store.notes.marks)) store.notes.marks = store.notes.marks.filter(x => x.floor < floor);
+  }
   return store;
 }
 
@@ -265,6 +309,8 @@ function isAbsent(col, item) {
 function saveSnapshot(store, config, col, key, data, floor, reason) {
   const entries = (store.objects[col.id] ||= {});
   const entry = (entries[key] ||= { name: '', aliases: [], snapshots: [] });
+  const seen = ((store.seen ||= {})[col.id] ||= {}); // 第一次见到这个对象是在第几层（大总结找事件起点用）
+  if (!(key in seen)) seen[key] = floor;
   if (isObj(data)) {
     const nm = col.nameField ? data[col.nameField] : undefined;
     entry.name = typeof nm === 'string' && nm ? nm : (entry.name || key);
@@ -279,7 +325,8 @@ function saveSnapshot(store, config, col, key, data, floor, reason) {
       entry.aliases = Array.from(new Set(all)).filter(a => a !== entry.name);
     }
   } else if (!entry.name) entry.name = key;
-  entry.snapshots = entry.snapshots.filter(s => s.floor !== floor);
+  // 「live」是对象还在变量里时的最新一份，每个对象只留一份、总在最后；对象离开变量时，它被离开时那一份顶替
+  entry.snapshots = entry.snapshots.filter(s => s.floor !== floor && s.reason !== 'live');
   entry.snapshots.push({ floor, reason, data: clone(data) });
   entry.snapshots.sort((a, b) => a.floor - b.floor);
   if (entry.snapshots.length > config.snapshotKeep) {
@@ -324,13 +371,16 @@ function collectOwned(config, lookup, rootKey) {
  * - 到达备份间隔：给整个变量库做一份备份
  * - 迟到读回：有存档的对象在变量里重新出现（或桩被改动、解除离场）时，把存档里有、变量里缺的字段补回去，列入 merge
  * - 留桩：集合设置了 stubFields 时，移出不是删除，而是只留这几个字段（evict 项带 stub）
- * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean }}
+ * - 每轮全量存档（config.mirror）：变量里的每个对象，新出现的整份存下，有变化的换成最新的（原因记为 live）
+ * - 投递口（集合的 inbox）：里面的对象存档后立刻移出
+ * @param isUser  正在处理的是不是用户发出的那一层；config.sweep 为 user 时，只在这种楼层移出离场的对象
+ * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean, mirrored: number }}
  */
-export function onUpdateEnded({ store, config, before, after, floor }) {
+export function onUpdateEnded({ store, config, before, after, floor, isUser = false }) {
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
   repairStore(store);
   rollback(store, floor);
-  const result = { archived: [], evict: [], merge: [], backedUp: false };
+  const result = { archived: [], evict: [], merge: [], backedUp: false, mirrored: 0 };
   const evicted = new Set();
 
   for (const col of config.collections) {
@@ -353,6 +403,16 @@ export function onUpdateEnded({ store, config, before, after, floor }) {
       delete tracking[key];
     }
     for (const key of Object.keys(tracking)) if (!(key in aItems)) delete tracking[key];
+    if (col.inbox) { // 投递口：写进来的都收走
+      for (const [key, item] of Object.entries(aItems)) {
+        evicted.add(`${col.id}\u0000${key}`);
+        saveSnapshot(store, config, col, key, item, floor, 'inbox');
+        result.archived.push({ collection: col.id, key, reason: 'inbox' });
+        result.evict.push({ collection: col.id, path: col.path, key });
+      }
+      if (!Object.keys(tracking).length) delete store.tracking[col.id];
+      continue;
+    }
 
     for (const [key, rawItem] of Object.entries(aItems)) {
       let item = rawItem;
@@ -372,9 +432,17 @@ export function onUpdateEnded({ store, config, before, after, floor }) {
           result.merge.push({ collection: col.id, path: col.path, key, floor: snap.floor, data: merged });
         }
       }
+      if (config.mirror) {
+        const now = latest(store.objects[col.id] && store.objects[col.id][key]);
+        if (!now || now.reason !== 'live' || JSON.stringify(now.data) !== JSON.stringify(item)) {
+          saveSnapshot(store, config, col, key, item, floor, 'live');
+          result.mirrored++;
+        }
+      }
       if (!isAbsent(col, item)) { delete tracking[key]; continue; }
       if (!(key in tracking)) tracking[key] = floor;
-      if (floor - tracking[key] < col.keepRounds) continue;
+      // 一轮 = 用户一层 + 回复一层，所以按「用户发出时」清的时候，缓冲几轮要乘 2
+      if (config.sweep === 'user' ? (!isUser || floor - tracking[key] < col.keepRounds * 2) : (floor - tracking[key] < col.keepRounds)) continue;
       const group = [{ col, key, item }, ...collectOwned(config, c => {
         const items = getPath(after, c.path);
         return isObj(items) ? Object.entries(items) : [];
@@ -568,7 +636,7 @@ export function buildScanText(messages, depth) {
   return list.slice(-Math.max(1, depth || 1)).join('\n');
 }
 
-function makeMatcher(text, config) {
+export function makeMatcher(text, config) {
   const cs = config.recall.caseSensitive;
   const hay = cs ? text : text.toLowerCase();
   return word => {
@@ -607,6 +675,7 @@ export function scanTriggers({ store, config, variables, text, presetDex }) {
   };
   const archive = [];
   for (const col of config.collections) {
+    if (col.inbox) continue; // 记事的总结、大总结另有一套放法（core/notes.mjs）
     const items = getPath(variables, col.path);
     // 变量里现有对象的名字：被删掉的重复条目（建错了又删的）和它们同名，不该再被当成「已存档的那个人」提出来
     const liveNames = new Set();

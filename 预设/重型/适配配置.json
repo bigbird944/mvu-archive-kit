@@ -10,12 +10,12 @@
       "aliasField": "别名",
       "ownerField": "",
       "presence": {
-        "field": "在场",
+        "field": "活跃",
         "absentValues": [
           false
         ]
       },
-      "keepRounds": 3,
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -43,13 +43,12 @@
       "aliasField": "别名",
       "ownerField": "归属",
       "presence": {
-        "field": "状况",
+        "field": "活跃",
         "absentValues": [
-          "全灭",
-          "解散"
+          false
         ]
       },
-      "keepRounds": 3,
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -71,13 +70,12 @@
       "aliasField": "别名",
       "ownerField": "",
       "presence": {
-        "field": "状态",
+        "field": "活跃",
         "absentValues": [
-          "已解散",
-          "已合并"
+          false
         ]
       },
-      "keepRounds": 3,
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -99,12 +97,12 @@
       "aliasField": "别名",
       "ownerField": "",
       "presence": {
-        "field": "状态",
+        "field": "活跃",
         "absentValues": [
-          "已消失"
+          false
         ]
       },
-      "keepRounds": 3,
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -125,9 +123,9 @@
       "aliasField": "别名",
       "ownerField": "",
       "presence": {
-        "field": "状态",
+        "field": "活跃",
         "absentValues": [
-          "已失去"
+          false
         ]
       },
       "matchKey": false,
@@ -140,7 +138,7 @@
         "描述"
       ],
       "uidPrefix": "base",
-      "keepRounds": 3
+      "keepRounds": 0
     },
     {
       "id": "载具",
@@ -150,9 +148,9 @@
       "aliasField": "别名",
       "ownerField": "归属",
       "presence": {
-        "field": "状态",
+        "field": "活跃",
         "absentValues": [
-          "已失去"
+          false
         ]
       },
       "matchKey": false,
@@ -165,7 +163,7 @@
         "描述"
       ],
       "uidPrefix": "veh",
-      "keepRounds": 3
+      "keepRounds": 0
     },
     {
       "id": "任务",
@@ -175,14 +173,12 @@
       "aliasField": "",
       "ownerField": "",
       "presence": {
-        "field": "状态",
+        "field": "活跃",
         "absentValues": [
-          "已完成",
-          "已失败",
-          "已放弃"
+          false
         ]
       },
-      "keepRounds": 3,
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -203,12 +199,12 @@
       "aliasField": "",
       "ownerField": "",
       "presence": {
-        "field": "时效",
+        "field": "活跃",
         "absentValues": [
-          "已过期"
+          false
         ]
       },
-      "keepRounds": 3,
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -228,13 +224,8 @@
       "aliasField": "关键词",
       "ownerField": "",
       "presence": null,
-      "keepLatest": 6,
+      "inbox": true,
       "matchKey": false,
-      "recallFields": [
-        "名称",
-        "时间范围",
-        "内容"
-      ],
       "uidPrefix": "sum"
     },
     {
@@ -242,21 +233,36 @@
       "path": "记事.大总结",
       "label": "大总结",
       "nameField": "名称",
-      "aliasField": "关键词",
+      "aliasField": "别称",
       "ownerField": "",
       "presence": null,
-      "keepLatest": 4,
+      "inbox": true,
+      "matchKey": false,
+      "uidPrefix": "evt"
+    },
+    {
+      "id": "未了结",
+      "path": "记事.未了结",
+      "label": "未了结",
+      "nameField": "名称",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": {
+        "field": "活跃",
+        "absentValues": [
+          false
+        ]
+      },
+      "keepRounds": 0,
       "matchKey": false,
       "recallFields": [
         "名称",
-        "时间范围",
         "起因",
-        "经过",
-        "结果",
-        "关键信息",
-        "涉及"
+        "进度",
+        "关键点",
+        "关键对象"
       ],
-      "uidPrefix": "evt"
+      "uidPrefix": "open"
     }
   ],
   "snapshotKeep": 3,
@@ -266,5 +272,19 @@
     "limit": 5,
     "minNameLength": 2,
     "maxChars": 900
-  }
+  },
+  "notes": {
+    "path": "记事",
+    "skipRecent": 10,
+    "showSummaries": 10,
+    "mergeAt": 20,
+    "mergeMax": 30,
+    "showDigests": 5,
+    "showEvents": 5,
+    "recallSummaries": 10,
+    "recallDigests": 10,
+    "openWarn": 12
+  },
+  "sweep": "user",
+  "mirror": true
 }

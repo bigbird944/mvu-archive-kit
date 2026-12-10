@@ -17,6 +17,8 @@
 .mvk-console .mvk-con-help { margin: 4px 0 0; }
 .mvk-console .mvk-con-help > summary { cursor: pointer; font-size: .85em; opacity: .65; width: fit-content; }
 .mvk-console .mvk-con-help > summary:hover, .mvk-console .mvk-con-help[open] > summary { opacity: 1; }
+.mvk-console .mvk-con-num { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 3px 0; font-size: .9em; }
+.mvk-console .mvk-con-num > input { width: 5em; flex: none; margin: 0; }
 .mvk-console .mvk-con-h2 { font-size: .9em; font-weight: 600; margin: 8px 0 2px; }
 .mvk-console [hidden], #mvu-archive-kit-menu[hidden] { display: none !important; }
 .mvk-console .mvk-con-select { width: 100%; margin: 4px 0; }

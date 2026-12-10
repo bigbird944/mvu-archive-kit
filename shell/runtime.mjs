@@ -16,6 +16,7 @@
 
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget } from '../core/uid.mjs';
+import { collectNotes, buildNotesBlock, notesStatus } from '../core/notes.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -57,6 +58,7 @@ export function recallBlock(body, mode) {
  *   readStore(): object        从聊天变量读仓库
  *   writeStore(store): void    把仓库存回聊天变量
  *   getFloor(): number         正在处理的是第几层
+ *   isUserFloor(): boolean     正在处理的这一层是不是用户发出的消息（不提供就当不是）
  *   getStat(): object|null     此刻的变量（生成前扫描用）
  *   getMessages(): string[]    最近几条消息的文字，旧的在前
  *   setPrompt(text): void      放进提示词；空字符串表示撤掉
@@ -66,7 +68,9 @@ export function recallBlock(body, mode) {
 export function createRuntime(host) {
   let store = null;
   let prompted = false;
-  const last = { floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' };
+  let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
+  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, error: '' });
+  const last = blank();
 
   const getStore = () => {
     if (!store) { store = host.readStore(); core.repairStore(store); }
@@ -94,6 +98,7 @@ export function createRuntime(host) {
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
         const paths = commandPaths(commands);
+        touched = Array.from(new Set(paths.map(p => core.locate(config, p)).filter(Boolean).map(h => h.key)));
         if (!paths.length) return { restored: 0, assigned: ids.assigned.length };
         const ref = core.resolveReferences({ store: getStore(), config, variables: stat, paths });
         core.applyRestores(stat, ref.restore);
@@ -113,13 +118,16 @@ export function createRuntime(host) {
         if (!Number.isInteger(floor) || floor < 0) return null;
         const prev = isObj(before) && isObj(before.stat_data) ? before.stat_data : {};
         const s = getStore();
-        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor });
+        const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor() : false;
+        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser });
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
+        const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
+        touched = [];
         host.writeStore(s);
-        Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, backedUp: !!res.backedUp, error: '' });
+        Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
         if (res.archived.length || res.evict.length) host.log('info', `第 ${floor} 层：存档 ${res.archived.length} 个，移出 ${res.evict.length} 个`);
-        return { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, backedUp: !!res.backedUp };
+        return { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp };
       });
     },
 
@@ -127,13 +135,15 @@ export function createRuntime(host) {
     onGenerate() {
       return guard('准备存档资料时出错', () => {
         const config = host.getConfig();
-        if (!config || config.recall.mode === 'off' || config.recall.limit === 0) { clearPrompt(); return { recalled: 0 }; }
+        if (!config) { clearPrompt(); return { recalled: 0 }; }
         const text = core.buildScanText(host.getMessages(), config.recall.scanDepth);
-        const items = text ? core.recall({ store: getStore(), config, variables: host.getStat() || {}, text }) : [];
-        const block = recallBlock(core.formatRecall(items, config), config.recall.mode);
+        const off = config.recall.mode === 'off' || config.recall.limit === 0;
+        const items = text && !off ? core.recall({ store: getStore(), config, variables: host.getStat() || {}, text }) : [];
+        const notes = buildNotesBlock({ store: getStore(), config, text });
+        const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text].filter(Boolean).join('\n\n');
         last.recalled = items.length;
         if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
-        return { recalled: items.length, text: block };
+        return { recalled: items.length, text: block, notes };
       });
     },
 
@@ -162,11 +172,15 @@ export function createRuntime(host) {
     /** 换了聊天或换了卡：手里的仓库作废，下次用时重新读；提示词里的存档资料撤掉 */
     reload() {
       store = null;
-      Object.assign(last, { floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' });
+      Object.assign(last, blank());
+      touched = [];
       guard('撤掉存档资料时出错', clearPrompt);
     },
 
     /** 最近一次干了什么（给控制台显示） */
     status() { return { ...last }; },
+
+    /** 记事现在各有多少条（没有记事的卡返回 null） */
+    notes() { return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
   };
 }

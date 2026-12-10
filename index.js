@@ -133,6 +133,7 @@ const runtime = createRuntime({
     c.saveMetadataDebounced();
   },
   getFloor: () => ctx().chat.length - 1,
+  isUserFloor: () => { const c = ctx().chat; const m = c[c.length - 1]; return !!(m && m.is_user); },
   getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
   // 1 = 插在聊天记录里（按深度）；深度 1 = 最后一条消息之前；不参与世界书扫描；0 = 系统身份
@@ -143,7 +144,9 @@ function describeArchiveStatus() {
   const s = runtime.status();
   if (s.error) return `最近一次出错：${s.error}`;
   if (s.floor < 0) return '这段聊天里还没有处理过变量更新。';
-  const parts = [`存档 ${s.archived} 个`, `移出 ${s.evicted} 个`, `读回 ${s.restored} 个`];
+  const parts = [`更新存档 ${s.mirrored} 个`, `移出 ${s.evicted} 个`, `读回 ${s.restored} 个`];
+  const n = runtime.notes();
+  if (n) parts.push(`记事：摘要 ${n.summaries} 条（${n.unmerged} 条没合并）、总结 ${n.digests} 条、大总结 ${n.events} 条、未了结 ${n.open} 条`);
   if (s.merged) parts.push(`补回字段 ${s.merged} 个`);
   if (s.backedUp) parts.push('做了一次整库备份');
   return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。`;
@@ -238,9 +241,27 @@ function buildConsole() {
   ui.panelFloor = el('div', 'mvk-con-note');
   ui.archiveReason = el('div', 'mvk-con-line');
   ui.archiveStatus = el('div', 'mvk-con-note');
+  // 记事的数量：只在这张卡有记事时出现
+  ui.notesBox = help([notes.notes.note], notes.notes.label);
+  ui.notesInputs = {};
+  for (const [key, text] of notes.notes.fields) {
+    const line = el('label', 'mvk-con-num');
+    const input = el('input', 'text_pole');
+    input.type = 'number';
+    input.min = '0';
+    input.step = '1';
+    input.addEventListener('change', () => {
+      const n = Number(input.value);
+      if (!Number.isInteger(n) || n < 0) { toast('error', '请填 0 或正整数。'); renderConsole(); return; }
+      saveToggle(`notes.${key}`, n);
+    });
+    line.append(el('span', '', text), input);
+    ui.notesInputs[key] = input;
+    ui.notesBox.append(line);
+  }
   const row = el('div', 'mvk-con-row');
   row.append(button('打开变量面板', openStatus), button('打开存档查看页', openViewer));
-  show.append(panel.label, archive.label, row, ui.archiveStatus, help([
+  show.append(panel.label, archive.label, row, ui.archiveStatus, ui.notesBox, help([
     el('div', 'mvk-con-h2', notes.statusPanel.label), ui.panelReason, ui.panelFloor, notes.statusPanel.note,
     el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
   ]));
@@ -318,6 +339,9 @@ function renderConsole() {
   ui.archiveToggle.disabled = !state.cardId;
   ui.archiveReason.textContent = state.cardId ? `${a.source === 'user' ? '' : '默认：'}${a.reason}` : '选中一张角色卡后才能设置。';
   ui.archiveStatus.textContent = state.cardId && a.enabled ? describeArchiveStatus() : '';
+  const noteCfg = state.cardId && a.enabled ? (settings.effectiveConfig(state.profile) || {}).notes : null;
+  ui.notesBox.hidden = !noteCfg;
+  if (noteCfg) for (const [key, input] of Object.entries(ui.notesInputs)) if (globalThis.document.activeElement !== input) input.value = String(noteCfg[key]);
 
   // 安装这一块：按这张卡的情况决定哪些按钮出现
   const ours = !!(state.inspection && state.inspection.installed);
@@ -493,16 +517,17 @@ const doRestore = () => guarded(async () => {
 });
 
 function onPanelToggle() { saveToggle('statusPanel', !!ui.panelToggle.checked); }
-/** 保存一个按卡的开关（变量面板、自动存档） */
+/** 保存一项按卡的设置（变量面板、自动存档的开关；记事的数量写成 notes.xxx） */
 function saveToggle(key, value) {
   if (!state.cardId) return;
   const all = profiles();
   let res;
   if (settings.getProfile(all, state.cardId)) res = settings.setSetting(all, state.cardId, key, value, { now: new Date().toISOString() });
   else {
-    // 这张卡还没保存过设置：以卡里自带的配置（没有就用空配置）为底，建一份
+    // 这张卡还没保存过设置：以卡里自带的配置（没有就用空配置）为底，建一份，再改这一项
     const base = (state.profile && state.profile.config) || { collections: [] };
-    res = settings.saveProfile(all, state.cardId, { config: { ...base, [key]: value }, cardName: state.card ? state.card.name : '', now: new Date().toISOString() });
+    res = settings.saveProfile(all, state.cardId, { config: base, cardName: state.card ? state.card.name : '', now: new Date().toISOString() });
+    if (res.ok) res = settings.setSetting(all, state.cardId, key, value, { now: new Date().toISOString() });
   }
   if (!res.ok) { toast('error', `没能保存：${(res.errors || []).join('；')}`); }
   else saveSettings();

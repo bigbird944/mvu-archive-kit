@@ -1,0 +1,212 @@
+// MVU 变量库管理插件 · 记事四件套（v0.4）
+// 摘要、总结、大总结、未了结。前三样由插件接管：模型写进变量里的只是「这一轮新写的」，插件每轮收走存进仓库（数量不限，作为兜底的原始记录），
+// 再按规则挑一部分拼成一段文字放进提示词。未了结留在变量里，和普通对象一样靠「活跃」开关离场。
+//
+//   摘要   每轮一条，记细节（选择、原话、暗语、伏笔、得失）。变量里是一个列表，只当投递口；收走时插件给它贴上这一轮动过的对象的编号。
+//   总结   没合并的摘要满 mergeAt 条时，插件在提示词里要求模型合并，并给出材料。记走向和变化。
+//   大总结 一件事了结时写。固定只放名称、关键对象、起因、结果、影响；提到事件名字时放全文。
+//
+// 放进提示词的内容：
+//   固定：较早的摘要（跳过最近 skipRecent 条，再往前 showSummaries 条）+ 最新 showDigests 条总结 + 最新 showEvents 条大总结（简版）
+//   按需：最近的消息里提到了某个对象或某件事 → 相关的旧摘要（最多 recallSummaries 条）、旧总结（最多 recallDigests 条）、旧大总结（不限）
+//
+// 纯逻辑，不碰酒馆。仓库里多一块 notes = { summaries: [{ floor, text, uids }], marks: [{ floor, count }] }；
+// marks 记「第几层写了一条总结，那时已有多少条摘要」，最后一个 mark 的 count 就是已经合并到第几条。回退由 core.rollback 一起做。
+
+import { getPath, repairStore, makeMatcher } from './core.mjs';
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const str = v => (typeof v === 'string' ? v : '');
+const list = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x) : []);
+const last = entry => { const s = entry && entry.snapshots; return s && s.length ? s[s.length - 1] : null; };
+
+export function repairNotes(store) {
+  repairStore(store);
+  if (!isObj(store.notes)) store.notes = {};
+  if (!Array.isArray(store.notes.summaries)) store.notes.summaries = [];
+  if (!Array.isArray(store.notes.marks)) store.notes.marks = [];
+  return store.notes;
+}
+
+/** 已经合并到第几条摘要 */
+export function mergedCount(store) {
+  const n = repairNotes(store);
+  return n.marks.length ? Math.min(n.marks[n.marks.length - 1].count, n.summaries.length) : 0;
+}
+
+/**
+ * 变量更新结束后调用（在 core.onUpdateEnded 之后）：把模型这一轮写的摘要收进仓库并清空投递口；
+ * 这一轮有新的总结就记下合并到了哪；新的大总结补上「关联对象」。
+ * @param stat      这一层的变量（会被修改：摘要列表清空）
+ * @param archived  core.onUpdateEnded 返回的 archived
+ * @param touched   这一轮的更新指令动过的对象编号（外壳从指令里取）
+ * @returns {{ added: number, digests: number, events: number }}
+ */
+export function collectNotes({ store, config, stat, floor, archived = [], touched = [] }) {
+  const out = { added: 0, digests: 0, events: 0 };
+  const nc = config && config.notes;
+  if (!nc || !isObj(stat)) return out;
+  const notes = repairNotes(store);
+  const before = notes.summaries.length;
+  const box = getPath(stat, nc.path);
+  const incoming = isObj(box) ? list(box[nc.summary]) : [];
+  const uids = Array.from(new Set(list(touched)));
+  for (const text of incoming) {
+    notes.summaries.push({ floor, text, uids });
+    out.added++;
+  }
+  if (isObj(box) && Array.isArray(box[nc.summary]) && box[nc.summary].length) box[nc.summary] = [];
+
+  for (const a of archived) {
+    if (a.reason !== 'inbox') continue;
+    if (a.collection === nc.digest) {
+      out.digests++;
+      notes.marks = notes.marks.filter(m => m.floor !== floor);
+      notes.marks.push({ floor, count: before }); // 这一轮新写的摘要不算在内：模型写总结时还没看到它
+    } else if (a.collection === nc.event) {
+      out.events++;
+      const snap = last(store.objects[nc.event] && store.objects[nc.event][a.key]);
+      if (snap && isObj(snap.data)) {
+        // 这件事从哪一层开始：它来自某条未了结时，用那条未了结第一次出现的楼层；否则不猜
+        const from = str(snap.data.来自);
+        const seen = from && store.seen && store.seen[nc.open] ? store.seen[nc.open][from] : undefined;
+        const start = Number.isInteger(seen) ? seen : null;
+        if (start !== null) {
+          const key = new Set(list(snap.data.关键对象));
+          const related = new Set();
+          for (const s of notes.summaries) if (s.floor >= start) for (const u of s.uids || []) if (!key.has(u) && u !== a.key && u !== from) related.add(u);
+          snap.data.关联对象 = Array.from(new Set([...list(snap.data.关联对象), ...related]));
+          snap.data.起止 = [start, floor];
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** 编号 → 名字（在仓库里找；找不到就原样返回编号） */
+function namer(store, config) {
+  const map = new Map();
+  for (const col of config.collections) for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && entry.name && entry.name !== key) map.set(key, entry.name);
+  return uid => (map.has(uid) ? `${map.get(uid)}（${uid}）` : uid);
+}
+
+function entriesOf(store, id) {
+  return Object.entries(store.objects[id] || {})
+    .map(([key, entry]) => ({ key, entry, snap: last(entry) }))
+    .filter(x => x.snap && isObj(x.snap.data))
+    .sort((a, b) => a.snap.floor - b.snap.floor || a.key.localeCompare(b.key));
+}
+
+/**
+ * 拼出放进提示词的那段记事。
+ * @param text  最近几条消息的文字（用来判断提到了谁、提到了哪件事）
+ * @returns {{ text: string, fixed: {summaries, digests, events}, recalled: {summaries, digests, events}, merge: boolean, unmerged: number }}
+ */
+export function buildNotesBlock({ store, config, text = '' }) {
+  const nc = config && config.notes;
+  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0 };
+  if (!nc) return out;
+  const notes = repairNotes(store);
+  const name = namer(store, config);
+  const hit = text ? makeMatcher(String(text), config) : () => false;
+  const min = config.recall.minNameLength;
+  const matches = words => words.some(w => typeof w === 'string' && w.length >= min && hit(w));
+
+  // 最近的消息里提到了哪些对象
+  const mentioned = new Set();
+  for (const col of config.collections) {
+    if (col.inbox) continue;
+    for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && matches([entry.name, ...(entry.aliases || []), key])) mentioned.add(key);
+  }
+
+  const lines = [];
+  const all = notes.summaries;
+  const sumLine = s => `第 ${s.floor} 层｜${s.text}`;
+  const digestLine = d => `${str(d.snap.data.名称) || d.key}（${d.key}）${str(d.snap.data.时间范围) ? `｜${d.snap.data.时间范围}` : ''}：${str(d.snap.data.内容)}`;
+  const uidList = v => list(v).map(name).join('、');
+  const eventBrief = e => {
+    const d = e.snap.data;
+    return [`${str(d.名称) || e.key}（${e.key}）`, uidList(d.关键对象) && `关键对象：${uidList(d.关键对象)}`, str(d.起因) && `起因：${d.起因}`, str(d.结果) && `结果：${d.结果}`, str(d.影响) && `影响：${d.影响}`].filter(Boolean).join('｜');
+  };
+  const eventFull = e => {
+    const d = e.snap.data;
+    return [`${str(d.名称) || e.key}（${e.key}）`, list(d.别称).length && `又叫：${list(d.别称).join('、')}`, str(d.时间范围) && `时间：${d.时间范围}`,
+      uidList(d.关键对象) && `关键对象：${uidList(d.关键对象)}`, uidList(d.关联对象) && `关联对象：${uidList(d.关联对象)}`,
+      str(d.起因) && `起因：${d.起因}`, str(d.经过) && `经过：${d.经过}`, str(d.结果) && `结果：${d.结果}`, str(d.影响) && `影响：${d.影响}`].filter(Boolean).join('｜');
+  };
+
+  // 一、固定部分
+  const shownEnd = Math.max(0, all.length - nc.skipRecent);
+  const shownStart = Math.max(0, shownEnd - nc.showSummaries);
+  const shown = all.slice(shownStart, shownEnd);
+  if (shown.length) { lines.push('【较早的摘要】（最近几轮的不在这里，看聊天记录）', ...shown.map(sumLine)); out.fixed.summaries = shown.length; }
+
+  const digests = entriesOf(store, nc.digest);
+  const fixedDigests = nc.showDigests ? digests.slice(-nc.showDigests) : [];
+  if (fixedDigests.length) { lines.push('【总结】', ...fixedDigests.map(digestLine)); out.fixed.digests = fixedDigests.length; }
+
+  const events = entriesOf(store, nc.event);
+  const fixedEvents = nc.showEvents ? events.slice(-nc.showEvents) : [];
+  const named = e => matches([str(e.snap.data.名称), ...list(e.snap.data.别称), e.key]);
+  if (fixedEvents.length) {
+    lines.push('【大总结】（已经了结的事；提到事件名字时会给出全文）', ...fixedEvents.map(e => (named(e) ? eventFull(e) : eventBrief(e))));
+    out.fixed.events = fixedEvents.length;
+  }
+
+  // 二、按需部分
+  const extra = [];
+  const oldEvents = events.slice(0, events.length - fixedEvents.length);
+  for (const e of oldEvents.slice().reverse()) {
+    if (named(e)) { extra.push(eventFull(e)); out.recalled.events++; }
+    else if (list(e.snap.data.关键对象).some(u => mentioned.has(u))) { extra.push(eventBrief(e)); out.recalled.events++; }
+  }
+  const oldDigests = digests.slice(0, digests.length - fixedDigests.length).reverse()
+    .filter(d => matches([str(d.snap.data.名称), ...list(d.snap.data.关键词)])).slice(0, nc.recallDigests);
+  for (const d of oldDigests) { extra.push(digestLine(d)); out.recalled.digests++; }
+  if (mentioned.size && nc.recallSummaries) {
+    const old = all.slice(0, shownStart).filter(s => (s.uids || []).some(u => mentioned.has(u))).slice(-nc.recallSummaries);
+    for (const s of old) { extra.push(sumLine(s)); out.recalled.summaries++; }
+  }
+  if (extra.length) lines.push('【和眼下有关的旧记录】', ...extra);
+
+  // 三、该合并了
+  const merged = mergedCount(store);
+  out.unmerged = all.length - merged;
+  if (nc.mergeAt > 0 && out.unmerged >= nc.mergeAt) {
+    out.merge = true;
+    const from = Math.max(0, all.length - nc.mergeMax);
+    const prev = digests[digests.length - 1];
+    lines.push(`【本轮请写一条总结】没合并的摘要已经有 ${out.unmerged} 条。把下面标「未合并」的全部并成一条总结；标「已合并」的和「上一条总结」只用来接上前情，不要重复写进去。`);
+    if (prev) lines.push(`上一条总结｜${digestLine(prev)}`);
+    all.slice(from).forEach((s, i) => lines.push(`${from + i < merged ? '已合并' : '未合并'}｜${sumLine(s)}`));
+  }
+
+  // 四、未了结太多时提醒（未了结本身在变量里，模型看得到）
+  const open = getPathSafe(store, config, nc);
+  if (nc.openWarn > 0 && open > nc.openWarn) lines.push(`【提醒】未了结已经有 ${open} 条。已经了结的把 活跃 改成 false；说的是同一件事的并成一条。`);
+
+  if (lines.length) out.text = `<记事>\n下面是插件整理的剧情记录，只用来保持前后一致，不要复述。\n${lines.join('\n')}\n</记事>`;
+  return out;
+}
+
+/** 还活跃的未了结有几条（按仓库里「还在变量里」的那一份算） */
+function getPathSafe(store, config, nc) {
+  const col = config.collections.find(c => c.id === nc.open);
+  if (!col) return 0;
+  let n = 0;
+  for (const entry of Object.values(store.objects[col.id] || {})) { const s = last(entry); if (s && s.reason === 'live') n++; }
+  return n;
+}
+
+/** 给查看页、控制台用：记事现在的数量 */
+export function notesStatus(store, config) {
+  const nc = config && config.notes;
+  if (!nc) return null;
+  const notes = repairNotes(store);
+  return {
+    summaries: notes.summaries.length, unmerged: notes.summaries.length - mergedCount(store),
+    digests: Object.keys(store.objects[nc.digest] || {}).length, events: Object.keys(store.objects[nc.event] || {}).length,
+    open: getPathSafe(store, config, nc),
+  };
+}

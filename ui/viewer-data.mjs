@@ -12,6 +12,9 @@ export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
   absent: '离场后存档',
   overflow: '超出保留数量后存档',
+  live: '还在变量里，这是最新的一份',
+  inbox: '记事：写完即存档',
+  note: '摘要',
 });
 
 /**

@@ -79,11 +79,11 @@
         "位置"
       ],
       "dimWhen": {
-        "field": "在场",
+        "field": "活跃",
         "values": [
           false
         ],
-        "label": "不在场"
+        "label": "已离场"
       },
       "nameField": "名称"
     },
@@ -97,12 +97,11 @@
         "位置"
       ],
       "dimWhen": {
-        "field": "状况",
+        "field": "活跃",
         "values": [
-          "全灭",
-          "解散"
+          false
         ],
-        "label": ""
+        "label": "已离场"
       },
       "nameField": "名称"
     },
@@ -116,12 +115,11 @@
         "定位"
       ],
       "dimWhen": {
-        "field": "状态",
+        "field": "活跃",
         "values": [
-          "已解散",
-          "已合并"
+          false
         ],
-        "label": "已不存在"
+        "label": "已离场"
       },
       "nameField": "名称"
     },
@@ -135,11 +133,11 @@
         "层级"
       ],
       "dimWhen": {
-        "field": "状态",
+        "field": "活跃",
         "values": [
-          "已消失"
+          false
         ],
-        "label": ""
+        "label": "已离场"
       },
       "nameField": "名称"
     },
@@ -153,11 +151,11 @@
       ],
       "nameField": "名称",
       "dimWhen": {
-        "field": "状态",
+        "field": "活跃",
         "values": [
-          "已失去"
+          false
         ],
-        "label": "已失去"
+        "label": "已离场"
       }
     },
     {
@@ -170,11 +168,11 @@
       ],
       "nameField": "名称",
       "dimWhen": {
-        "field": "状态",
+        "field": "活跃",
         "values": [
-          "已失去"
+          false
         ],
-        "label": "已失去"
+        "label": "已离场"
       }
     },
     {
@@ -187,13 +185,11 @@
         "进度"
       ],
       "dimWhen": {
-        "field": "状态",
+        "field": "活跃",
         "values": [
-          "已完成",
-          "已失败",
-          "已放弃"
+          false
         ],
-        "label": ""
+        "label": "已离场"
       },
       "nameField": "名称"
     },
@@ -207,37 +203,29 @@
         "来源"
       ],
       "dimWhen": {
-        "field": "时效",
+        "field": "活跃",
         "values": [
-          "已过期"
+          false
         ],
-        "label": "已过期"
+        "label": "已离场"
       },
       "nameField": "名称"
     },
     {
-      "path": "记事.摘要",
-      "label": "摘要",
-      "kind": "fields"
-    },
-    {
-      "path": "记事.总结",
-      "label": "总结",
+      "path": "记事.未了结",
+      "label": "未了结",
       "kind": "collection",
       "nameField": "名称",
       "subFields": [
-        "时间范围"
-      ]
-    },
-    {
-      "path": "记事.大总结",
-      "label": "大总结",
-      "kind": "collection",
-      "nameField": "名称",
-      "subFields": [
-        "时间范围",
-        "结果"
-      ]
+        "进度"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已了结"
+      }
     }
   ]
 }
