@@ -87,6 +87,21 @@ export function createRuntime(host) {
   };
   const clearPrompt = () => { if (prompted) { prompted = false; host.setPrompt(''); } };
 
+  /** 看最近几条消息提到了谁，拼出要放进提示词的存档资料和记事。stat 不给就取此刻的变量 */
+  const buildPrompt = stat => {
+    const config = host.getConfig();
+    if (!config) { clearPrompt(); return { recalled: 0 }; }
+    const text = core.buildScanText(host.getMessages(), config.recall.scanDepth);
+    const off = config.recall.mode === 'off' || config.recall.limit === 0;
+    const variables = isObj(stat) ? stat : (host.getStat() || {});
+    const items = text && !off ? core.recall({ store: getStore(), config, variables, text }) : [];
+    const notes = buildNotesBlock({ store: getStore(), config, text });
+    const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text].filter(Boolean).join('\n\n');
+    last.recalled = items.length;
+    if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
+    return { recalled: items.length, text: block, notes };
+  };
+
   return {
     /** 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量 */
     onCommandParsed(variables, commands) {
@@ -110,9 +125,13 @@ export function createRuntime(host) {
       });
     },
 
-    /** 变量更新结束：存档被删的和离场满期的，把满期的移出变量，到间隔就按编号做一次备份 */
+    /**
+     * 变量更新结束：存档被删的和离场满期的，把满期的移出变量，到间隔就按编号做一次备份。
+     * 用户楼层（用户刚发出消息）再顺手把提示词重算一遍：酒馆是先发「生成前」事件、后把用户这条消息加进聊天的，
+     * 生成前算的那一次看不到这条消息；到这里消息已经在聊天里，变量也是移出以后的样子，提示词还没组装。
+     */
     onUpdateEnded(variables, before) {
-      return guard('存档时出错', () => {
+      const res = guard('存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
         if (!config || !isObj(stat)) return null;
@@ -130,24 +149,18 @@ export function createRuntime(host) {
         host.writeStore(s);
         Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
         if (res.archived.length || res.evict.length) host.log('info', `第 ${floor} 层：存档 ${res.archived.length} 个，移出 ${res.evict.length} 个`);
-        return { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp };
+        return { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, user: isUser };
       });
+      if (res && res.user) guard('准备存档资料时出错', () => buildPrompt(variables.stat_data));
+      return res;
     },
 
-    /** 生成前：最近几条消息里提到了已存档的对象，就把它们的存档放进提示词 */
-    onGenerate() {
-      return guard('准备存档资料时出错', () => {
-        const config = host.getConfig();
-        if (!config) { clearPrompt(); return { recalled: 0 }; }
-        const text = core.buildScanText(host.getMessages(), config.recall.scanDepth);
-        const off = config.recall.mode === 'off' || config.recall.limit === 0;
-        const items = text && !off ? core.recall({ store: getStore(), config, variables: host.getStat() || {}, text }) : [];
-        const notes = buildNotesBlock({ store: getStore(), config, text });
-        const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text].filter(Boolean).join('\n\n');
-        last.recalled = items.length;
-        if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
-        return { recalled: items.length, text: block, notes };
-      });
+    /**
+     * 生成前、用户消息加进聊天后：最近几条消息里提到了已存档的对象，就把它们的存档放进提示词。
+     * 外壳在两个时机都调：酒馆的「生成前」（重新生成、换 swipe、继续写时用户消息早就在聊天里）和「用户消息已发出」。
+     */
+    onGenerate(stat) {
+      return guard('准备存档资料时出错', () => buildPrompt(stat));
     },
 
     /** 删楼之后：chatLength 是删完以后的楼层数。只删了末尾就丢掉那之后的记录；删了中间的就对齐楼层号并记下哪一段没了 */

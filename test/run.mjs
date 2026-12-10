@@ -1233,7 +1233,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   const context = {
     extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
     eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
-    eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
+    eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', MESSAGE_SENT: 'message_sent', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
     characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
     POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
     async callGenericPopup(box, type) { context.asked.push(all(box).map(n => n.textContent).filter(Boolean)); return type === 2 ? context.answer : 0; },
@@ -1342,6 +1342,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     emit('GENERATION_AFTER_COMMANDS', 'normal', {}, false);
     const p = context.prompts[host.EXTENSION_ID];
     ok(p && p.text.includes('老周') && p.text.includes('守卫') && p.position === 1, '生成前：消息里提到了她，存档内容放进提示词');
+    delete context.prompts[host.EXTENSION_ID];
+    emit('message_sent', context.chat.length - 1);
+    const p2 = context.prompts[host.EXTENSION_ID];
+    ok(p2 && p2.text.includes('老周'), '用户消息加进聊天以后（message_sent）再算一次：同样放进提示词');
     const back = { stat_data: { ...clone(stat0), 角色: {} } };
     emit(host.MVU_COMMAND_PARSED, back, [{ type: 'set', args: ['角色.老周.好感', '9'] }]);
     eq(back.stat_data.角色.老周.身份, '守卫', '收到「指令解析完成」：指令提到她，先把存档放回变量');
@@ -1507,6 +1511,37 @@ await test('自动存档：每轮全量存；离场的在用户发出消息时�
   h.turn(11, [], s => { s.角色.艾莉娅.活跃 = false; });
   h.turn(11, [], s => { s.角色.艾莉娅.活跃 = false; });
   ok('艾莉娅' in h.stat.角色, '同一层重来（不是用户发出）：离场的人还留着');
+});
+
+await test('自动存档：用户刚发的这条消息里提到的，当轮就放进提示词（酒馆先发「生成前」、后加用户消息）', () => {
+  const h = fakeHost(simpleConfig(), simpleStat());
+  h.turn(1, [], () => {});
+  h.turn(2, [], s => { s.角色.艾莉娅.活跃 = false; });
+  h.send(3);
+  ok(!('艾莉娅' in h.stat.角色) && core.getArchived(h.saved, '角色', '艾莉娅'), '准备：艾莉娅已离场、移出、存档');
+  h.turn(4, [], () => {});
+  // 第 5 层：「生成前」时用户消息还不在聊天里
+  h.messages = ['（第 3 层）她走了。', '（第 4 层）码头恢复了平静。'];
+  eq(h.rt.onGenerate().recalled, 0, '生成前：最近两条没提到她，什么都不放');
+  // 用户消息加进聊天，MVU 处理用户楼层 → 变量更新结束
+  h.messages = [...h.messages, '（第 5 层，用户）去找小艾问问怀表的事。'];
+  h.send(5);
+  ok(h.prompt && h.prompt.includes('<存档资料>') && h.prompt.includes('艾莉娅') && h.prompt.includes('船长'), `用户楼层更新结束后重算：按别名命中，当轮就放进提示词：${h.prompt}`);
+  // 模型回复那一层的更新结束不动提示词（要等下一次生成前再算）
+  const kept = h.prompt;
+  h.messages = [...h.messages, '（第 6 层）小艾不在码头。'];
+  h.turn(6, [], () => {});
+  eq(h.prompt, kept, '不是用户楼层：不重算');
+
+  // 同一轮里刚离场、刚被移出的，用户这条消息又提到：用移出以后的变量算，所以也放进去
+  h.turn(7, [], s => { s.角色.老周.活跃 = false; });
+  h.messages = ['（第 7 层）老周回了岗亭。', '（第 8 层，用户）再去问问老周。'];
+  h.send(8);
+  ok(!('老周' in h.stat.角色) && h.prompt.includes('老周') && h.prompt.includes('守卫'), '用户楼层刚移出的老周被提到：放进提示词');
+
+  // 外壳没传变量时照旧取此刻的变量（「用户消息已发出」那一次走这条）
+  h.messages = ['小艾回来了吗？'];
+  ok(h.rt.onGenerate().recalled >= 1, '不传变量：用 host.getStat()');
 });
 
 await test('自动存档：被删掉的先存一份；删楼、换 swipe 回退；换聊天重新读仓库', () => {

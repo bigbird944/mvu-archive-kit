@@ -636,6 +636,9 @@ function start() {
   on(MVU_COMMAND_PARSED, (variables, commands) => { runtime.onCommandParsed(variables, commands); });
   on(MVU_UPDATE_ENDED, (variables, before) => { runtime.onUpdateEnded(variables, before); });
   on(t.GENERATION_AFTER_COMMANDS, (_type, _opts, dryRun) => { if (!dryRun) runtime.onGenerate(); });
+  // 酒馆先发上面那个事件、后把用户这条消息加进聊天（1.19.1 public/script.js 的 Generate），所以消息加进来以后再算一次。
+  // 装了 MVU 时它在同一个事件里处理用户楼层，runtime 会在「变量更新结束」里再算；这一条管没有 MVU 处理的情况。两次谁先谁后都一样。
+  on(t.MESSAGE_SENT, () => { runtime.onGenerate(); });
   on(t.MESSAGE_DELETED, () => { runtime.onDeleted(ctx().chat.length); });
   on(t.MESSAGE_SWIPED, id => { runtime.onSwiped(Number(id)); });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
