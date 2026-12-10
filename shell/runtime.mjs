@@ -17,6 +17,7 @@
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget } from '../core/uid.mjs';
 import { collectNotes, buildNotesBlock, notesStatus } from '../core/notes.mjs';
+import { inspectUpdate } from '../core/repair.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -157,8 +158,9 @@ export function createRuntime(host) {
         const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor() : false;
         // 回复里有 <UpdateVariable>，变量却和更新前一模一样：多半是更新块的格式坏了（比如漏了结束标签），MVU 没有执行，
         // 这一轮的摘要也就没存下。要在插件自己动变量之前比。只看得出「随正文输出」的情形；用额外模型更新变量时回复里没有这个块。
+        // 思维链里写到的 <UpdateVariable> 不算（§9.24 第一条，标签见 core/repair.mjs）。
         const reply = !isUser && typeof host.getFloorText === 'function' ? String(host.getFloorText(floor) || '') : '';
-        const stale = /<UpdateVariable[\s>]/i.test(reply) && JSON.stringify(prev) === JSON.stringify(stat);
+        const stale = inspectUpdate(reply, config.repair && config.repair.thinkTags).armed && JSON.stringify(prev) === JSON.stringify(stat);
         if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
         const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
         const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig });
@@ -190,7 +192,7 @@ export function createRuntime(host) {
      * 不管开没开，都按最后剩下的楼层把记事重算一遍：别的脚本隐藏了的楼层本来就不在数组里，摘要会补上那一段。
      * 酒馆在拦截器之后才扫世界书、才读扩展提示词，所以这里改的都来得及（1.19.1 public/script.js 的 Generate）。
      * @param chat     酒馆给的数组（会被修改）
-     * @param type     生成类型；quiet（别的扩展、斜杠命令在后台发的请求）不动
+     * @param type     生成类型；quiet（别的扩展、斜杠命令在后台发的请求）不动。插件自己补写更新块的那次后台请求，外壳传 'repair'，照常截
      * @param floorOf  item → 这条消息在真聊天里的楼层号（认不出时 -1）
      */
     onIntercept(chat, type, floorOf) {

@@ -4,6 +4,7 @@
 
 import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry, remapEntry } from './history.mjs';
 export { latestOf, stateAt, timelineOf } from './history.mjs';
+import { normalizeRepair } from './repair.mjs';
 
 export const CORE_VERSION = '0.4.0';
 
@@ -210,6 +211,8 @@ export function normalizeConfig(raw) {
     sweep: pick(raw.sweep, ['rounds', 'user'], 'rounds', 'sweep'),
     notes: normalizeNotes(raw.notes, errors),
     hide: normalizeHide(raw.hide, errors),
+    // 变量更新块写坏了自动补写（§9.24 第一条）：默认关；thinkTags = 用户另加的思维链标签
+    repair: normalizeRepair(raw.repair, errors),
   };
   return { config: errors.length ? null : config, errors };
 }
@@ -776,14 +779,15 @@ export function getBackup(store, floor) {
 
 /**
  * 去掉不算「正文」的部分，只留剧情文字（§9.24 第二条）：
- * - 思维链 `<think>…</think>`、`<thinking>…</thinking>`：只去成对的（没闭合的不动，免得把整条正文当成思维链去掉）；
+ * - 思维链 `<think>` `<thinking>` `<thought>` `<COT>` `<chain_of_thought>`（和自动补写用的默认标签一样，见 repair.mjs）：
+ *   只去成对的（没闭合的不动，免得把整条正文当成思维链去掉）；
  * - 变量更新块 `<UpdateVariable>…</UpdateVariable>`：没闭合时从标签头去到结尾（模型漏写结束标签时，后面也都是更新指令）。
  * 先去思维链，再去更新块：思维链里写到的 `<UpdateVariable>` 不会被当成更新块的开头，把后面的正文一起去掉。
  */
 export function stripNonStory(text) {
   if (typeof text !== 'string' || !text) return '';
   return text
-    .replace(/<(think|thinking)(?:\s[^<>]*)?>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(think|thinking|thought|cot|chain_of_thought)(?:\s[^<>]*)?>[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/<UpdateVariable(?:\s[^<>]*)?>[\s\S]*?(?:<\/UpdateVariable\s*>|$)/gi, '')
     .trim();
 }

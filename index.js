@@ -20,6 +20,8 @@ import { openViewerDialog } from './ui/viewer.mjs';
 import { openStatusDialog } from './ui/status.mjs';
 import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection } from './shell/host.mjs';
 import { createRuntime } from './shell/runtime.mjs';
+import { createRepairer } from './shell/repair.mjs';
+import { inspectUpdate, parseTagInput } from './core/repair.mjs';
 import { statAt } from './shell/host.mjs';
 import { createInlineBars } from './ui/inline.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall } from './shell/cardio.mjs';
@@ -163,7 +165,63 @@ function describeArchiveStatus() {
 }
 /** 回复里写了变量更新，变量却没变时给用户看的话 */
 function staleNote(floor) {
-  return `第 ${floor} 层的回复里写了变量更新，但变量没有变化。多半是更新块的格式有问题（比如漏了结束标签），MVU 没有执行，这一轮的摘要也没有存下。重新生成这一层可以补上。`;
+  return `第 ${floor} 层的回复里写了变量更新，但变量没有变化。多半是更新块的格式有问题（比如漏了结束标签），MVU 没有执行，这一轮的摘要也没有存下。重新生成这一层可以补上；如果是最后一层，也可以在控制台点「补写最后一层」。`;
+}
+
+// ───────── 变量更新块写坏了自动补写（规格书 §9.24 第一条；逻辑在 shell/repair.mjs、core/repair.mjs） ─────────
+let repairing = false; // 补写的那次后台请求进行中：拦截器照常按隐藏楼层设置截
+let repairTimer = 0;
+const repairer = createRepairer({
+  getConfig: archiveConfig,
+  getChat: () => ctx().chat,
+  getChatId: () => { const c = ctx(); return String((typeof c.getCurrentChatId === 'function' ? c.getCurrentChatId() : c.chatId) ?? ''); },
+  hasMvu: () => { const M = globalThis.Mvu; return !!(M && typeof M.parseMessage === 'function' && typeof M.replaceMvuData === 'function' && typeof M.getMvuData === 'function'); },
+  // 只读「更新方式」这一项（MVU 的设置里还存着接口密钥，不整块读）
+  updateMode: () => { const s = ctx().extensionSettings.mvu_settings; return s && typeof s.更新方式 === 'string' ? s.更新方式 : ''; },
+  async generate(prompt) {
+    repairing = true;
+    try { return String(await ctx().generateQuietPrompt({ quietPrompt: prompt, removeReasoning: true }) || ''); } finally { repairing = false; }
+  },
+  // 和 MVU 自己处理一条回复时一样：取这一层之前最近一层的变量，解析这一层的文字，写回这一层
+  async applyVariables(id, text) {
+    const M = globalThis.Mvu;
+    const prev = latestStatData(ctx().chat.slice(0, id));
+    if (!prev) return false;
+    const old = M.getMvuData({ type: 'message', message_id: prev.floor });
+    if (!old || typeof old !== 'object' || !old.stat_data) return false;
+    const vars = await M.parseMessage(text, old);
+    if (!vars || !vars.stat_data) return false;
+    await M.replaceMvuData(vars, { type: 'message', message_id: id });
+    return true;
+  },
+  async writeMessage(id, text) {
+    const c = ctx();
+    const m = c.chat[id];
+    m.mes = text;
+    const sw = m.swipe_id ?? 0;
+    if (Array.isArray(m.swipes) && sw < m.swipes.length) m.swipes[sw] = text;
+    c.updateMessageBlock(id, m);
+    await c.saveChat();
+    scheduleRefresh();
+  },
+  notify: toast,
+  log(level, message, error) { (level === 'error' ? console.error : console.log)(LOG, message, error || ''); },
+});
+/** 一条回复写完：等 MVU 处理完这一层，再看更新块写全了没有 */
+function onReplyReceived(_id, type) {
+  if (type === 'first_message') return;
+  clearTimeout(repairTimer);
+  repairTimer = setTimeout(() => { repairer.check().then(() => renderConsole()).catch(e => console.error(LOG, e)); }, 2000);
+}
+function describeRepairStatus() {
+  const r = repairer.status();
+  if (repairer.isBusy()) return '正在补写…';
+  return r && r.message ? `最近一次（第 ${r.floor} 层）：${r.message}` : '这次打开页面后还没碰到写坏的更新块。';
+}
+async function doRepair() {
+  const ask = () => confirmBox(['让模型补写最后一层的变量更新块？', '会用正文的接口在后台多调用一次模型（自动补写关着时也只补这一次）。']);
+  await repairer.check({ manual: true, confirm: ask });
+  renderConsole();
 }
 function messageSig(m) {
   if (!m || m.send_date === undefined || m.send_date === null || m.send_date === '') return '';
@@ -191,7 +249,8 @@ function floorFinder() {
   };
 }
 async function interceptGeneration(chat, _contextSize, _abort, type) {
-  runtime.onIntercept(chat, type, floorFinder());
+  // 后台请求（quiet）本来不截；插件自己补写更新块的那一次要和正常生成一样截，所以换个名字传进去
+  runtime.onIntercept(chat, repairing && type === 'quiet' ? 'repair' : type, floorFinder());
   try { renderConsole(); } catch (e) { console.debug(LOG, e); }
 }
 /** 把楼层号列表写成「0、71–80」这样 */
@@ -350,7 +409,25 @@ function buildConsole() {
   head.addEventListener('click', freshen);
   ui.hideBox.addEventListener('pointerenter', freshen);
   ui.hideBox.addEventListener('focusin', freshen);
-  show.append(panel.label, archive.label, row, ui.archiveStatus, ui.hideBox, ui.notesBox, help([
+  // 变量更新块写坏了自动补写：只在自动存档打开时出现
+  ui.repairBox = el('div', 'mvk-con-hide');
+  const repair = check('变量更新块写坏了自动补写（每次多调用一次模型）', () => saveToggle('repair.enabled', !!ui.repairToggle.checked));
+  ui.repairToggle = repair.input;
+  const tagLine = el('label', 'mvk-con-num');
+  ui.repairTags = el('input', 'text_pole');
+  ui.repairTags.type = 'text';
+  ui.repairTags.placeholder = '比如 reasoning';
+  ui.repairTags.addEventListener('change', () => {
+    const r = parseTagInput(ui.repairTags.value);
+    if (r.bad.length) { toast('error', `认不出这些标签名：${r.bad.join('、')}。只写字母、数字、下划线、连字符，多个用逗号隔开。`); renderConsole(); return; }
+    saveToggle('repair.thinkTags', r.tags);
+  });
+  tagLine.append(el('span', '', '另加的思维链标签'), ui.repairTags);
+  ui.repairStatus = el('div', 'mvk-con-note');
+  const repairRow = el('div', 'mvk-con-row');
+  repairRow.append(button('补写最后一层', doRepair));
+  ui.repairBox.append(repair.label, tagLine, repairRow, ui.repairStatus, help([notes.repair.note]));
+  show.append(panel.label, archive.label, row, ui.archiveStatus, ui.hideBox, ui.repairBox, ui.notesBox, help([
     el('div', 'mvk-con-h2', notes.statusPanel.label), ui.panelReason, ui.panelFloor, notes.statusPanel.note,
     el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
   ]));
@@ -438,6 +515,13 @@ function renderConsole() {
     ui.hideGreeting.checked = !!hideCfg.keepGreeting;
     if (globalThis.document.activeElement !== ui.hideKeep) ui.hideKeep.value = String(hideCfg.keep);
     ui.hideStatus.textContent = describeHideStatus();
+  }
+  const repairCfg = state.cardId && a.enabled ? (settings.effectiveConfig(state.profile) || {}).repair : null;
+  ui.repairBox.hidden = !repairCfg;
+  if (repairCfg) {
+    ui.repairToggle.checked = !!repairCfg.enabled;
+    if (globalThis.document.activeElement !== ui.repairTags) ui.repairTags.value = repairCfg.thinkTags.join(', ');
+    ui.repairStatus.textContent = describeRepairStatus();
   }
 
   // 安装这一块：按这张卡的情况决定哪些按钮出现
@@ -703,6 +787,7 @@ function mount() {
 /** 卸掉本扩展放进页面的东西（界面、事件监听、定时器） */
 export function dispose() {
   clearTimeout(refreshTimer);
+  clearTimeout(repairTimer);
   if (globalThis[INTERCEPTOR] === interceptGeneration) delete globalThis[INTERCEPTOR];
   runtime.reload();
   bars.destroy();
@@ -714,10 +799,19 @@ function start() {
   globalThis[INTERCEPTOR] = interceptGeneration;
   const t = ctx().eventTypes || {};
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
-  on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); });
+  on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); clearTimeout(repairTimer); repairer.reset(); });
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
   on(MVU_COMMAND_PARSED, (variables, commands) => { runtime.onCommandParsed(variables, commands); });
-  on(MVU_UPDATE_ENDED, (variables, before) => { const r = runtime.onUpdateEnded(variables, before); if (r && r.stale) toast('warning', staleNote(r.floor)); });
+  on(MVU_UPDATE_ENDED, (variables, before) => {
+    const r = runtime.onUpdateEnded(variables, before);
+    if (!r || !r.stale) return;
+    // 更新块是没写完（有头没尾）的，写完回复后补写那边会提醒或者直接补，这里不重复弹
+    const cfg = archiveConfig();
+    const m = ctx().chat[r.floor];
+    if (cfg && m && !m.is_user && r.floor === ctx().chat.length - 1 && inspectUpdate(String(m.mes || ''), cfg.repair.thinkTags).broken) return;
+    toast('warning', staleNote(r.floor));
+  });
+  on(t.MESSAGE_RECEIVED, onReplyReceived);
   on(t.GENERATION_AFTER_COMMANDS, (_type, _opts, dryRun) => { if (!dryRun) runtime.onGenerate(); });
   // 酒馆先发上面那个事件、后把用户这条消息加进聊天（1.19.1 public/script.js 的 Generate），所以消息加进来以后再算一次。
   // 装了 MVU 时它在同一个事件里处理用户楼层，runtime 会在「变量更新结束」里再算；这一条管没有 MVU 处理的情况。两次谁先谁后都一样。

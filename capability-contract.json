@@ -17,6 +17,9 @@
     { "id": "chat-metadata", "owner": "sillytavern", "symbol": "context.chatMetadata / context.saveMetadataDebounced", "required": false, "fallback": "存不了仓库：自动存档每次都会记一条出错，不改变量以外的东西。" },
     { "id": "prompt-injection", "owner": "sillytavern", "symbol": "context.setExtensionPrompt", "required": false, "fallback": "不往提示词里放存档资料；指令提到已存档对象时仍会读回。" },
     { "id": "mvu-events", "owner": "tavern-helper", "symbol": "eventSource: mag_command_parsed / mag_variable_update_ended", "required": false, "fallback": "收不到事件就不存档，其余功能不受影响。" },
-    { "id": "message-variables", "owner": "tavern-helper", "symbol": "TavernHelper", "required": false, "fallback": "没装酒馆助手就没有楼层变量，变量面板显示「还没有变量」。" }
+    { "id": "message-variables", "owner": "tavern-helper", "symbol": "TavernHelper", "required": false, "fallback": "没装酒馆助手就没有楼层变量，变量面板显示「还没有变量」。" },
+    { "id": "repair-generate", "owner": "sillytavern", "symbol": "context.generateQuietPrompt", "required": false, "fallback": "补写更新块时报失败，原文不动；只剩提醒。" },
+    { "id": "repair-write", "owner": "sillytavern", "symbol": "context.updateMessageBlock / context.saveChat / context.getCurrentChatId", "required": false, "fallback": "补写报失败；变量可能已按补好的块更新，消息文字没改（提示用户重新生成这一层）。" },
+    { "id": "repair-mvu", "owner": "mvu", "symbol": "window.Mvu.getMvuData / parseMessage / replaceMvuData", "required": false, "fallback": "页面里没有 MVU 时不补写，只提醒重新生成这一层。" }
   ]
 }

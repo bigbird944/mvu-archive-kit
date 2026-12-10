@@ -191,11 +191,25 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
   }
 
   // 二、按需部分
+  const readers = new Map(); // 摘要 → 在它的文字里找词的函数（用到才建）
+  const says = (s, words) => {
+    if (!words.length) return false;
+    let find = readers.get(s);
+    if (!find) readers.set(s, find = makeMatcher(String(s.text || ''), config));
+    return words.some(find);
+  };
+  const about = (s, key) => (s.uids || []).includes(key) || says(s, mentioned.get(key).names); // 这条摘要涉及这个对象
+  // 常驻对象：一半以上的摘要都涉及它。它哪儿都在，筛不出东西，所以只提到它时不调旧摘要、也不调以它为关键对象的大总结简版
+  const residents = new Map();
+  const resident = key => {
+    if (!residents.has(key)) residents.set(key, all.filter(s => about(s, key)).length * 2 > all.length);
+    return residents.get(key);
+  };
   const extra = [];
   const oldEvents = events.slice(0, events.length - fixedEvents.length);
   for (const e of oldEvents.slice().reverse()) {
     if (named(e)) { extra.push(eventFull(e)); out.recalled.events++; }
-    else if (list(e.snap.data.关键对象).some(u => mentioned.has(u))) { extra.push(eventBrief(e)); out.recalled.events++; }
+    else if (list(e.snap.data.关键对象).some(u => mentioned.has(u) && !resident(u))) { extra.push(eventBrief(e)); out.recalled.events++; }
   }
   const oldDigests = digests.slice(0, digests.length - fixedDigests.length).reverse()
     .filter(d => matches([str(d.snap.data.名称), ...list(d.snap.data.关键词)])).slice(0, nc.recallDigests);
@@ -209,15 +223,6 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
     //   3. 被关键词命中的总结：合并成它的那一批摘要里，文字含有命中的那个词的。
     // 每一队里先挑「同时涉及更多被提到对象」的，再挑新的；一条摘要在几队里都有时只算一次。
     // 原来是全部合在一起取最新几条，常驻角色几乎每条都有份，会把早期配角的摘要全挤掉。
-    const readers = new Map(); // 摘要 → 在它的文字里找词的函数（用到才建）
-    const says = (s, words) => {
-      if (!words.length) return false;
-      let find = readers.get(s);
-      if (!find) readers.set(s, find = makeMatcher(String(s.text || ''), config));
-      return words.some(find);
-    };
-    const about = (s, key) => (s.uids || []).includes(key) || says(s, mentioned.get(key).names); // 这条摘要涉及这个对象
-    const resident = key => all.filter(s => about(s, key)).length * 2 > all.length;
     const pos = new Map(older.map((s, i) => [s, i]));
     const keys = [...mentioned.keys()];
     const score = s => keys.filter(key => about(s, key)).length;

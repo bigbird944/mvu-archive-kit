@@ -20,6 +20,8 @@ import * as rt from '../shell/runtime.mjs';
 import * as inline from '../ui/inline.mjs';
 import * as uid from '../core/uid.mjs';
 import * as notesMod from '../core/notes.mjs';
+import * as repairCore from '../core/repair.mjs';
+import * as repairShell from '../shell/repair.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -1312,7 +1314,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(Object.keys(handlers).includes(host.MVU_UPDATE_ENDED), '也监听了 MVU 的「变量更新结束」');
     dlg.close();
     const buttons = all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent);
-    eq(buttons, ['重新检查', '更新', '刷新页面', '打开变量面板', '打开存档查看页', '在这张副本上重装', '撤回', '导出备份', '用备份还原'], '控制台上的按钮');
+    eq(buttons, ['重新检查', '更新', '刷新页面', '打开变量面板', '打开存档查看页', '补写最后一层', '在这张副本上重装', '撤回', '导出备份', '用备份还原'], '控制台上的按钮');
     const btn = label => all(con).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
@@ -1365,7 +1367,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     eq(back.stat_data.角色.老周.身份, '守卫', '收到「指令解析完成」：指令提到她，先把存档放回变量');
     context.chat.pop();
     // 回复里写了变量更新、变量却没变：弹一条提醒，控制台也写着
-    context.chat.push({ mes: '正文。\n<UpdateVariable>\n<JSONPatch>\n[]\n</UpdateVariable>', is_user: false });
+    context.chat.push({ mes: '正文。\n<UpdateVariable>\n<JSONPatch>\n[]\n</JSONPatch>\n</UpdateVariable>', is_user: false });
     const staleAt = context.chat.length - 1;
     emit(host.MVU_UPDATE_ENDED, { stat_data: clone(stat0) }, { stat_data: clone(stat0) });
     ok(toasts.some(t => t.startsWith(`注意：第 ${staleAt} 层的回复里写了变量更新，但变量没有变化`)), '回复里写了变量更新、变量却没变：弹出提醒');
@@ -1373,6 +1375,17 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     context.chat.pop();
     await new Promise(r => setTimeout(r, 420));
     ok(texts().some(t => t.startsWith('最近一次（第') && t.includes('移出 0 个') && t.includes('记事：摘要 0 条') && t.includes(`注意：第 ${staleAt} 层的回复里写了变量更新`)), '控制台显示最近一次干了什么、记事各有多少条，以及那条提醒');
+    // 更新块没写完（漏了 </JSONPatch>）：不弹上面那条，回复写完后由补写那边提醒（自动补写默认关，不调模型）
+    context.chat.push({ mes: '正文。\n<UpdateVariable>\n<JSONPatch>\n[]\n</UpdateVariable>', is_user: false, swipe_id: 0 });
+    emit(host.MVU_UPDATE_ENDED, { stat_data: clone(stat0) }, { stat_data: clone(stat0) });
+    ok(!toasts.some(t => t.includes('但变量没有变化')), '更新块没写完：不弹「变量没有变化」');
+    for (const f of handlers.message_received) f(context.chat.length - 1, 'normal');
+    await new Promise(r => setTimeout(r, 2100));
+    const remind = toasts.findIndex(t => t.startsWith(`注意：第 ${staleAt} 层的变量更新块没写完（缺 </JSONPatch>）`));
+    ok(remind >= 0 && toasts[remind].includes('补写最后一层'), '回复写完 2 秒后：提醒缺哪个结尾、可以点「补写最后一层」');
+    toasts.splice(remind, 1);
+    ok(texts().some(t => t.startsWith(`最近一次（第 ${staleAt} 层）：第 ${staleAt} 层的变量更新块没写完`)), '补写那一块的状态行也写着');
+    context.chat.pop();
     // 记事的数量：这张卡有记事，所以出现；改一个数立刻按卡保存
     const numInputs = all(con).filter(n => n.tag === 'input' && n.type === 'number');
     eq([numInputs.length, numInputs[0].value, numInputs[0].min], [8, '10', '1'], '隐藏楼层的层数排在记事前面：默认 10 层，至少 1 层');
@@ -1428,7 +1441,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq(all(con).filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['检查结果', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false]], '说明文字都收起来，点开才看（隐藏楼层的说明在记事的数量前面）；备选的预设单独列出');
+    eq(all(con).filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false]], '说明文字都收起来，点开才看（隐藏楼层、自动补写的说明在记事的数量前面）；备选的预设单独列出');
     ok(all(con).filter(n => n.tag === 'option').map(n => n.textContent).join('|').startsWith('基础|仅记录|重型（全面）|通用骨架') , '安装列表里只有能装的预设');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
     entry.dispose();
@@ -2223,7 +2236,7 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   round('灰衣人离开码头，不知去向', [{ type: 'set', args: ['["角色"]["char00002"]["活跃"]', 'false'], reason: 'json_patch' }], s => { s.角色.char00002.活跃 = false; });
   round('账房先生说封皮被人换过', [{ type: 'set', args: ['["记事"]["未了结"]["open00001"]["进度"]', '"有眉目了"'], reason: 'json_patch' }, touch('char00001')],
     s => { s.记事.未了结.open00001.进度 = '有眉目了'; moved(s, 'char00001'); });
-  const ev = { 名称: '码头账本案', 关键对象: [], 来自: 'open00001', 起因: '账本失踪', 经过: '一路追查', 结果: '在灯塔下找到', 影响: '' };
+  const ev = { 名称: '码头账本案', 关键对象: ['char00001'], 来自: 'open00001', 起因: '账本失踪', 经过: '一路追查', 结果: '在灯塔下找到', 影响: '' };
   round('账本在灯塔下找到', [{ type: 'set', args: ['["记事"]["未了结"]["open00001"]["活跃"]', 'false'], reason: 'json_patch' }, { type: 'insert', args: ['["记事"]["大总结"]', '"新#1"', JSON.stringify(ev)], reason: 'json_patch' }],
     (s, c) => { s.记事.未了结.open00001.活跃 = false; s.记事.大总结[JSON.parse(c[1].args[1])] = JSON.parse(c[1].args[2]); });
   const digest = { 名称: '码头风云', 时间范围: '第一月', 内容: '主角在码头站稳脚跟。', 关键词: ['黑帆', '账本'] };
@@ -2264,6 +2277,12 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   eq(ask(['今天风很大。\n<UpdateVariable>\n<JSONPatch>\n[{"op":"replace","path":"/记事/摘要/-","value":"灰衣人和老周都没来，远处有黑帆"}]\n</JSONPatch>\n</UpdateVariable>']), [],
     '名字和关键词只写在变量更新块里：不算提到，不调（§9.24 第二条）');
   eq(ask(['艾莉娅忽然问起当年码头上那个灰衣人。'], 0), [], '上限填 0：不调旧摘要');
+  // 大总结简版也跟着「常驻对象不单独触发」：码头账本案的关键对象是常驻的艾莉娅，只提到她时不调简版；提到事件名字照样放全文
+  h.config = { ...config, notes: { ...config.notes, showEvents: 0 } };
+  h.messages = ['艾莉娅今天心情不错。'];
+  ok(!h.rt.onGenerate().text.includes('码头账本案'), '只提到常驻的艾莉娅：不调以她为关键对象的大总结简版');
+  h.messages = ['还记得码头账本案吗？'];
+  ok(h.rt.onGenerate().text.includes('码头账本案（evt00001）｜'), '提到事件名字：照样调出');
   h.config = config;
 });
 
@@ -2296,9 +2315,115 @@ await test('自动存档：回复里写了变量更新、变量却没变时认�
   eq(h.turn(8, [], () => {}).ended.stale, true, '更新块的开头带属性也认');
   reply = '正文里提到了 <UpdateVariables 这个词。';
   eq(h.turn(8, [], () => {}).ended.stale, false, '只是长得像的词不算');
+  reply = '<think>先写个 <UpdateVariable> 试试</think>正文，这一轮什么都没变。';
+  eq(h.turn(8, [], () => {}).ended.stale, false, '思维链里写到的更新块不算（§9.24 第一条）');
   delete h.host.getFloorText;
   reply = BROKEN;
   eq(h.turn(8, [], () => {}).ended.stale, false, '外壳没提供消息原文：不报');
+});
+
+await test('补写（核心）：思维链以外有更新块只是准备，<Analysis>/<JSONPatch> 有头没尾才算写坏；补写取完整的块、从 <UpdateVariable> 起整段替换（§9.24 第一条）', () => {
+  const UPD = '<UpdateVariable>\n<Analysis>林小婉到了衙署</Analysis>\n<JSONPatch>\n[{"op":"replace","path":"/地点","value":"衙署"}]\n</JSONPatch>\n</UpdateVariable>';
+  const BROKEN = UPD.replace('</JSONPatch>\n', ''); // 12-10 实机第 88 层
+  eq(repairCore.inspectUpdate(`正文。\n${UPD}`), { armed: true, start: 4, closed: true, broken: false, missing: [] }, '写全的：准备好了、没坏');
+  eq(repairCore.inspectUpdate(`正文。\n${BROKEN}`).missing, ['JSONPatch'], '漏了 </JSONPatch>：坏了');
+  eq(repairCore.inspectUpdate('正文。\n<UpdateVariable>\n<Analysis>想到一半').missing, ['Analysis'], '写到一半断了：<Analysis> 没结尾');
+  eq(repairCore.inspectUpdate('正文。\n<UpdateVariable>\n<Analysis>a</Analysis>\n<JSONPatch>\n[').missing, ['JSONPatch'], '<JSONPatch> 写了开头就断了');
+  eq(repairCore.inspectUpdate('正文。\n<UpdateVariable>\n').broken, false, '只有 <UpdateVariable>：只是准备，不补（里面两个版块都还没出现）');
+  eq(repairCore.inspectUpdate('正文。').armed, false, '没有更新块');
+  eq(repairCore.inspectUpdate('<think>先写 <UpdateVariable><JSONPatch>[ 试试</think>正文。').armed, false, '思维链里的更新块不算');
+  eq(repairCore.inspectUpdate('<thinking>还没想完 <UpdateVariable><JSONPatch>[').armed, false, '思维链没闭合：后面都算思维链（不会把思维链当成正文去换）');
+  for (const tag of ['think', 'thinking', 'thought', 'COT', 'chain_of_thought']) eq(repairCore.inspectUpdate(`<${tag}><UpdateVariable><JSONPatch>[</${tag}>正文。`).armed, false, `默认排除 <${tag}>`);
+  eq(repairCore.inspectUpdate('<reasoning><UpdateVariable><JSONPatch>[</reasoning>正文。').broken, true, '没加进去的标签照样当正文');
+  eq(repairCore.inspectUpdate('<reasoning><UpdateVariable><JSONPatch>[</reasoning>正文。', ['reasoning']).armed, false, '用户加的思维链标签也排除');
+  const both = `<think>草稿 <UpdateVariable><JSONPatch>[</think>正文。\n${BROKEN}`;
+  const info = repairCore.inspectUpdate(both);
+  eq([info.broken, both.slice(0, info.start)], [true, '<think>草稿 <UpdateVariable><JSONPatch>[</think>正文。\n'], '思维链和正文里都有：只认正文里的那个，替换从它开始，思维链原样留着');
+  eq(repairCore.inspectUpdate(`正文。\n${UPD}\n再来一段。\n<UpdateVariable>\n<JSONPatch>\n[`).missing, ['JSONPatch'], '有好几块时看最后一块');
+
+  eq(repairCore.extractBlock(`好的。\n${UPD}\n以上。`), UPD, '取出完整的块（前后的话不要）');
+  eq(repairCore.extractBlock(`<think>先想想 ${UPD}</think>`), null, '思维链里的块不算');
+  eq(repairCore.extractBlock(`<think>先想想</think>\n${UPD}`), UPD, '思维链后面的块照取');
+  eq(repairCore.extractBlock(BROKEN), null, '补写的块本身又写坏了：不要');
+  eq(repairCore.extractBlock('<UpdateVariable>\n<Analysis>x</Analysis>\n</UpdateVariable>'), null, '没有 <JSONPatch> 的：不要');
+  eq(repairCore.extractBlock('```\n' + UPD + '\n```'), UPD, '放进代码框也能取出来');
+  eq(repairCore.extractBlock(''), null, '空回复');
+
+  const text = `正文。\n${BROKEN}\n\n<StatusPlaceHolderImpl/>`;
+  const at = repairCore.inspectUpdate(text).start;
+  eq(repairCore.replaceBlock(text, at, UPD), `正文。\n${UPD}`, '默认替换 <UpdateVariable> 之后的全部内容');
+  eq(repairShell.patchText(text, at, UPD), `正文。\n${UPD}\n\n<StatusPlaceHolderImpl/>`, 'MVU 补的状态栏占位一起被换掉了：补回到最后');
+  ok(repairCore.repairPrompt(['JSONPatch']).includes('</JSONPatch>'), '补写说明里写明缺哪个结尾');
+
+  eq(core.normalizeConfig({ collections: [] }).config.repair, { enabled: false, thinkTags: [] }, '默认关、不另加标签');
+  eq(core.normalizeConfig({ collections: [], repair: { enabled: true, thinkTags: ['<reasoning>', 'reasoning', ' 思考 '] } }).errors.length, 1, '认不出的标签名会被指出来');
+  eq(core.normalizeConfig({ collections: [], repair: { enabled: true, thinkTags: ['<reasoning>', 'reasoning'] } }).config.repair, { enabled: true, thinkTags: ['reasoning'] }, '尖括号去掉、重复的去掉');
+  eq(repairCore.parseTagInput('reasoning, <analysis_draft>，think 思考'), { tags: ['reasoning', 'analysis_draft', 'think'], bad: ['思考'] }, '控制台那一行字：逗号空格都能分，带尖括号也行');
+  eq(core.stripNonStory('<thought>巡检司</thought>二人进了二堂。<COT>黑虎帮</COT>'), '二人进了二堂。', '读正文时也去掉 <thought> <COT>');
+});
+
+await test('补写（外壳）：关着只提醒一次；开着补写、替换、让 MVU 重新解析；额外模型、聊天变了、模型没写好都不动原文', async () => {
+  const UPD = '<UpdateVariable>\n<Analysis>a</Analysis>\n<JSONPatch>\n[{"op":"replace","path":"/地点","value":"衙署"}]\n</JSONPatch>\n</UpdateVariable>';
+  const BROKEN = `正文。\n${UPD.replace('</JSONPatch>\n', '')}\n\n<StatusPlaceHolderImpl/>`;
+  const make = (over = {}) => {
+    const s = {
+      config: core.normalizeConfig({ collections: [] }).config, chat: [{ is_user: true, mes: '去衙署' }, { mes: BROKEN, swipe_id: 0 }],
+      chatId: 'c1', mode: '随AI输出', mvu: true, reply: `好的\n${UPD}`, notes: [], prompts: [], applied: [], written: [], apply: true,
+    };
+    Object.assign(s, over);
+    s.r = repairShell.createRepairer({
+      getConfig: () => s.config, getChat: () => s.chat, getChatId: () => s.chatId, hasMvu: () => s.mvu, updateMode: () => s.mode,
+      async generate(p) { s.prompts.push(p); if (s.during) await s.during(); return s.reply; },
+      async applyVariables(id, text) { s.applied.push([id, text]); return s.apply; },
+      async writeMessage(id, text) { s.written.push([id, text]); s.chat[id].mes = text; },
+      notify: (level, m) => s.notes.push(`${level}:${m}`), log() {},
+    });
+    return s;
+  };
+  let s = make();
+  eq((await s.r.check()).result, 'reminded', '默认关：只提醒');
+  eq([s.prompts.length, s.notes.length], [0, 1], '没调模型，弹一条');
+  ok(s.notes[0].includes('缺 </JSONPatch>') && s.notes[0].includes('补写最后一层'), '提醒里说缺什么、怎么补');
+  eq(await s.r.check(), null, '同一层同样的文字不重复提醒');
+  eq((await s.r.check({ manual: true })).result, 'repaired', '点「补写最后一层」：关着也补这一次');
+  eq(s.applied, [[1, `正文。\n${UPD}\n\n<StatusPlaceHolderImpl/>`]], '先让 MVU 按补好的文字重新解析这一层');
+  eq(s.written, s.applied, '再把这一层的文字换掉（状态栏占位补回去）');
+  eq((await s.r.check({ manual: true })).result, 'fine', '补完以后再点：说不用补');
+
+  s = make({ config: core.normalizeConfig({ collections: [], repair: { enabled: true } }).config });
+  eq([(await s.r.check()).result, s.prompts.length], ['repaired', 1], '打开自动补写：写完回复自动补');
+  ok(s.notes.some(n => n.startsWith('success:')), '补好了告诉用户');
+
+  s = make({ config: core.normalizeConfig({ collections: [], repair: { enabled: true } }).config, mode: '额外模型解析' });
+  eq([(await s.r.check()).result, s.prompts.length], ['extra-model', 0], '额外模型更新变量的卡：提醒去点 MVU 的「重试额外模型解析」，不自己补');
+  s = make({ config: core.normalizeConfig({ collections: [], repair: { enabled: true } }).config, mvu: false });
+  eq((await s.r.check()).result, 'no-mvu', '页面里没有 MVU：不补');
+
+  s = make({ reply: '我写不出来' });
+  eq([(await s.r.check({ manual: true })).result, s.written.length, s.chat[1].mes], ['bad-reply', 0, BROKEN], '模型没给出完整的块：原文不动');
+  s = make();
+  s.during = () => { s.chat.push({ is_user: true, mes: '又说了一句' }); };
+  eq([(await s.r.check({ manual: true })).result, s.applied.length], ['changed', 0], '补写期间聊天变了：结果不用');
+  s = make();
+  s.during = () => { s.chat[1].mes = '用户自己改过了'; };
+  eq((await s.r.check({ manual: true })).result, 'changed', '补写期间这一层被改了：结果不用');
+  s = make({ apply: false });
+  eq([(await s.r.check({ manual: true })).result, s.written.length], ['apply-failed', 0], 'MVU 没能更新变量：原文不动');
+
+  s = make({ chat: [{ is_user: true, mes: BROKEN }] });
+  eq([(await s.r.check()), (await s.r.check({ manual: true })).result], [null, 'not-reply'], '最后一层是用户消息：不管');
+  s = make({ chat: [{ is_user: true, mes: 'x' }, { mes: `<think><UpdateVariable><JSONPatch>[</think>正文。`, swipe_id: 0 }] });
+  eq(await s.r.check(), null, '只有思维链里写坏了：不管');
+  s = make({ config: null });
+  eq(await s.r.check(), null, '自动存档关着：不管');
+  s = make({ config: core.normalizeConfig({ collections: [], repair: { enabled: true } }).config });
+  let release;
+  s.during = () => new Promise(r => { release = r; });
+  const first = s.r.check();
+  await Promise.resolve();
+  eq((await s.r.check({ manual: true })).result, 'busy', '正在补写时再点：等这一次做完');
+  release();
+  eq((await first).result, 'repaired', '那一次照常做完');
 });
 
 await test('MVU 预设「仅记录」：只有记事四件套；三套预设的记事结构和规则是同一份', async () => {
