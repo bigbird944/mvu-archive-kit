@@ -124,7 +124,12 @@
       "nameField": "名称",
       "aliasField": "别名",
       "ownerField": "",
-      "presence": null,
+      "presence": {
+        "field": "状态",
+        "absentValues": [
+          "已失去"
+        ]
+      },
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -134,7 +139,8 @@
         "状况",
         "描述"
       ],
-      "uidPrefix": "base"
+      "uidPrefix": "base",
+      "keepRounds": 3
     },
     {
       "id": "载具",
@@ -143,7 +149,12 @@
       "nameField": "名称",
       "aliasField": "别名",
       "ownerField": "归属",
-      "presence": null,
+      "presence": {
+        "field": "状态",
+        "absentValues": [
+          "已失去"
+        ]
+      },
       "matchKey": false,
       "recallFields": [
         "名称",
@@ -153,7 +164,8 @@
         "状况",
         "描述"
       ],
-      "uidPrefix": "veh"
+      "uidPrefix": "veh",
+      "keepRounds": 3
     },
     {
       "id": "任务",
@@ -207,6 +219,44 @@
         "内容"
       ],
       "uidPrefix": "intel"
+    },
+    {
+      "id": "总结",
+      "path": "记事.总结",
+      "label": "总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "ownerField": "",
+      "presence": null,
+      "keepLatest": 6,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "时间范围",
+        "内容"
+      ],
+      "uidPrefix": "sum"
+    },
+    {
+      "id": "大总结",
+      "path": "记事.大总结",
+      "label": "大总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "ownerField": "",
+      "presence": null,
+      "keepLatest": 4,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "时间范围",
+        "起因",
+        "经过",
+        "结果",
+        "关键信息",
+        "涉及"
+      ],
+      "uidPrefix": "evt"
     }
   ],
   "snapshotKeep": 3,
@@ -215,6 +265,6 @@
   "recall": {
     "limit": 5,
     "minNameLength": 2,
-    "maxChars": 600
+    "maxChars": 900
   }
 }

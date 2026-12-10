@@ -17,7 +17,7 @@
 //   public/scripts/world-info.js 的 convertCharacterBook；ST-UniPhone 提交 54bf570 的 injectIntoCharacter（同样的世界书做法）。
 
 import { inspectCard, planInjection, removeInjection, makeBackup, restoreBackup, META_KEY, ENTRY_MARK } from '../core/cardkit.mjs';
-import { MVU_PRESETS, buildMvuComponents, checkMvuInjection } from '../core/mvupreset.mjs';
+import { MVU_PRESETS, buildMvuComponents, checkMvuInjection, readPresetFiles } from '../core/mvupreset.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -225,8 +225,7 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
   if (pre.needSummaryMode && !summaryMode) throw new Error('原卡自带摘要/总结功能，需要先选择处理方式（停用原卡的 / 保留原卡的 / 两边都保留）');
 
-  const files = {};
-  for (const [k, path] of Object.entries(preset.files || {})) files[k] = await io.readFile(path);
+  const files = await readPresetFiles(presetId, io.readFile);
   const built = buildMvuComponents(presetId, files, { withRules });
 
   // 到这里为止没有改过任何东西。下面开始写。

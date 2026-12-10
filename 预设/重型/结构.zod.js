@@ -17,8 +17,6 @@
 import { registerMvuSchema } from 'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource@a796a5da2cc5993182d2ed44ddefac156e11af1c/dist/util/mvu_zod.js';
 
 const 描述上限 = 400;    // 单条描述最多字数，超出截断
-const 近期事件上限 = 15;  // 近期事件只留最新的几条
-const 阶段总结上限 = 20;  // 阶段总结只留最新的几条
 
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -205,6 +203,7 @@ const 据点 = z.object({           // 主角一方拥有、长期使用的地�
   类型: safeStr(''),
   所在地: safeStr(''),
   归属: safeStr('主角'),
+  状态: softEnum(['使用中', '闲置', '已失去'], '使用中'),  // 被夺走、毁掉、卖掉、放弃写「已失去」，不要删除
   状况: limitedStr(),             // 一句话：是否完好、缺什么、有什么隐患
   设施: recordOf(z.object({ 功能: safeStr(''), 状况: safeStr('') }).prefault({})),
   库存: 道具栏,
@@ -217,6 +216,7 @@ const 载具 = z.object({
   类型: safeStr(''),
   归属: safeStr('主角'),          // 主人存档时一起带走
   所在地: safeStr(''),
+  状态: softEnum(['可用', '停用', '已失去'], '可用'),      // 彻底损毁、被夺走、卖掉写「已失去」，不要删除
   状况: limitedStr(),             // 一句话：损伤、燃料或能源还剩多少
   改装: recordOf(z.object({ 效果: limitedStr() }).prefault({})),
   载货: 道具栏,
@@ -245,11 +245,30 @@ const 情报 = z.object({
   内容: limitedStr(),
 }).prefault({});
 
-const 记事 = z.object({
-  近期事件: listOf(limitedStr()).transform(l => l.filter(Boolean).slice(-近期事件上限)),
-  阶段总结: recordOf(z.object({ 时间范围: safeStr(''), 内容: limitedStr(800) }).prefault({}))
-    .transform(all => Object.fromEntries(Object.entries(all).slice(-阶段总结上限))),
+// @记事:begin —— 这一段在「仅记录」「简易」「重型」三套结构里一字不差（test/run.mjs 会核对）
+const 摘要上限 = 30;   // 规则要求攒到 10 条就合并成总结；这里只是防止模型一直不合并
+const 总结 = z.object({
+  名称: safeStr(''),              // 这一段的标题；键是编号
+  时间范围: safeStr(''),
+  内容: limitedStr(800),
+  关键词: tags(),                 // 插件按它们触发召回
 }).prefault({});
+const 大总结 = z.object({
+  名称: safeStr(''),              // 事件名；键是编号
+  时间范围: safeStr(''),
+  起因: limitedStr(400),
+  经过: limitedStr(1200),
+  结果: limitedStr(600),
+  关键信息: listOf(limitedStr(200)).transform(l => l.filter(Boolean)),
+  涉及: tags(),                   // 人物、地点、势力的名字
+  关键词: tags(),                 // 插件按它们触发召回
+}).prefault({});
+const 记事 = z.object({
+  摘要: listOf(limitedStr(300)).transform(l => l.filter(Boolean).slice(-摘要上限)),
+  总结: recordOf(总结),
+  大总结: recordOf(大总结),
+}).prefault({});
+// @记事:end
 
 const Schema = z.object({
   世界,

@@ -1,0 +1,9 @@
+{
+  "title": "变量面板 · 仅记录",
+  "header": [],
+  "sections": [
+    { "path": "记事.摘要", "label": "摘要", "kind": "fields" },
+    { "path": "记事.总结", "label": "总结", "kind": "collection", "nameField": "名称", "subFields": ["时间范围"] },
+    { "path": "记事.大总结", "label": "大总结", "kind": "collection", "nameField": "名称", "subFields": ["时间范围", "结果"] }
+  ]
+}

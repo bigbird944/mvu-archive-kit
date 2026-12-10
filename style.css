@@ -10,8 +10,14 @@
 .mvk-console .mvk-con-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .mvk-console .mvk-btn { width: auto; white-space: nowrap; }
 .mvk-console .mvk-con-check { margin: 4px 0; }
-.mvk-console .mvk-con-preset { margin: 4px 0; }
-.mvk-console .mvk-con-preset > summary { cursor: pointer; }
+.mvk-console .mvk-con-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.mvk-console .mvk-con-top > .mvk-con-line { flex: 1 1 12em; margin: 0; }
+.mvk-console .mvk-con-top > .mvk-con-row { margin: 0; }
+.mvk-console .mvk-con-top > .mvk-con-help { flex: 1 1 100%; }
+.mvk-console .mvk-con-help { margin: 4px 0 0; }
+.mvk-console .mvk-con-help > summary { cursor: pointer; font-size: .85em; opacity: .65; width: fit-content; }
+.mvk-console .mvk-con-help > summary:hover, .mvk-console .mvk-con-help[open] > summary { opacity: 1; }
+.mvk-console .mvk-con-h2 { font-size: .9em; font-weight: 600; margin: 8px 0 2px; }
 .mvk-console [hidden], #mvu-archive-kit-menu[hidden] { display: none !important; }
 .mvk-console .mvk-con-select { width: 100%; margin: 4px 0; }
 .mvk-console .mvk-con-result { margin: 6px 0; }

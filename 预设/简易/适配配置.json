@@ -70,6 +70,44 @@
         "描述"
       ],
       "uidPrefix": "task"
+    },
+    {
+      "id": "总结",
+      "path": "记事.总结",
+      "label": "总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "ownerField": "",
+      "presence": null,
+      "keepLatest": 6,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "时间范围",
+        "内容"
+      ],
+      "uidPrefix": "sum"
+    },
+    {
+      "id": "大总结",
+      "path": "记事.大总结",
+      "label": "大总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "ownerField": "",
+      "presence": null,
+      "keepLatest": 4,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "时间范围",
+        "起因",
+        "经过",
+        "结果",
+        "关键信息",
+        "涉及"
+      ],
+      "uidPrefix": "evt"
     }
   ],
   "snapshotKeep": 3,
@@ -78,6 +116,6 @@
   "recall": {
     "limit": 5,
     "minNameLength": 2,
-    "maxChars": 600
+    "maxChars": 900
   }
 }

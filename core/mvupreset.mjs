@@ -32,30 +32,57 @@ const UNPINNED_ZOD = /https:\/\/(?:testingcf|cdn)\.jsdelivr\.net\/gh\/StageDog\/
 
 /**
  * 可选的预设。files 是这套预设需要的文件（相对插件目录）；genericRules 是可选的通用规则文字；outputFormat 是这套预设自带的输出格式
- * （不写就用本插件的 OUTPUT_FORMAT）；extract 表示从 Markdown 里取某一节的代码块。
+ * （自写的几套都指向 预设/共用/输出格式.md；每套预设都必须有）；extract 表示从 Markdown 里取某一节的代码块。
  * credit 是要署名的来源；installNotes 是装好后要告诉用户的话。
  * panel 是变量面板（ui/status.mjs）的排版：先画哪块、卡片上露出哪几项；只影响显示，不进卡。
  * requires 列出这套预设依赖、但插件还没实现的功能：有未满足的依赖时，默认不允许注入。
  * pending 不为空表示这套预设的内容还没有（例如在等原作者授权），只占位，任何情况下都不能装。
+ * shelved 不为空表示这套预设是「备选」：文件留在仓库里，但不出现在安装列表里、不能装（写的是原因）。
+ * files.recordRules 是三套预设共用的「记事」规则（摘要、总结、大总结），组装时填进更新规则里 {{记事规则}} 的位置。
  */
+const RECORD_RULES = '预设/共用/记事规则.md';
+// 变量输出格式（世界书条目「[mvu_update][存档插件]变量输出格式」的内容）。自写的几套预设共用这一份；小手机系两套用它们自己的
+export const OUTPUT_FORMAT_FILE = '预设/共用/输出格式.md';
+const RECORD_MARK = '{{记事规则}}';
+const UNIPHONE_SHELVED = '备选，暂不提供安装：小手机的变量结构和更新规则有问题，已联系原作者修复；等它阶段性更新完成后再接回来并调整';
 export const MVU_PRESETS = Object.freeze({
   // 方案一：基础。编号仍叫「简易」（文件夹和卡里的安装记录都用这个名字）
   简易: Object.freeze({
     label: '基础',
-    note: '世界、主角、角色、物品、任务、近期事件六块。角色、物品、任务用编号区分（新对象由插件自动编号），同名的也不会混。适合大多数原本没有变量的卡。',
+    note: '世界、主角、角色、物品、任务、记事六块。角色、物品、任务用编号区分（新对象由插件自动编号），同名的也不会混；记事里有摘要、总结、大总结。适合大多数原本没有变量的卡。',
     files: Object.freeze({
       schema: '预设/简易/结构.zod.js',
       initVar: '预设/简易/初始变量.json',
       updateRules: '预设/简易/更新规则.md',
+      outputFormat: OUTPUT_FORMAT_FILE,
       adapter: '预设/简易/适配配置.json',
       panel: '预设/简易/面板布局.json',
+      recordRules: RECORD_RULES,
     }),
     requires: Object.freeze([]),
     pending: '',
     needsExtraModel: false,
   }),
-  // 方案二：小手机的变量结构里不靠小手机也成立的部分（原文照搬，已授权）
+  // 仅记录：只有摘要、总结、大总结
+  仅记录: Object.freeze({
+    label: '仅记录',
+    note: '只记剧情，不记状态。只有 记事 一块：摘要（每轮一条）、总结（摘要攒到 10 条时合并成一段）、大总结（一件完整的事了结后，写清来龙去脉和以后还用得上的关键信息）。每轮多输出的内容最少。较早的总结、大总结由插件存档后移出变量，剧情里提到它们的名称或关键词时再放回提示词。适合只想要长期记忆、不需要数值和状态的卡。',
+    files: Object.freeze({
+      schema: '预设/仅记录/结构.zod.js',
+      initVar: '预设/仅记录/初始变量.json',
+      updateRules: '预设/仅记录/更新规则.md',
+      outputFormat: OUTPUT_FORMAT_FILE,
+      adapter: '预设/仅记录/适配配置.json',
+      panel: '预设/仅记录/面板布局.json',
+      recordRules: RECORD_RULES,
+    }),
+    requires: Object.freeze([]),
+    pending: '',
+    needsExtraModel: false,
+  }),
+  // 方案二：小手机的变量结构里不靠小手机也成立的部分（原文照搬，已授权）。12-10 起列为备选，见 UNIPHONE_SHELVED
   UniPhone: Object.freeze({
+    shelved: UNIPHONE_SHELVED,
     label: 'UniPhone 结构',
     note: '沿用小手机（ST-UniPhone，原作者 MTTT.Sir）的变量结构和更新规则，只留不靠小手机也成立的十二个数据区：环境、雷达、主角、角色档案、资产库、居所、载具、编队、近期事件、舆论新闻、世界演化、规则变化。偏现代日常，内容较多。建议同时安装小手机：各个 APP 的界面，以及商店、任务、锻造等功能要装了它才有。角色档案、居所、载具改用编号做键，和小手机原本按名字做键不同，小手机里按名字找角色的界面可能显示不对。',
     files: Object.freeze({
@@ -77,14 +104,16 @@ export const MVU_PRESETS = Object.freeze({
   // 方案三：全面重型
   重型: Object.freeze({
     label: '重型（全面）',
-    note: '不挑世界观的全面结构：世界、主角、角色、群体、势力、地点、据点、载具、任务、情报、记事十一块；角色、群体、势力、地点、据点、载具、任务、情报用编号区分（新对象由插件自动编号）。属性、资源（生命、法力等）、货币叫什么由卡自己定；强弱只用「等级」一个刻度；不含任何需要脚本计算的数值。可以另外附上一份通用规则（检定、熟练度、升级）。内容多，每轮输出的变量更新也更长，适合长篇、跑团类的卡。',
+    note: '不挑世界观的全面结构：世界、主角、角色、群体、势力、地点、据点、载具、任务、情报、记事（摘要、总结、大总结）十一块；角色、群体、势力、地点、据点、载具、任务、情报用编号区分（新对象由插件自动编号）。属性、资源（生命、法力等）、货币叫什么由卡自己定；强弱只用「等级」一个刻度；不含任何需要脚本计算的数值。可以另外附上一份通用规则（检定、熟练度、升级）。内容多，每轮输出的变量更新也更长，适合长篇、跑团类的卡。',
     files: Object.freeze({
       schema: '预设/重型/结构.zod.js',
       initVar: '预设/重型/初始变量.json',
       updateRules: '预设/重型/更新规则.md',
+      outputFormat: OUTPUT_FORMAT_FILE,
       adapter: '预设/重型/适配配置.json',
       panel: '预设/重型/面板布局.json',
       genericRules: '预设/重型/通用规则.md',
+      recordRules: RECORD_RULES,
     }),
     requires: Object.freeze([]),
     pending: '',
@@ -92,6 +121,7 @@ export const MVU_PRESETS = Object.freeze({
   }),
   // 方案四：小手机的结构原样保留，再加上重型的成长字段和六个数据区；检定用小手机的骰子模块
   联动: Object.freeze({
+    shelved: UNIPHONE_SHELVED,
     label: '重型 + UniPhone 联动',
     note: '小手机（ST-UniPhone，原作者 MTTT.Sir）的变量结构原样保留；角色档案、居所、载具改用编号做键（这一点和小手机原本按名字做键不同，小手机里按名字找角色的界面可能显示不对）；再加上重型的等级、资源、技能、能力，以及世界、群体、势力、地点、任务、情报六个数据区。是四套里最重的，每轮输出最长。要安装小手机才能使用完整功能：检定用的是小手机骰子模块的掷骰规则，没装小手机时不做检定。',
     files: Object.freeze({
@@ -119,6 +149,7 @@ export const MVU_PRESETS = Object.freeze({
       initVar: null, // 由结构的默认值生成，见 buildMvuComponents
       updateRules: { path: '参考规范/提示词模板.md', extract: '二、`[mvu_update]变量更新规则`' },
       changeBlockRules: { path: '参考规范/提示词模板.md', extract: '一、`[mvu_plot]变化块输出规则`' },
+      outputFormat: OUTPUT_FORMAT_FILE,
       adapter: '适配配置示例/通用骨架.json',
     }),
     requires: Object.freeze([]),
@@ -130,9 +161,25 @@ export const MVU_PRESETS = Object.freeze({
 /** 控制台用的清单：每套预设现在能不能装、不能装的原因 */
 export function listMvuPresets() {
   return Object.entries(MVU_PRESETS).map(([id, p]) => {
-    const blocked = p.pending || (p.requires.length ? `需要的功能还没实现：${p.requires.join('、')}` : '');
-    return { id, label: p.label, note: p.note, available: !blocked, blocked, credit: p.credit ? creditLine(p.credit) : '' };
+    const blocked = p.pending || p.shelved || (p.requires.length ? `需要的功能还没实现：${p.requires.join('、')}` : '');
+    return { id, label: p.label, note: p.note, available: !blocked, blocked, shelved: !!p.shelved, credit: p.credit ? creditLine(p.credit) : '' };
   });
+}
+
+/**
+ * 把一套预设需要的文件都读出来。files 里的值有三种：路径（整份读）、{ path, extract }（读出来以后取某个标题下的代码块）、null（没有这个文件）。
+ * @param readFile  (插件里的相对路径) → 文件文字；可以是异步的
+ */
+export async function readPresetFiles(presetId, readFile) {
+  const preset = MVU_PRESETS[presetId];
+  if (!preset) throw new Error(`不认识的预设：${presetId}`);
+  const out = {};
+  for (const [k, v] of Object.entries(preset.files || {})) {
+    if (v === null || v === undefined) out[k] = null;
+    else if (typeof v === 'string') out[k] = await readFile(v);
+    else out[k] = extractCodeBlock(await readFile(v.path), v.extract);
+  }
+  return out;
 }
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -177,26 +224,6 @@ function regex(id, scriptName, findRegex, replaceString, { promptOnly = false, m
   };
 }
 
-export const OUTPUT_FORMAT = `<变量输出格式>
-每轮回复的最末尾输出一次变量更新块，不要放进代码框：
-<UpdateVariable>
-<Analysis>
-用几行简要写出：本轮哪些变量要改、依据是正文里的哪件事。这里提到的每一项变化，下面都要有对应的修改。没有要改的就写"无变化"。
-</Analysis>
-<JSONPatch>
-[]
-</JSONPatch>
-</UpdateVariable>
-
-JSONPatch 里是一个 JSON 数组，每一项是一条修改，只用下面四种：
-- replace：改一个已有字段的值；路径不存在时不能用，要先 insert。{"op": "replace", "path": "/角色/艾莉娅/位置", "value": "码头"}
-- delta：给已有的数字加减，value 写不带引号的数字。{"op": "delta", "path": "/主角/金钱", "value": -20}
-- insert：新增一个键，或往列表末尾追加（路径末尾写 -）。{"op": "insert", "path": "/近期事件/-", "value": "在码头遇见艾莉娅"}
-- remove：删除一个路径。
-不要用 move、add 等其他操作。
-路径从 / 开始，各段用 / 分开，必须对得上 <status_current_variables> 里现有的结构。没有变化时输出 []。
-</变量输出格式>`;
-
 export const VARIABLE_LIST = `<status_current_variables>
 {{format_message_variable::stat_data}}
 </status_current_variables>`;
@@ -212,12 +239,14 @@ export function runtimeScriptContent() {
  * @param files     { schema, initVar, updateRules, changeBlockRules?, adapter } 对应文件的文字内容
  *                  initVar 可以是对象或 JSON 文字；通用骨架没有 initVar 文件时传 null，会写入空对象（由结构的默认值补全）
  * @param withRules 预设带有通用规则（检定、熟练度、升级）时是否一起装；默认装，可以关
+ * @param allowShelved 列为备选的预设（shelved）默认不让组装；测试里要核对它们的文件时传 true
  * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object, panelLayout: object|null, notes: string[], hasRules: boolean }}
  */
-export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
+export function buildMvuComponents(presetId, files, { withRules = true, allowShelved = false } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   if (preset.pending) throw new Error(`预设「${presetId}」暂时不能装：${preset.pending}`);
+  if (preset.shelved && !allowShelved) throw new Error(`预设「${presetId}」${preset.shelved}`);
   if (!isObj(files)) throw new Error('缺少预设文件内容');
   const need = (key, label) => {
     const v = files[key];
@@ -226,7 +255,8 @@ export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
   };
   const schema = need('schema', '变量结构').replace(UNPINNED_ZOD, PINNED.mvuZod);
   if (!/registerMvuSchema\s*\(/.test(schema)) throw new Error(`预设「${presetId}」的变量结构里没有 registerMvuSchema`);
-  const rules = need('updateRules', '更新规则').trim();
+  let rules = need('updateRules', '更新规则').trim();
+  if (rules.includes(RECORD_MARK)) rules = rules.split(RECORD_MARK).join(need('recordRules', '记事规则（摘要、总结、大总结）').trim());
   let init = files.initVar;
   if (init === null || init === undefined) init = {};
   if (typeof init === 'string') {
@@ -237,8 +267,9 @@ export function buildMvuComponents(presetId, files, { withRules = true } = {}) {
   if (typeof adapter === 'string') adapter = JSON.parse(adapter);
   if (!isObj(adapter)) throw new Error(`预设「${presetId}」缺少适配配置`);
 
-  // 预设自带输出格式时用它的（小手机系的两套沿用小手机的写法），否则用本插件的
-  const outputFormat = preset.files && preset.files.outputFormat ? need('outputFormat', '输出格式').trim() : OUTPUT_FORMAT;
+  // 每套预设都要有输出格式：没有它，模型不知道变量更新该写成什么样，MVU 就读不到任何更新
+  const outputFormat = need('outputFormat', '变量输出格式').trim();
+  if (!outputFormat.includes('<UpdateVariable>')) throw new Error(`预设「${presetId}」的变量输出格式里没有 <UpdateVariable>`);
 
   let panelLayout = files.panel === undefined || files.panel === null ? null : files.panel;
   if (typeof panelLayout === 'string') {
@@ -319,6 +350,7 @@ export function checkMvuInjection(inspection, presetId, { acceptMissing = false 
   if (!inspection) reasons.push('需要先检查这张卡');
   else if (inspection.hasMvu) reasons.push('这张卡已经在用 MVU 了。这个功能只给原本没有 MVU 的卡用；已经有 MVU 的卡请用「按预设粒度补足字段」。');
   if (preset && preset.pending) reasons.push(`预设「${presetId}」暂时不能装：${preset.pending}`);
+  if (preset && preset.shelved && !acceptMissing) reasons.push(`预设「${presetId}」${preset.shelved}`);
   if (preset && preset.requires.length) {
     const msg = `预设「${presetId}」需要的功能还没实现：${preset.requires.join('、')}`;
     if (acceptMissing) warnings.push(msg); else reasons.push(msg);

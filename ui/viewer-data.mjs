@@ -11,6 +11,7 @@ const DEX_FIELDS = ['图鉴', '图鉴编号', 'dex'];
 export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
   absent: '离场后存档',
+  overflow: '超出保留数量后存档',
 });
 
 /**

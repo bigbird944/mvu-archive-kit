@@ -151,7 +151,14 @@
         "类型",
         "所在地"
       ],
-      "nameField": "名称"
+      "nameField": "名称",
+      "dimWhen": {
+        "field": "状态",
+        "values": [
+          "已失去"
+        ],
+        "label": "已失去"
+      }
     },
     {
       "path": "载具",
@@ -161,7 +168,14 @@
         "类型",
         "所在地"
       ],
-      "nameField": "名称"
+      "nameField": "名称",
+      "dimWhen": {
+        "field": "状态",
+        "values": [
+          "已失去"
+        ],
+        "label": "已失去"
+      }
     },
     {
       "path": "任务",
@@ -202,9 +216,28 @@
       "nameField": "名称"
     },
     {
-      "path": "记事",
-      "label": "记事",
+      "path": "记事.摘要",
+      "label": "摘要",
       "kind": "fields"
+    },
+    {
+      "path": "记事.总结",
+      "label": "总结",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "时间范围"
+      ]
+    },
+    {
+      "path": "记事.大总结",
+      "label": "大总结",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "时间范围",
+        "结果"
+      ]
     }
   ]
 }

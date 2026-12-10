@@ -162,6 +162,8 @@ export function normalizeConfig(raw) {
       ownerField: str(c.ownerField, `${at}.ownerField`, false),
       presence,
       keepRounds: num(c.keepRounds, DEFAULTS.keepRounds, `${at}.keepRounds`),
+      // 只留最新的几个：超出的（排在最前面的、最早建的）存档后移出。0 = 不限。给「总结」这类只增不减的集合用
+      keepLatest: num(c.keepLatest, 0, `${at}.keepLatest`),
       matchKey: c.matchKey === true,
       recallFields,
       uid: uidRule,
@@ -362,7 +364,7 @@ export function onUpdateEnded({ store, config, before, after, floor }) {
         clearStub(store, col, key);
       }
       const wanted = stub || (!(key in bItems) && snap && config.lateRestore !== 'off'
-        && (config.lateRestore === 'all' || snap.reason === 'absent'));
+        && (config.lateRestore === 'all' || snap.reason === 'absent' || snap.reason === 'overflow'));
       if (wanted && snap && isObj(item) && isObj(snap.data)) {
         const merged = clone(item);
         if (fillMissing(merged, snap.data)) {
@@ -391,6 +393,17 @@ export function onUpdateEnded({ store, config, before, after, floor }) {
         }
         result.evict.push(ev);
         if (store.tracking[g.col.id]) delete store.tracking[g.col.id][g.key];
+      }
+    }
+    // 只留最新几个：按键在变量里的先后（先建的在前），把超出的存档后移出
+    if (col.keepLatest > 0) {
+      const alive = Object.keys(aItems).filter(k => !evicted.has(`${col.id}\u0000${k}`) && !isStub(store, col, k));
+      for (const key of alive.slice(0, Math.max(0, alive.length - col.keepLatest))) {
+        evicted.add(`${col.id}\u0000${key}`);
+        saveSnapshot(store, config, col, key, aItems[key], floor, 'overflow');
+        result.archived.push({ collection: col.id, key, reason: 'overflow' });
+        result.evict.push({ collection: col.id, path: col.path, key });
+        delete tracking[key];
       }
     }
     if (!Object.keys(tracking).length) delete store.tracking[col.id];
@@ -595,10 +608,14 @@ export function scanTriggers({ store, config, variables, text, presetDex }) {
   const archive = [];
   for (const col of config.collections) {
     const items = getPath(variables, col.path);
+    // 变量里现有对象的名字：被删掉的重复条目（建错了又删的）和它们同名，不该再被当成「已存档的那个人」提出来
+    const liveNames = new Set();
+    if (col.nameField && isObj(items)) for (const it of Object.values(items)) if (isObj(it) && typeof it[col.nameField] === 'string' && it[col.nameField]) liveNames.add(it[col.nameField]);
     for (const [key, entry] of Object.entries(store.objects[col.id] || {})) {
       if (isObj(items) && key in items && !isStub(store, col, key)) continue;
       const snap = latest(entry);
       if (!snap) continue;
+      if (snap.reason === 'removed' && liveNames.has(entry.name)) continue;
       const words = [entry.name, ...(entry.aliases || [])];
       if (col.matchKey || UID_LIKE.test(key)) words.push(key);
       const matched = best(words);

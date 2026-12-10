@@ -6,7 +6,8 @@
 //   4. （第二步）给卡装预设、撤回、导出备份、用备份还原。安装从不改原卡：先复制一份，只改副本。写卡逻辑在 shell/cardio.mjs。
 //   5. （第三步）自动存档：接 MVU 的事件做存档、移出、读回，生成前把被提到的存档放进提示词，仓库存进聊天变量。逻辑在 shell/runtime.mjs。
 //   6. 楼层里的入口条：回复下面直接有「变量面板」「存档」两个入口，最新一层带变量的回复下面直接展开变量面板。界面在 ui/inline.mjs。
-// 还没做什么：AI 助手界面、摘要功能、适配配置的编辑界面。
+//   7. 控制台的说明文字默认收起（「说明」「检查结果」点开才看），版面只露出状态和操作。
+// 还没做什么：AI 助手界面（所以卡自己带 MVU 变量的卡还没法自动写出适配配置）、适配配置的编辑界面。
 // 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
 //       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
 // 只用 SillyTavern.getContext() 提供的公开内容，不直接引用酒馆内部模块。
@@ -177,11 +178,27 @@ async function openViewer() {
 }
 
 // ───────── 控制台 ─────────
+// 版面：每一块只露出状态和操作；大段的说明都收在「说明」里，点开才看。
 const ui = {};
 function section(title) {
   const box = el('div', 'mvk-con-sec');
   box.append(el('div', 'mvk-con-h', title));
   return box;
+}
+/** 收起来的说明：点「说明」才展开。parts 里可以是文字，也可以是现成的节点（会跟着状态变的那几行） */
+function help(parts, label = '说明') {
+  const box = el('details', 'mvk-con-help');
+  box.append(el('summary', '', label));
+  for (const p of parts) if (p) box.append(typeof p === 'string' ? el('div', 'mvk-con-note', p) : p);
+  return box;
+}
+function check(text, onChange) {
+  const label = el('label', 'checkbox_label mvk-con-check');
+  const input = el('input');
+  input.type = 'checkbox';
+  if (onChange) input.addEventListener('change', onChange);
+  label.append(input, el('span', '', text));
+  return { label, input };
 }
 function buildConsole() {
   const drawer = el('div', 'inline-drawer mvk-console');
@@ -190,60 +207,64 @@ function buildConsole() {
   ui.title = el('b', '', 'MVU 变量库管理');
   head.append(ui.title, el('div', 'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
   const body = el('div', 'inline-drawer-content');
+  const notes = settings.SETTING_NOTES;
 
-  const ver = section(settings.SETTING_NOTES.update.label);
+  // 一、版本：一行字 + 两个按钮
+  const ver = el('div', 'mvk-con-sec mvk-con-top');
   ui.version = el('div', 'mvk-con-line', '正在检查更新…');
   ui.updateRow = el('div', 'mvk-con-row');
   ui.updateBtn = button('更新', doUpdate);
   ui.updateBtn.hidden = true;
-  ui.updateRow.append(button('重新检查', () => checkUpdate(true)), ui.updateBtn);
-  ver.append(ui.version, ui.updateRow, el('div', 'mvk-con-note', settings.SETTING_NOTES.update.note));
+  // 只在这次打开页面期间真的更新过以后才出现：新版本要刷新页面才生效
+  ui.reloadBtn = button('刷新页面', () => { globalThis.location.reload(); });
+  ui.reloadBtn.hidden = true;
+  ui.updateRow.append(button('重新检查', () => checkUpdate(true)), ui.updateBtn, ui.reloadBtn);
+  ver.append(ui.version, ui.updateRow, help([notes.update.note]));
 
+  // 二、当前角色卡：名字 + 一句话结论；逐条的检查结果收起来
   const card = section('当前角色卡');
   ui.cardName = el('div', 'mvk-con-line');
+  ui.cardBrief = el('div', 'mvk-con-note');
   ui.cardInfo = el('div', 'mvk-con-list');
-  card.append(ui.cardName, ui.cardInfo, el('div', 'mvk-con-note', settings.SETTING_NOTES.scope.note));
+  card.append(ui.cardName, ui.cardBrief, help([ui.cardInfo, notes.scope.note], '检查结果'));
 
-  const panelMeta = settings.SETTING_NOTES.statusPanel;
-  const panel = section(panelMeta.label);
-  const label = el('label', 'checkbox_label mvk-con-check');
-  ui.panelToggle = el('input');
-  ui.panelToggle.type = 'checkbox';
-  ui.panelToggle.addEventListener('change', onPanelToggle);
-  label.append(ui.panelToggle, el('span', '', '在回复楼层下面和魔法棒菜单里显示变量面板'));
+  // 三、显示与存档：两个开关、两个入口、一行状态
+  const show = section('显示与存档');
+  const panel = check('在回复楼层下面显示变量面板', onPanelToggle);
+  ui.panelToggle = panel.input;
+  const archive = check('自动存档：离场的对象存起来，提到时读回', () => saveToggle('archive', !!ui.archiveToggle.checked));
+  ui.archiveToggle = archive.input;
   ui.panelReason = el('div', 'mvk-con-line');
   ui.panelFloor = el('div', 'mvk-con-note');
-  const row = el('div', 'mvk-con-row');
-  row.append(button('打开变量面板', openStatus), button('打开存档查看页', openViewer));
-  panel.append(label, ui.panelReason, row, ui.panelFloor, el('div', 'mvk-con-note', panelMeta.note));
-
-  const archiveMeta = settings.SETTING_NOTES.archive;
-  const archive = section(archiveMeta.label);
-  const archiveLabel = el('label', 'checkbox_label mvk-con-check');
-  ui.archiveToggle = el('input');
-  ui.archiveToggle.type = 'checkbox';
-  ui.archiveToggle.addEventListener('change', () => saveToggle('archive', !!ui.archiveToggle.checked));
-  archiveLabel.append(ui.archiveToggle, el('span', '', '对这张卡自动存档、移出、读回（回复楼层下面会多一个「存档」入口）'));
   ui.archiveReason = el('div', 'mvk-con-line');
   ui.archiveStatus = el('div', 'mvk-con-note');
-  archive.append(archiveLabel, ui.archiveReason, ui.archiveStatus, el('div', 'mvk-con-note', archiveMeta.note));
+  const row = el('div', 'mvk-con-row');
+  row.append(button('打开变量面板', openStatus), button('打开存档查看页', openViewer));
+  show.append(panel.label, archive.label, row, ui.archiveStatus, help([
+    el('div', 'mvk-con-h2', notes.statusPanel.label), ui.panelReason, ui.panelFloor, notes.statusPanel.note,
+    el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
+  ]));
 
-  const presets = section(settings.SETTING_NOTES.mvuPreset.label);
+  // 四、给卡装预设
+  const presets = section(notes.mvuPreset.label);
+  const options = settings.describeSetting('mvuPreset', null).options.filter(x => x.value);
   ui.installWhy = el('div', 'mvk-con-line');
   ui.presetSelect = el('select', 'text_pole mvk-con-select');
   ui.presetSelect.setAttribute('aria-label', '选一套预设');
-  for (const o of settings.describeSetting('mvuPreset', null).options.filter(x => x.value && !x.disabled)) {
+  for (const o of options.filter(x => !x.disabled)) {
     const opt = el('option', '', o.label);
     opt.value = o.value;
     ui.presetSelect.append(opt);
   }
   ui.presetSelect.value = '简易';
   ui.presetSelect.addEventListener('change', renderConsole);
-  ui.rulesLabel = el('label', 'checkbox_label mvk-con-check');
-  ui.rulesToggle = el('input');
-  ui.rulesToggle.type = 'checkbox';
+  ui.presetNotes = Object.fromEntries(options.map(o => [o.value, o.note]));
+  ui.presetNote = el('div', 'mvk-con-note');
+  const rules = check(notes.mvuRules.label);
+  ui.rulesLabel = rules.label;
+  ui.rulesToggle = rules.input;
   ui.rulesToggle.checked = true;
-  ui.rulesLabel.append(ui.rulesToggle, el('span', '', settings.SETTING_NOTES.mvuRules.label));
+  ui.rulesNote = el('div', 'mvk-con-note', notes.mvuRules.note);
   ui.summaryBox = el('div', 'mvk-con-summary');
   ui.summarySelect = el('select', 'text_pole mvk-con-select');
   ui.summarySelect.setAttribute('aria-label', '原卡自带摘要或总结时怎么处理');
@@ -258,11 +279,10 @@ function buildConsole() {
   }
   ui.summaryFound = el('div', 'mvk-con-note');
   ui.summaryBox.append(ui.summarySelect, ui.summaryFound);
-  const backupLabel = el('label', 'checkbox_label mvk-con-check');
-  ui.backupToggle = el('input');
-  ui.backupToggle.type = 'checkbox';
+  const backup = check('安装时存一份备份文件');
+  ui.backupLabel = backup.label;
+  ui.backupToggle = backup.input;
   ui.backupToggle.checked = true;
-  backupLabel.append(ui.backupToggle, el('span', '', '安装时顺便把副本改动前的样子存成一个备份文件'));
   ui.installBtn = button('复制一份并安装', () => doInstall());
   ui.uninstallBtn = button('撤回', () => doUninstall());
   ui.backupBtn = button('导出备份', () => doExportBackup());
@@ -271,15 +291,12 @@ function buildConsole() {
   cardRow.append(ui.installBtn, ui.uninstallBtn, ui.backupBtn, ui.restoreBtn);
   ui.result = el('div', 'mvk-con-result');
   ui.result.setAttribute('aria-live', 'polite');
-  presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.summaryBox, backupLabel, cardRow, ui.result,
-    el('div', 'mvk-con-note', '安装从不改原卡：会先让酒馆复制一份，只改副本，并给副本单独建一本世界书。撤回、用备份还原只对本插件自己的副本开放。装好以后要开一个新聊天才有变量。'));
-  for (const o of settings.describeSetting('mvuPreset', null).options.filter(x => x.value)) {
-    const item = el('details', 'mvk-con-preset');
-    item.append(el('summary', '', o.disabled ? `${o.label}（暂时不能装）` : o.label), el('div', 'mvk-con-note', o.note));
-    presets.append(item);
-  }
+  presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.summaryBox, ui.backupLabel, cardRow, ui.result,
+    help([el('div', 'mvk-con-h2', '选中的这套'), ui.presetNote, ui.rulesNote, el('div', 'mvk-con-h2', '安装会做什么'), notes.mvuPreset.note]));
+  const shelved = options.filter(o => o.disabled);
+  if (shelved.length) presets.append(help(shelved.map(o => `${o.label}：${o.note}`), `备选预设（${shelved.length} 套，暂时不能装）`));
 
-  body.append(ver, card, panel, archive, presets);
+  body.append(ver, card, show, presets);
   drawer.append(head, body);
   return drawer;
 }
@@ -287,7 +304,9 @@ function buildConsole() {
 function renderConsole() {
   if (!ui.cardName) return;
   ui.cardName.textContent = state.card ? `「${state.card.name || '未命名'}」` : '还没有选中角色卡。';
-  ui.cardInfo.replaceChildren(...(state.card ? describeInspection(state.inspection) : []).map(t => el('div', 'mvk-con-line', t)));
+  const lines = state.card ? describeInspection(state.inspection) : [];
+  ui.cardInfo.replaceChildren(...lines.map(t => el('div', 'mvk-con-line', t)));
+  ui.cardBrief.textContent = lines.length ? lines[0] : '';
   const p = state.panel || { enabled: false, reason: '', source: 'default' };
   ui.panelToggle.checked = !!p.enabled;
   ui.panelToggle.disabled = !state.cardId;
@@ -311,7 +330,12 @@ function renderConsole() {
   ui.restoreBtn.hidden = !ours || busy;
   ui.backupBtn.hidden = !state.cardId || busy;
   ui.presetSelect.disabled = !canInstall;
-  ui.rulesLabel.hidden = !(preset && preset.files && preset.files.genericRules);
+  const hasRules = !!(preset && preset.files && preset.files.genericRules);
+  ui.rulesLabel.hidden = !canInstall || !hasRules;
+  ui.rulesNote.hidden = !hasRules;
+  ui.backupLabel.hidden = !canInstall;
+  ui.presetSelect.hidden = !canInstall;
+  ui.presetNote.textContent = (preset && ui.presetNotes[ui.presetSelect.value]) || '';
   const needSummary = !!(canInstall && bare.summary && bare.summary.found);
   ui.summaryBox.hidden = !needSummary;
   ui.summaryFound.textContent = needSummary ? `检查到：${bare.summary.findings.filter(f => f.confidence === 'high').map(f => f.name).join('、')}` : '';
@@ -319,7 +343,7 @@ function renderConsole() {
   else if (!state.cardId) ui.installWhy.textContent = '选中一张角色卡后才能安装。';
   else if (ours) ui.installWhy.textContent = `这是本插件的副本${state.inspection.installed.mvuPreset ? `，现在装的是「${state.inspection.installed.mvuPreset}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
   else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。';
-  else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。点安装后会复制一份，原卡不动。';
+  else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。会先复制一份，原卡不动。';
 }
 
 // ───────── 第二步：安装 / 撤回 / 备份 / 还原 ─────────
@@ -489,6 +513,7 @@ function saveToggle(key, value) {
 
 // ───────── 更新检查 ─────────
 let updater = null;
+let updatedNow = false; // 这次打开页面期间是否已经更新过
 async function makeUpdater() {
   const extensionName = extensionNameFromUrl(import.meta.url);
   if (!extensionName) return null; // 不在第三方扩展目录里（比如直接拿文件夹调试），没法查
@@ -510,6 +535,8 @@ async function checkUpdate(force) {
   } catch (e) {
     state.update = { status: 'unknown', message: `检查更新失败：${e.message || e}` };
   }
+  // 已经更新过、还没刷新：重新检查不该把「刷新后生效」这句话和刷新按钮冲掉
+  if (updatedNow) return state.update;
   if (ui.version) ui.version.textContent = state.update.message;
   if (ui.updateBtn) ui.updateBtn.hidden = state.update.status !== 'available';
   if (ui.title) ui.title.textContent = state.update.status === 'available' ? 'MVU 变量库管理（有新版本）' : 'MVU 变量库管理';
@@ -520,6 +547,7 @@ async function doUpdate() {
   const r = await updater.update();
   ui.version.textContent = r.message;
   ui.updateBtn.hidden = true;
+  if (r.ok && r.updated) { updatedNow = true; ui.reloadBtn.hidden = false; }
   toast(r.ok ? 'success' : 'error', r.message);
 }
 
