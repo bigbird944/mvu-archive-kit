@@ -1353,7 +1353,13 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     await new Promise(r => setTimeout(r, 420));
     ok(texts().some(t => t.startsWith('最近一次（第') && t.includes('移出 0 个') && t.includes('记事：摘要 0 条')), '控制台显示最近一次干了什么，以及记事各有多少条');
     // 记事的数量：这张卡有记事，所以出现；改一个数立刻按卡保存
-    const nums = all(con).filter(n => n.tag === 'input' && n.type === 'number');
+    const numInputs = all(con).filter(n => n.tag === 'input' && n.type === 'number');
+    eq([numInputs.length, numInputs[0].value, numInputs[0].min], [8, '10', '1'], '隐藏楼层的层数排在记事前面：默认 10 层，至少 1 层');
+    ok(typeof globalThis.mvuArchiveKit_interceptGeneration === 'function', '生成拦截器挂在 manifest 写的那个名字上');
+    const sentChat = context.chat.map(m => ({ ...m }));
+    await globalThis.mvuArchiveKit_interceptGeneration(sentChat, 0, () => {}, 'normal');
+    eq(sentChat.length, context.chat.length, '隐藏楼层默认关：拦截器一条不删');
+    const nums = numInputs.slice(1);
     eq([nums.length, nums[0].value, nums[1].value], [7, '20', '10'], '记事的七个数量都能调，默认是 20 条合并、跳过最近 10 条');
     nums[0].value = '15';
     nums[0].listeners.change();
@@ -1400,7 +1406,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq(all(con).filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['检查结果', false], ['记事的数量', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false]], '说明文字都收起来，点开才看；备选的预设单独列出');
+    eq(all(con).filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['检查结果', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false]], '说明文字都收起来，点开才看（隐藏楼层的说明在记事的数量前面）；备选的预设单独列出');
     ok(all(con).filter(n => n.tag === 'option').map(n => n.textContent).join('|').startsWith('基础|仅记录|重型（全面）|通用骨架') , '安装列表里只有能装的预设');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
     entry.dispose();
@@ -2110,6 +2116,67 @@ await test('记事四件套：未了结留在变量里靠开关离场；大总�
   h.messages = ['说起仓库夺账那一晚。'];
   ok(h.rt.onGenerate().text.includes('经过：主角跟踪灰衣人'), '提到旧事的名字：调出全文');
   eq(h.rt.notes(), { summaries: 4, unmerged: 4, digests: 0, events: 7, open: 0 }, '控制台用的数量');
+});
+
+await test('隐藏楼层：拦截器只留最近几层；记事按实际发送的楼层跳摘要，别的脚本隐藏的那一段也补上（§9.21、§9.22 问题一）', () => {
+  // 留哪几条
+  const f = n => Array.from({ length: n }, (_, i) => i);
+  eq(core.hideKeep(f(15), { enabled: true, keep: 10, keepGreeting: false }), f(15).slice(5), '留最后 10 条');
+  eq(core.hideKeep(f(15), { enabled: true, keep: 10, keepGreeting: true }), [0, ...f(15).slice(5)], '开场白另外留着，不占名额');
+  eq([core.hideKeep(f(15), { enabled: false, keep: 10 }), core.hideKeep(f(8), { enabled: true, keep: 10 })], [f(15), f(8)], '没开、或者本来就不到 10 条：全留');
+  eq(core.normalizeConfig({ collections: [] }).config.hide, { enabled: false, keep: 10, keepGreeting: false }, '默认关、10 层、不另留开场白');
+  eq([core.normalizeConfig({ collections: [], hide: { keep: 0 } }).errors.length, core.normalizeConfig({ collections: [], hide: 'x' }).errors.length], [1, 1], '至少发 1 层；写错会被指出来');
+
+  // 聊 40 轮：第 2、4、……、80 层各有一条摘要
+  const adapter = JSON.parse(readPreset('仅记录').adapter);
+  const on = core.normalizeConfig({ ...adapter, hide: { enabled: true, keep: 10 } }).config;
+  const h = fakeHost(on, JSON.parse(readPreset('仅记录').initVar));
+  let floor = 0;
+  for (let i = 1; i <= 40; i++) {
+    h.send(++floor);
+    const text = `第${i}轮的事`;
+    h.turn(++floor, [{ type: 'insert', args: ['["记事"]["摘要"]', '-', JSON.stringify(text)], reason: 'json_patch' }], s => { s.记事.摘要.push(text); });
+  }
+  const early = t => { const m = /【较早的摘要】[^\n]*\n((?:第 \d+ 层｜[^\n]*\n?)*)/.exec(t || ''); return m ? [...m[1].matchAll(/第 (\d+) 层/g)].map(x => Number(x[1])) : []; };
+  const evens = (a, b) => Array.from({ length: (b - a) / 2 + 1 }, (_, i) => a + i * 2);
+  const msg = n => ({ floor: n, mes: `消息${n}` });
+  const at = m => m.floor;
+
+  // 本插件的隐藏楼层：81 条只留最后 10 条（第 71~80 层）
+  let chat = f(81).map(msg);
+  const first = chat[80];
+  let r = h.rt.onIntercept(chat, 'normal', at);
+  eq([chat.length, chat[0].floor, chat[9] === first, r.dropped, r.sent], [10, 71, true, 71, f(81).slice(71)], '数组里只剩第 71~80 层，消息对象还是原来那个，只删了数组的项');
+  eq(early(h.prompt), evens(52, 70), '固定放的摘要紧接着发送范围：第 52~70 层（原来按「跳过最近 10 条」会放第 42~60 层，第 62~70 层哪儿都不在）');
+  eq(h.rt.status().sent, { floors: f(81).slice(71), dropped: 71, hide: true }, '控制台能看到这次发了哪些楼层、截掉几层');
+
+  // 生成前那几次计算：按「没被隐藏的楼层 + 隐藏设置」推算，结果和拦截器一致
+  h.host.getVisibleFloors = () => f(81);
+  eq(early(h.rt.onGenerate().text), evens(52, 70), '生成前推算的发送范围和拦截器截完的一样');
+
+  // 开场白一直保留
+  h.config = core.normalizeConfig({ ...adapter, hide: { enabled: true, keep: 10, keepGreeting: true } }).config;
+  chat = f(81).map(msg);
+  h.rt.onIntercept(chat, 'normal', at);
+  eq(chat.map(at), [0, ...f(81).slice(71)], '开场白留着，再加最近 10 层');
+
+  // 插件的隐藏楼层关着，用户另装的脚本把第 61~70 层标成了隐藏（酒馆给的数组里本来就没有它们）
+  h.config = core.normalizeConfig(adapter).config;
+  chat = f(81).filter(n => n <= 60 || n > 70).map(msg);
+  r = h.rt.onIntercept(chat, 'normal', at);
+  eq([r.dropped, chat.length], [0, 71], '关着时一层不删');
+  eq(early(h.prompt), evens(62, 70), '被别的脚本隐藏的第 62~70 层的摘要补进来；还在发送范围里的第 2~60 层不重复放');
+
+  // 后台请求不动；认不出的消息按位置算，不进发送范围
+  h.config = on;
+  chat = f(81).map(msg);
+  eq([h.rt.onIntercept(chat, 'quiet', at), chat.length], [null, 81], '别的扩展在后台发的请求（quiet）不截');
+  chat = f(12).map(msg);
+  r = h.rt.onIntercept(chat, 'normal', m => (m.floor < 11 ? m.floor : 'x'));
+  eq([chat.length, r.sent], [10, f(11).slice(2)], '认不出楼层号的那条照样按位置留，只是不算进发送范围');
+  h.config = null;
+  chat = f(81).map(msg);
+  eq([h.rt.onIntercept(chat, 'normal', at), chat.length], [null, 81], '自动存档关着时完全不碰');
 });
 
 await test('MVU 预设「仅记录」：只有记事四件套；三套预设的记事结构和规则是同一份', async () => {

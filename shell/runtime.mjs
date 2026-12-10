@@ -63,6 +63,7 @@ export function recallBlock(body, mode) {
  *   getChatSigs(): string[]    可选。现在每一层消息的标识（下标就是楼层号）；不提供就照旧按剩下的楼层数回退
  *   getStat(): object|null     此刻的变量（生成前扫描用）
  *   getMessages(): string[]    最近几条消息的文字，旧的在前
+ *   getVisibleFloors(): number[] 可选。聊天里没被隐藏（is_system）的楼层号，旧的在前；推算这次会发哪些楼层用
  *   setPrompt(text): void      放进提示词；空字符串表示撤掉
  *   log(level, message, error?): void
  * }
@@ -71,7 +72,7 @@ export function createRuntime(host) {
   let store = null;
   let prompted = false;
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
-  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, error: '' });
+  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
   const last = blank();
 
   const getStore = () => {
@@ -86,16 +87,26 @@ export function createRuntime(host) {
     }
   };
   const clearPrompt = () => { if (prompted) { prompted = false; host.setPrompt(''); } };
+  /** 推算这次会发哪些楼层：聊天里没被隐藏的（host.getVisibleFloors），再按隐藏楼层设置截。外壳不提供就返回 null（按条数跳摘要） */
+  const predictSent = config => {
+    if (typeof host.getVisibleFloors !== 'function') return null;
+    const floors = host.getVisibleFloors();
+    if (!Array.isArray(floors)) return null;
+    return core.hideKeep(floors, config.hide).map(i => floors[i]);
+  };
 
-  /** 看最近几条消息提到了谁，拼出要放进提示词的存档资料和记事。stat 不给就取此刻的变量 */
-  const buildPrompt = stat => {
+  /**
+   * 看最近几条消息提到了谁，拼出要放进提示词的存档资料和记事。stat 不给就取此刻的变量。
+   * sent = 这次发给模型的楼层号；不给就按聊天里没被隐藏的楼层、再按本插件的隐藏楼层设置推算（拦截器里会按实际的再算一次）
+   */
+  const buildPrompt = (stat, sent) => {
     const config = host.getConfig();
     if (!config) { clearPrompt(); return { recalled: 0 }; }
     const text = core.buildScanText(host.getMessages(), config.recall.scanDepth);
     const off = config.recall.mode === 'off' || config.recall.limit === 0;
     const variables = isObj(stat) ? stat : (host.getStat() || {});
     const items = text && !off ? core.recall({ store: getStore(), config, variables, text }) : [];
-    const notes = buildNotesBlock({ store: getStore(), config, text });
+    const notes = buildNotesBlock({ store: getStore(), config, text, sent: Array.isArray(sent) ? sent : predictSent(config) });
     const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text].filter(Boolean).join('\n\n');
     last.recalled = items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
@@ -161,6 +172,30 @@ export function createRuntime(host) {
      */
     onGenerate(stat) {
       return guard('准备存档资料时出错', () => buildPrompt(stat));
+    },
+
+    /**
+     * 酒馆的生成拦截器（manifest 的 generate_interceptor）：组装提示词之前，酒馆把这次要发的聊天记录（副本数组）交过来。
+     * 隐藏楼层开着时，从数组前面去掉旧楼层，只留最近 keep 层（开场白按设置另留）；只删数组里的项，不改消息对象，聊天文件不动。
+     * 不管开没开，都按最后剩下的楼层把记事重算一遍：别的脚本隐藏了的楼层本来就不在数组里，摘要会补上那一段。
+     * 酒馆在拦截器之后才扫世界书、才读扩展提示词，所以这里改的都来得及（1.19.1 public/script.js 的 Generate）。
+     * @param chat     酒馆给的数组（会被修改）
+     * @param type     生成类型；quiet（别的扩展、斜杠命令在后台发的请求）不动
+     * @param floorOf  item → 这条消息在真聊天里的楼层号（认不出时 -1）
+     */
+    onIntercept(chat, type, floorOf) {
+      return guard('隐藏楼层时出错', () => {
+        const config = host.getConfig();
+        if (!config || !Array.isArray(chat) || type === 'quiet') return null;
+        const floors = chat.map(m => { const n = floorOf(m); return Number.isInteger(n) ? n : -1; });
+        const keepIdx = core.hideKeep(floors, config.hide);
+        const dropped = floors.filter((_, i) => !keepIdx.includes(i));
+        if (dropped.length) chat.splice(0, chat.length, ...keepIdx.map(i => chat[i]));
+        const sent = keepIdx.map(i => floors[i]).filter(n => n >= 0);
+        buildPrompt(undefined, sent);
+        last.sent = { floors: sent, dropped: dropped.length, hide: !!config.hide.enabled };
+        return { sent, dropped: dropped.length };
+      });
     },
 
     /** 删楼之后：chatLength 是删完以后的楼层数。只删了末尾就丢掉那之后的记录；删了中间的就对齐楼层号并记下哪一段没了 */

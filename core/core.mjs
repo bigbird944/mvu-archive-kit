@@ -209,8 +209,34 @@ export function normalizeConfig(raw) {
     // 什么时候把离场的对象移出变量：rounds = 离场满 keepRounds 层；user = 用户发出消息时（keepRounds 是再缓冲几轮，0 = 不缓冲）
     sweep: pick(raw.sweep, ['rounds', 'user'], 'rounds', 'sweep'),
     notes: normalizeNotes(raw.notes, errors),
+    hide: normalizeHide(raw.hide, errors),
   };
   return { config: errors.length ? null : config, errors };
+}
+
+/** 隐藏楼层（规格书 §9.21）：生成时只把最近 keep 层聊天记录发给模型；keepGreeting = 开场白（第 0 层）一直发。不改聊天文件 */
+export const HIDE_DEFAULTS = Object.freeze({ enabled: false, keep: 10, keepGreeting: false });
+function normalizeHide(raw, errors) {
+  const h = isObj(raw) ? raw : {};
+  if (raw !== undefined && raw !== null && !isObj(raw)) errors.push('hide 必须是对象');
+  let keep = HIDE_DEFAULTS.keep;
+  if (h.keep !== undefined) {
+    if (!isNonNegInt(h.keep) || h.keep < 1) errors.push('hide.keep 应为正整数（至少发送 1 层）');
+    else keep = h.keep;
+  }
+  return { enabled: h.enabled === true, keep, keepGreeting: h.keepGreeting === true };
+}
+
+/**
+ * 隐藏楼层要留下哪几条。floors[i] 是第 i 条消息的楼层号（认不出时为 -1），旧的在前。
+ * 留最后 keep 条；keepGreeting 时第 0 层另外留着（不占名额）。没开就全留。
+ * @returns {number[]} 要留下的下标（从小到大）
+ */
+export function hideKeep(floors, hide) {
+  const all = floors.map((_, i) => i);
+  if (!hide || !hide.enabled || floors.length <= hide.keep) return all;
+  const from = floors.length - hide.keep;
+  return all.filter(i => i >= from || (hide.keepGreeting && floors[i] === 0));
 }
 
 /** 记事（摘要、总结、大总结、未了结）的默认数量；都可以在适配配置的 notes 里改 */

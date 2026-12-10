@@ -7,7 +7,8 @@
 //   大总结 一件事了结时写。固定只放名称、关键对象、起因、结果、影响；提到事件名字时放全文。
 //
 // 放进提示词的内容：
-//   固定：较早的摘要（跳过最近 skipRecent 条，再往前 showSummaries 条）+ 最新 showDigests 条总结 + 最新 showEvents 条大总结（简版）
+//   固定：较早的摘要（跳过这次发给模型的那些楼层上的，再往前 showSummaries 条；不知道发了哪些楼层时跳过最近 skipRecent 条）
+//         + 最新 showDigests 条总结 + 最新 showEvents 条大总结（简版）
 //   按需：最近的消息里提到了某个对象或某件事 → 相关的旧摘要（最多 recallSummaries 条）、旧总结（最多 recallDigests 条）、旧大总结（不限）
 //
 // 纯逻辑，不碰酒馆。仓库里多一块 notes = { summaries: [{ id, floor, text, uids, gone? }], marks: [{ floor, count }], offset }；
@@ -122,9 +123,10 @@ function entriesOf(store, id) {
 /**
  * 拼出放进提示词的那段记事。
  * @param text  最近几条消息的文字（用来判断提到了谁、提到了哪件事）
+ * @param sent  这次实际发给模型的楼层号（不知道就不给）：这些楼层的摘要聊天记录里看得到，不重复放
  * @returns {{ text: string, fixed: {summaries, digests, events}, recalled: {summaries, digests, events}, merge: boolean, unmerged: number }}
  */
-export function buildNotesBlock({ store, config, text = '' }) {
+export function buildNotesBlock({ store, config, text = '', sent = null }) {
   const nc = config && config.notes;
   const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0 };
   if (!nc) return out;
@@ -158,9 +160,12 @@ export function buildNotesBlock({ store, config, text = '' }) {
   };
 
   // 一、固定部分
-  const shownEnd = Math.max(0, all.length - nc.skipRecent);
-  const shownStart = Math.max(0, shownEnd - nc.showSummaries);
-  const shown = all.slice(shownStart, shownEnd);
+  // 跳过「聊天记录里还看得到」的摘要。知道这次发了哪些楼层（sent）时按楼层跳：那一层发给了模型才跳过，
+  // 别的隐藏脚本、本插件的隐藏楼层截掉的那一段，摘要会接着放进来（§9.22 问题一）。不知道时照旧按条数跳 skipRecent 条。
+  const sentSet = Array.isArray(sent) ? new Set(sent) : null;
+  const rest = sentSet ? all.filter(s => !sentSet.has(s.floor)) : all.slice(0, Math.max(0, all.length - nc.skipRecent));
+  const shown = nc.showSummaries ? rest.slice(-nc.showSummaries) : [];
+  const older = rest.slice(0, rest.length - shown.length); // 固定部分之前的，按需调出时在这里找
   if (shown.length) { lines.push('【较早的摘要】（最近几轮的不在这里，看聊天记录）', ...shown.map(sumLine)); out.fixed.summaries = shown.length; }
 
   const digests = entriesOf(store, nc.digest);
@@ -186,7 +191,7 @@ export function buildNotesBlock({ store, config, text = '' }) {
     .filter(d => matches([str(d.snap.data.名称), ...list(d.snap.data.关键词)])).slice(0, nc.recallDigests);
   for (const d of oldDigests) { extra.push(digestLine(d)); out.recalled.digests++; }
   if (mentioned.size && nc.recallSummaries) {
-    const old = all.slice(0, shownStart).filter(s => (s.uids || []).some(u => mentioned.has(u))).slice(-nc.recallSummaries);
+    const old = older.filter(s => (s.uids || []).some(u => mentioned.has(u))).slice(-nc.recallSummaries);
     for (const s of old) { extra.push(sumLine(s)); out.recalled.summaries++; }
   }
   if (extra.length) lines.push('【和眼下有关的旧记录】', ...extra);

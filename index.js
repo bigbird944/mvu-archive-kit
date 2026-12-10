@@ -139,6 +139,8 @@ const runtime = createRuntime({
   getChatSigs: () => ctx().chat.map(messageSig),
   getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
+  // 没被隐藏的楼层（别的隐藏脚本、/hide 会把旧楼层标成 is_system，酒馆不发它们）：推算这次会发哪些楼层用
+  getVisibleFloors: () => ctx().chat.map((m, i) => (m && !m.is_system ? i : -1)).filter(i => i >= 0),
   // 1 = 插在聊天记录里（按深度）；深度 1 = 最后一条消息之前；不参与世界书扫描；0 = 系统身份
   setPrompt: text => { const c = ctx(); if (typeof c.setExtensionPrompt === 'function') c.setExtensionPrompt(EXTENSION_ID, text, 1, 1, false, 0); },
   log(level, message, error) { (level === 'error' ? console.error : console.log)(LOG, message, error || ''); },
@@ -161,6 +163,53 @@ function describeArchiveStatus() {
 function messageSig(m) {
   if (!m || m.send_date === undefined || m.send_date === null || m.send_date === '') return '';
   return `${String(m.send_date)}|${m.is_user ? 'u' : 'a'}`;
+}
+
+// ───────── 隐藏楼层（规格书 §9.21）：酒馆的生成拦截器，manifest 里的 generate_interceptor 指向这个名字 ─────────
+const INTERCEPTOR = 'mvuArchiveKit_interceptGeneration';
+/**
+ * 拦截器拿到的是消息的浅拷贝（{ ...原消息, mes: 处理过正则的文字 }），extra 还是原消息的那个对象，
+ * 所以先按 extra 认出它是第几层；没有 extra 的再按发送时间认。
+ */
+function floorFinder() {
+  const byExtra = new Map();
+  const bySig = new Map();
+  ctx().chat.forEach((m, i) => {
+    if (m && m.extra && typeof m.extra === 'object') byExtra.set(m.extra, i);
+    const s = messageSig(m);
+    if (s && !bySig.has(s)) bySig.set(s, i);
+  });
+  return item => {
+    if (item && item.extra && byExtra.has(item.extra)) return byExtra.get(item.extra);
+    const s = messageSig(item);
+    return s && bySig.has(s) ? bySig.get(s) : -1;
+  };
+}
+async function interceptGeneration(chat, _contextSize, _abort, type) {
+  runtime.onIntercept(chat, type, floorFinder());
+  try { renderConsole(); } catch (e) { console.debug(LOG, e); }
+}
+/** 把楼层号列表写成「0、71–80」这样 */
+function floorRanges(floors) {
+  const out = [];
+  for (const n of floors) {
+    const r = out[out.length - 1];
+    if (r && n === r[1] + 1) r[1] = n; else out.push([n, n]);
+  }
+  return out.map(([a, b]) => (a === b ? String(a) : `${a}–${b}`)).join('、');
+}
+function describeHideStatus() {
+  const s = runtime.status().sent;
+  const c = ctx();
+  const parts = [];
+  if (!s) parts.push('这次打开页面后还没在这段聊天里生成过，生成一次后这里会显示实际发给模型的楼层。');
+  else if (!s.floors.length) parts.push('上一次生成没有认出发了哪些楼层。');
+  else parts.push(`上一次生成发给模型的是第 ${floorRanges(s.floors)} 层（共 ${s.floors.length} 层）${s.dropped ? `，隐藏楼层截掉了 ${s.dropped} 层` : ''}。`);
+  const hidden = (c.chat || []).filter(m => m && m.is_system).length;
+  if (hidden) parts.push(`聊天里有 ${hidden} 层被标成了隐藏（别的隐藏脚本或 /hide 做的），这些本来就不发，插件只在剩下的里面再截。`);
+  const ml = c.extensionSettings && c.extensionSettings.messageLimit;
+  if (ml && ml.enabled) parts.push('注意：酒馆的 Message Limit 扩展也开着，它会在插件之后再截一次，记事会对不上。建议只留一个。');
+  return parts.join(' ');
 }
 
 async function panelLayout() {
@@ -272,7 +321,26 @@ function buildConsole() {
   }
   const row = el('div', 'mvk-con-row');
   row.append(button('打开变量面板', openStatus), button('打开存档查看页', openViewer));
-  show.append(panel.label, archive.label, row, ui.archiveStatus, ui.notesBox, help([
+  // 隐藏楼层：只在自动存档打开时出现
+  ui.hideBox = el('div', 'mvk-con-hide');
+  const hide = check('隐藏楼层：只把最近几层聊天记录发给模型', () => saveToggle('hide.enabled', !!ui.hideToggle.checked));
+  ui.hideToggle = hide.input;
+  const keepLine = el('label', 'mvk-con-num');
+  ui.hideKeep = el('input', 'text_pole');
+  ui.hideKeep.type = 'number';
+  ui.hideKeep.min = '1';
+  ui.hideKeep.step = '1';
+  ui.hideKeep.addEventListener('change', () => {
+    const n = Number(ui.hideKeep.value);
+    if (!Number.isInteger(n) || n < 1) { toast('error', '请填正整数（至少发送 1 层）。'); renderConsole(); return; }
+    saveToggle('hide.keep', n);
+  });
+  keepLine.append(el('span', '', '发送最近几层'), ui.hideKeep);
+  const greet = check('开场白一直发送（不占上面的层数）', () => saveToggle('hide.keepGreeting', !!ui.hideGreeting.checked));
+  ui.hideGreeting = greet.input;
+  ui.hideStatus = el('div', 'mvk-con-note');
+  ui.hideBox.append(hide.label, keepLine, greet.label, ui.hideStatus, help([notes.hide.note]));
+  show.append(panel.label, archive.label, row, ui.archiveStatus, ui.hideBox, ui.notesBox, help([
     el('div', 'mvk-con-h2', notes.statusPanel.label), ui.panelReason, ui.panelFloor, notes.statusPanel.note,
     el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
   ]));
@@ -353,6 +421,14 @@ function renderConsole() {
   const noteCfg = state.cardId && a.enabled ? (settings.effectiveConfig(state.profile) || {}).notes : null;
   ui.notesBox.hidden = !noteCfg;
   if (noteCfg) for (const [key, input] of Object.entries(ui.notesInputs)) if (globalThis.document.activeElement !== input) input.value = String(noteCfg[key]);
+  const hideCfg = state.cardId && a.enabled ? (settings.effectiveConfig(state.profile) || {}).hide : null;
+  ui.hideBox.hidden = !hideCfg;
+  if (hideCfg) {
+    ui.hideToggle.checked = !!hideCfg.enabled;
+    ui.hideGreeting.checked = !!hideCfg.keepGreeting;
+    if (globalThis.document.activeElement !== ui.hideKeep) ui.hideKeep.value = String(hideCfg.keep);
+    ui.hideStatus.textContent = describeHideStatus();
+  }
 
   // 安装这一块：按这张卡的情况决定哪些按钮出现
   const ours = !!(state.inspection && state.inspection.installed);
@@ -617,6 +693,7 @@ function mount() {
 /** 卸掉本扩展放进页面的东西（界面、事件监听、定时器） */
 export function dispose() {
   clearTimeout(refreshTimer);
+  if (globalThis[INTERCEPTOR] === interceptGeneration) delete globalThis[INTERCEPTOR];
   runtime.reload();
   bars.destroy();
   while (cleanups.length) { try { cleanups.pop()(); } catch (e) { console.debug(LOG, e); } }
@@ -624,6 +701,7 @@ export function dispose() {
 
 function start() {
   mount();
+  globalThis[INTERCEPTOR] = interceptGeneration;
   const t = ctx().eventTypes || {};
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
   on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); });
