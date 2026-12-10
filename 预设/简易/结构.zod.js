@@ -1,6 +1,7 @@
 // MVU 变量库管理插件 · 预设「简易」的变量结构（v0.4）
 // 用法：由插件作为酒馆助手脚本注入角色卡副本；z 由酒馆助手环境全局提供（Zod 4）。
-// 特点：角色、物品、任务都按名字做键，不需要编号，开箱即用；字段名与「简易」的更新规则、适配配置一一对应。
+// 特点：角色、物品、任务的键是编号（char00003、item00012、task00002），名字写在「名称」里；新对象由模型先写临时键「新#1」，
+//       插件在执行前换成正式编号（见插件 core/uid.mjs）。字段名与「简易」的更新规则、适配配置一一对应。
 // 状态：只做过语法检查与字段对照；校验规则未在真实 SillyTavern 中运行验证。
 // 结构适配器的版本固定在某次提交（与插件规格书 §9.11 记录的版本一致），避免上游更新后行为突然改变。
 import { registerMvuSchema } from 'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource@a796a5da2cc5993182d2ed44ddefac156e11af1c/dist/util/mvu_zod.js';
@@ -51,6 +52,7 @@ const 主角 = z.object({
 }).prefault({});
 
 const 角色 = z.object({
+  名称: safeStr(''),             // 键是编号，名字写这里；改名只改它，旧名进 别名
   别名: listOf(safeStr('')),     // 昵称、外号、代号；插件按它们触发召回
   身份: safeStr(''),
   与主角关系: safeStr(''),
@@ -62,13 +64,15 @@ const 角色 = z.object({
 }).prefault({});
 
 const 物品 = z.object({
+  名称: safeStr(''),
   数量: safeInt(1, 0),
-  归属: safeStr('主角'),          // 「主角」或某个角色的名字；角色存档时带走他的物品
+  归属: safeStr('主角'),          // 「主角」或某个角色的编号；角色存档时带走他的物品
   描述: limitedStr(描述上限),
 }).prefault({});
 
 const TASK_STATES = ['进行中', '已完成', '已失败', '已放弃'];
 const 任务 = z.object({
+  名称: safeStr(''),
   状态: softEnum(TASK_STATES, '进行中'),
   进度: safeStr(''),
   描述: limitedStr(描述上限),

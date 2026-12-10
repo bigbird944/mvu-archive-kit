@@ -12,8 +12,9 @@
       "aliasField": "",
       "ownerField": "",
       "presence": null,
-      "matchKey": true,
+      "matchKey": false,
       "recallFields": [
+        "姓名",
         "身份",
         "与user的关系",
         "好感度",
@@ -21,7 +22,8 @@
         "最后互动摘要",
         "最后已知位置",
         "备注"
-      ]
+      ],
+      "uidPrefix": "char"
     },
     {
       "id": "近期事件",
@@ -60,19 +62,21 @@
       "id": "居所",
       "path": "居所",
       "label": "居所",
-      "nameField": "",
+      "nameField": "名称",
       "presence": null,
-      "matchKey": true,
-      "recallFields": null
+      "matchKey": false,
+      "recallFields": null,
+      "uidPrefix": "home"
     },
     {
       "id": "载具",
       "path": "载具",
       "label": "载具",
-      "nameField": "",
+      "nameField": "名称",
       "presence": null,
-      "matchKey": true,
-      "recallFields": null
+      "matchKey": false,
+      "recallFields": null,
+      "uidPrefix": "veh"
     }
   ],
   "snapshotKeep": 3,

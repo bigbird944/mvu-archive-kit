@@ -11,8 +11,9 @@
       "aliasField": "别名",
       "ownerField": "",
       "presence": null,
-      "matchKey": true,
+      "matchKey": false,
       "recallFields": [
+        "姓名",
         "别名",
         "立场",
         "所属势力",
@@ -25,7 +26,8 @@
         "最后互动摘要",
         "最后已知位置",
         "备注"
-      ]
+      ],
+      "uidPrefix": "char"
     },
     {
       "id": "近期事件",
@@ -64,25 +66,27 @@
       "id": "居所",
       "path": "居所",
       "label": "居所",
-      "nameField": "",
+      "nameField": "名称",
       "presence": null,
-      "matchKey": true,
-      "recallFields": null
+      "matchKey": false,
+      "recallFields": null,
+      "uidPrefix": "home"
     },
     {
       "id": "载具",
       "path": "载具",
       "label": "载具",
-      "nameField": "",
+      "nameField": "名称",
       "presence": null,
-      "matchKey": true,
-      "recallFields": null
+      "matchKey": false,
+      "recallFields": null,
+      "uidPrefix": "veh"
     },
     {
       "id": "群体",
       "path": "群体",
       "label": "群体",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "别名",
       "ownerField": "归属",
       "presence": {
@@ -93,8 +97,9 @@
         ]
       },
       "keepRounds": 3,
-      "matchKey": true,
+      "matchKey": false,
       "recallFields": [
+        "名称",
         "类型",
         "归属",
         "人数",
@@ -102,13 +107,14 @@
         "位置",
         "状况",
         "描述"
-      ]
+      ],
+      "uidPrefix": "grp"
     },
     {
       "id": "势力",
       "path": "势力",
       "label": "势力",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "别名",
       "ownerField": "",
       "presence": {
@@ -119,8 +125,9 @@
         ]
       },
       "keepRounds": 3,
-      "matchKey": true,
+      "matchKey": false,
       "recallFields": [
+        "名称",
         "定位",
         "实力",
         "首领",
@@ -128,13 +135,14 @@
         "态度",
         "状态",
         "描述"
-      ]
+      ],
+      "uidPrefix": "org"
     },
     {
       "id": "地点",
       "path": "地点",
       "label": "地点",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "别名",
       "ownerField": "",
       "presence": {
@@ -144,21 +152,23 @@
         ]
       },
       "keepRounds": 3,
-      "matchKey": true,
+      "matchKey": false,
       "recallFields": [
+        "名称",
         "上级",
         "层级",
         "归属",
         "危险",
         "状态",
         "描述"
-      ]
+      ],
+      "uidPrefix": "loc"
     },
     {
       "id": "任务",
       "path": "任务",
       "label": "任务",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "",
       "ownerField": "",
       "presence": {
@@ -170,21 +180,23 @@
         ]
       },
       "keepRounds": 3,
-      "matchKey": true,
+      "matchKey": false,
       "recallFields": [
+        "名称",
         "类型",
         "委托方",
         "目标",
         "奖励",
         "进度",
         "状态"
-      ]
+      ],
+      "uidPrefix": "task"
     },
     {
       "id": "情报",
       "path": "情报",
       "label": "情报",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "",
       "ownerField": "",
       "presence": {
@@ -196,12 +208,14 @@
       "keepRounds": 3,
       "matchKey": false,
       "recallFields": [
+        "名称",
         "类别",
         "来源",
         "可信度",
         "时效",
         "内容"
-      ]
+      ],
+      "uidPrefix": "intel"
     }
   ],
   "snapshotKeep": 3,

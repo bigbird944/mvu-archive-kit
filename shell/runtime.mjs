@@ -15,22 +15,29 @@
 //   - SillyTavern 1.18.0：eventSource.emit 按注册顺序逐个等处理函数做完。
 
 import * as core from '../core/core.mjs';
+import { assignUids, commandTarget } from '../core/uid.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** 从 MVU 的更新指令里取出它们涉及的路径（相对于 stat_data）。认不出的指令跳过。 */
+/**
+ * 从 MVU 的更新指令里取出它们涉及的路径（相对于 stat_data，拆成一段一段）。
+ * 点号、斜杠、MVU 的方括号写法都认；insert 指令把键拼上；move 的来源也算。认不出的指令跳过。
+ */
 export function commandPaths(commands) {
   const out = [];
-  const add = p => {
-    if (typeof p !== 'string' || !p) return;
-    const clean = p.replace(/^\/?stat_data[./]/, m => (m.startsWith('/') ? '/' : ''));
-    if (clean && !out.includes(clean)) out.push(clean);
+  const seen = new Set();
+  const add = segs => {
+    if (!Array.isArray(segs) || !segs.length) return;
+    const clean = segs[0] === 'stat_data' ? segs.slice(1) : segs;
+    const id = JSON.stringify(clean);
+    if (clean.length && !seen.has(id)) { seen.add(id); out.push(clean); }
   };
   for (const c of (Array.isArray(commands) ? commands : [])) {
     if (!isObj(c)) continue;
-    if (Array.isArray(c.args)) add(c.args[0]);
-    add(c.path);
-    add(c.from);
+    if (Array.isArray(c.args) && typeof c.args[0] === 'string') add(commandTarget(c));
+    if (c.type === 'move' && Array.isArray(c.args) && typeof c.args[1] === 'string') add(core.splitPath(c.args[1]));
+    if (typeof c.path === 'string') add(core.splitPath(c.path));
+    if (typeof c.from === 'string') add(core.splitPath(c.from));
   }
   return out;
 }
@@ -59,7 +66,7 @@ export function recallBlock(body, mode) {
 export function createRuntime(host) {
   let store = null;
   let prompted = false;
-  const last = { floor: -1, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' };
+  const last = { floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' };
 
   const getStore = () => {
     if (!store) { store = host.readStore(); core.repairStore(store); }
@@ -81,13 +88,18 @@ export function createRuntime(host) {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
         if (!config || !isObj(stat)) return null;
+        // 先把临时键换成编号，再找要读回的（换完的新编号在变量和仓库里都没有，不会被误当成读回）
+        const ids = assignUids({ config, stat, store: getStore(), commands });
+        last.assigned = ids.assigned.length;
+        if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
+        if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
         const paths = commandPaths(commands);
-        if (!paths.length) return { restored: 0 };
+        if (!paths.length) return { restored: 0, assigned: ids.assigned.length };
         const ref = core.resolveReferences({ store: getStore(), config, variables: stat, paths });
         core.applyRestores(stat, ref.restore);
         last.restored = ref.restore.length;
         if (ref.restore.length) host.log('info', `读回了 ${ref.restore.length} 个存档对象`);
-        return { restored: ref.restore.length };
+        return { restored: ref.restore.length, assigned: ids.assigned.length };
       });
     },
 
@@ -150,7 +162,7 @@ export function createRuntime(host) {
     /** 换了聊天或换了卡：手里的仓库作废，下次用时重新读；提示词里的存档资料撤掉 */
     reload() {
       store = null;
-      Object.assign(last, { floor: -1, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' });
+      Object.assign(last, { floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, backedUp: false, recalled: 0, error: '' });
       guard('撤掉存档资料时出错', clearPrompt);
     },
 

@@ -30,10 +30,24 @@ function fillMissing(target, source) {
   return changed;
 }
 
-/** 路径拆段：同时接受 `a.b.c` 与 `/a/b/c` */
+/**
+ * 路径拆段：接受 `a.b.c`、`/a/b/c`，以及 MVU 交出来的方括号写法 `["a"]["b"]`、`a["b"][0]`。
+ * 整条路径外面包着的引号会先去掉（MVU 在「指令解析完成」时还没去）。方括号里的键可以含点和斜杠。
+ */
 export function splitPath(path) {
   if (Array.isArray(path)) return path.map(String);
-  return String(path ?? '').split(/[./]/).filter(Boolean);
+  const raw = String(path ?? '').trim().replace(/^[\\"'`]+(?=[^\]])/, '').replace(/(?<!\])[\\"'`]+$/, '');
+  if (!raw.includes('[')) return raw.split(/[./]/).filter(Boolean);
+  const out = [];
+  const re = /\[\s*"((?:\\.|[^"\\])*)"\s*\]|\[\s*'((?:\\.|[^'\\])*)'\s*\]|\[\s*([^\]"']*?)\s*\]|([^./[\]]+)/g;
+  let m;
+  while ((m = re.exec(raw))) {
+    if (m[1] !== undefined) { try { out.push(JSON.parse(`"${m[1]}"`)); } catch { out.push(m[1]); } }
+    else if (m[2] !== undefined) out.push(m[2].replace(/\\(.)/g, '$1'));
+    else if (m[3] !== undefined) { if (m[3]) out.push(m[3]); }
+    else if (m[4]) out.push(m[4]);
+  }
+  return out;
 }
 
 export function getPath(root, path) {
@@ -119,6 +133,20 @@ export function normalizeConfig(raw) {
       if (c.aliasField.some(f => typeof f !== 'string')) errors.push(`${at}.aliasField 应为字段名或字段名数组`);
       else aliasFields = c.aliasField.filter(Boolean);
     } else { const one = str(c.aliasField, `${at}.aliasField`, false); if (one) aliasFields = [one]; }
+    // 自动编号：键是编号的集合写 uidPrefix（如 "char"）；同一个集合里放多种对象、要按某个字段换前缀时再写 uidPrefixBy
+    let uidRule = null;
+    if (c.uidPrefix !== undefined || c.uidPrefixBy !== undefined) {
+      const prefix = str(c.uidPrefix, `${at}.uidPrefix`, true);
+      if (prefix && !/^[A-Za-z]{2,8}$/.test(prefix)) errors.push(`${at}.uidPrefix 只能是 2～8 个英文字母`);
+      let by = null;
+      if (c.uidPrefixBy !== undefined && c.uidPrefixBy !== null) {
+        const b = c.uidPrefixBy;
+        if (!isObj(b) || typeof b.field !== 'string' || !b.field || !isObj(b.map)) errors.push(`${at}.uidPrefixBy 应为 { field: 字段名, map: { 字段值: 前缀 } }`);
+        else if (Object.values(b.map).some(v => typeof v !== 'string' || !/^[A-Za-z]{2,8}$/.test(v))) errors.push(`${at}.uidPrefixBy.map 里的前缀只能是 2～8 个英文字母`);
+        else by = { field: b.field, map: clone(b.map) };
+      }
+      uidRule = { prefix, by };
+    }
     let stubFields = null;
     if (c.stubFields !== undefined && c.stubFields !== null) {
       if (!Array.isArray(c.stubFields) || c.stubFields.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.stubFields 应为字段名数组`);
@@ -136,6 +164,7 @@ export function normalizeConfig(raw) {
       keepRounds: num(c.keepRounds, DEFAULTS.keepRounds, `${at}.keepRounds`),
       matchKey: c.matchKey === true,
       recallFields,
+      uid: uidRule,
     };
   }).filter(Boolean);
 

@@ -38,7 +38,8 @@
           false
         ],
         "label": "不在场"
-      }
+      },
+      "nameField": "名称"
     },
     {
       "path": "物品",
@@ -48,7 +49,8 @@
       "badgePrefix": "×",
       "subFields": [
         "归属"
-      ]
+      ],
+      "nameField": "名称"
     },
     {
       "path": "任务",
@@ -66,7 +68,8 @@
           "已放弃"
         ],
         "label": ""
-      }
+      },
+      "nameField": "名称"
     },
     {
       "path": "近期事件",

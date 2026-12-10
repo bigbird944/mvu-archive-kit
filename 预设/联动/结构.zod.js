@@ -537,6 +537,7 @@ var WorldInfoSchema = looseObj({
 });
 
 var GroupSchema = looseObj({      // 以「一群」为单位行动的：部队、手下、召唤物、兽群
+  名称: Str.optional(),           // 键是编号，名字写这里
   别名: TagsOrStr.optional(),
   类型: Str.optional(),
   归属: Str.optional(),           // 「主角」、某个角色或某个势力的名字
@@ -550,6 +551,7 @@ var GroupSchema = looseObj({      // 以「一群」为单位行动的：部队�
 });
 
 var FactionInfoSchema = looseObj({
+  名称: Str.optional(),           // 键是编号，名字写这里
   别名: TagsOrStr.optional(),
   定位: Str.optional(),
   实力: Str.optional(),
@@ -565,6 +567,7 @@ var FactionInfoSchema = looseObj({
 });
 
 var PlaceSchema = looseObj({
+  名称: Str.optional(),           // 键是编号，名字写这里
   别名: TagsOrStr.optional(),
   上级: Str.optional(),
   层级: Str.optional(),
@@ -578,6 +581,7 @@ var PlaceSchema = looseObj({
 });
 
 var PlotQuestSchema = looseObj({  // 剧情里的任务；小手机发布的任务仍在 系统.任务
+  名称: Str.optional(),           // 键是编号，名字写这里
   类型: Str.optional(),
   委托方: Str.optional(),
   目标: Str.optional(),
@@ -589,6 +593,7 @@ var PlotQuestSchema = looseObj({  // 剧情里的任务；小手机发布的任�
 });
 
 var IntelSchema = looseObj({
+  名称: Str.optional(),           // 键是编号，名字写这里
   类别: softEnum(['情报', '传闻', '公告', '线索'], '情报').optional(),
   来源: Str.optional(),
   可信度: softEnum(['已证实', '存疑', '谣言'], '存疑').optional(),

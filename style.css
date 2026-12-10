@@ -18,3 +18,13 @@
 .mvk-console .mvk-con-result:empty { display: none; }
 .mvk-confirm { text-align: left; }
 .mvk-confirm p { margin: 6px 0; overflow-wrap: anywhere; }
+
+/* 楼层里的入口条（ui/inline.mjs） */
+.mvk-bar { margin: 8px 0 2px; display: flex; flex-direction: column; gap: 6px; }
+.mvk-bar-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.mvk-bar-btn { font: inherit; font-size: .85em; line-height: 1.4; padding: 2px 10px; cursor: pointer; color: var(--SmartThemeBodyColor, #dcdcd2); background: transparent;
+  border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 28%, transparent); border-radius: 4px; opacity: .78; }
+.mvk-bar-btn:hover, .mvk-bar-btn:focus-visible { opacity: 1; border-color: var(--SmartThemeQuoteColor, #e1a35a); }
+.mvk-bar-panel > summary { cursor: pointer; font-size: .85em; opacity: .78; padding: 2px 0; }
+.mvk-bar-mount { height: min(440px, 62vh); margin-top: 4px; }
+.mvk-bar-mount .mvk-root { min-height: 0; }

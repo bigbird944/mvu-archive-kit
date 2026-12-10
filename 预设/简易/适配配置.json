@@ -1,45 +1,83 @@
 {
-  "_说明": "预设「简易」配套的适配配置。注入预设后，插件会把这份设为这张卡的适配配置。",
+  "_说明": "预设「简易」配套的适配配置。注入预设后，插件会把这份设为这张卡的适配配置。角色、物品、任务的键是编号，新对象由插件自动编号（uidPrefix）。",
   "name": "简易（预设）",
   "collections": [
     {
       "id": "角色",
       "path": "角色",
       "label": "角色",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "别名",
       "ownerField": "",
-      "presence": { "field": "在场", "absentValues": [false] },
+      "presence": {
+        "field": "在场",
+        "absentValues": [
+          false
+        ]
+      },
       "keepRounds": 3,
-      "matchKey": true,
-      "recallFields": ["别名", "身份", "与主角关系", "好感", "状态", "位置", "描述"]
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "别名",
+        "身份",
+        "与主角关系",
+        "好感",
+        "状态",
+        "位置",
+        "描述"
+      ],
+      "uidPrefix": "char"
     },
     {
       "id": "物品",
       "path": "物品",
       "label": "物品",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "",
       "ownerField": "归属",
       "presence": null,
-      "matchKey": true,
-      "recallFields": ["数量", "归属", "描述"]
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "数量",
+        "归属",
+        "描述"
+      ],
+      "uidPrefix": "item"
     },
     {
       "id": "任务",
       "path": "任务",
       "label": "任务",
-      "nameField": "",
+      "nameField": "名称",
       "aliasField": "",
       "ownerField": "",
-      "presence": { "field": "状态", "absentValues": ["已完成", "已失败", "已放弃"] },
+      "presence": {
+        "field": "状态",
+        "absentValues": [
+          "已完成",
+          "已失败",
+          "已放弃"
+        ]
+      },
       "keepRounds": 3,
-      "matchKey": true,
-      "recallFields": ["状态", "进度", "描述"]
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "状态",
+        "进度",
+        "描述"
+      ],
+      "uidPrefix": "task"
     }
   ],
   "snapshotKeep": 3,
   "backupInterval": 20,
   "backupKeep": 5,
-  "recall": { "limit": 5, "minNameLength": 2, "maxChars": 600 }
+  "recall": {
+    "limit": 5,
+    "minNameLength": 2,
+    "maxChars": 600
+  }
 }

@@ -5,9 +5,10 @@
 //   3. 在聊天界面的魔法棒菜单里放「变量面板」入口（开关打开时才显示）。
 //   4. （第二步）给卡装预设、撤回、导出备份、用备份还原。安装从不改原卡：先复制一份，只改副本。写卡逻辑在 shell/cardio.mjs。
 //   5. （第三步）自动存档：接 MVU 的事件做存档、移出、读回，生成前把被提到的存档放进提示词，仓库存进聊天变量。逻辑在 shell/runtime.mjs。
+//   6. 楼层里的入口条：回复下面直接有「变量面板」「存档」两个入口，最新一层带变量的回复下面直接展开变量面板。界面在 ui/inline.mjs。
 // 还没做什么：AI 助手界面、摘要功能、适配配置的编辑界面。
 // 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
-//       第三步（5）只做过离线测试，没有在真实酒馆里跑过。
+//       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
 // 只用 SillyTavern.getContext() 提供的公开内容，不直接引用酒馆内部模块。
 
 import { createUpdater, extensionNameFromUrl } from './core/updater.mjs';
@@ -18,6 +19,8 @@ import { openViewerDialog } from './ui/viewer.mjs';
 import { openStatusDialog } from './ui/status.mjs';
 import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection } from './shell/host.mjs';
 import { createRuntime } from './shell/runtime.mjs';
+import { statAt } from './shell/host.mjs';
+import { createInlineBars } from './ui/inline.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall } from './shell/cardio.mjs';
 import { MVU_PRESETS } from './core/mvupreset.mjs';
 
@@ -82,7 +85,29 @@ async function refreshState() {
   state.panel = settings.resolveStatusPanel(profile, state.inspection);
   state.archive = settings.resolveArchive(profile);
   cfgCache = null; // 角色数据可能刚补全，让自动存档重新取一次配置
+  state.layout = state.panel.enabled ? await panelLayout() : null;
 }
+
+// ───────── 楼层里的入口条（界面在 ui/inline.mjs） ─────────
+const bars = createInlineBars({
+  document,
+  getChat: () => ctx().chat,
+  getOptions: () => ({ panel: !!(state.cardId && state.panel && state.panel.enabled), archive: !!(state.cardId && state.archive && state.archive.enabled) }),
+  getStat: floor => statAt(ctx().chat, floor),
+  getLayout: () => state.layout || null,
+  openPanel(floor) { // 看指定那一层的变量；不跟着新消息刷新
+    Promise.resolve().then(() => openStatusDialog({ data: statAt(ctx().chat, floor) || {}, layout: state.layout || null })).catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); });
+  },
+  openViewer() { openViewer().catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); }); },
+  isCollapsed: () => !!(ctx().extensionSettings[EXTENSION_ID] || {}).inlineCollapsed,
+  setCollapsed(value) {
+    profiles(); // 确保设置对象在
+    const own = ctx().extensionSettings[EXTENSION_ID];
+    if (!!own.inlineCollapsed === !!value) return;
+    own.inlineCollapsed = !!value;
+    saveSettings();
+  },
+});
 
 // ───────── 第三步：自动存档（逻辑在 shell/runtime.mjs，这里只把酒馆的东西递给它） ─────────
 let cfgCache = null; // { id: 头像文件名, config: 生效的配置或 null }
@@ -185,7 +210,7 @@ function buildConsole() {
   ui.panelToggle = el('input');
   ui.panelToggle.type = 'checkbox';
   ui.panelToggle.addEventListener('change', onPanelToggle);
-  label.append(ui.panelToggle, el('span', '', '在聊天界面的魔法棒菜单里显示「变量面板」入口'));
+  label.append(ui.panelToggle, el('span', '', '在回复楼层下面和魔法棒菜单里显示变量面板'));
   ui.panelReason = el('div', 'mvk-con-line');
   ui.panelFloor = el('div', 'mvk-con-note');
   const row = el('div', 'mvk-con-row');
@@ -198,7 +223,7 @@ function buildConsole() {
   ui.archiveToggle = el('input');
   ui.archiveToggle.type = 'checkbox';
   ui.archiveToggle.addEventListener('change', () => saveToggle('archive', !!ui.archiveToggle.checked));
-  archiveLabel.append(ui.archiveToggle, el('span', '', '对这张卡自动存档、移出、读回'));
+  archiveLabel.append(ui.archiveToggle, el('span', '', '对这张卡自动存档、移出、读回（回复楼层下面会多一个「存档」入口）'));
   ui.archiveReason = el('div', 'mvk-con-line');
   ui.archiveStatus = el('div', 'mvk-con-note');
   archive.append(archiveLabel, ui.archiveReason, ui.archiveStatus, el('div', 'mvk-con-note', archiveMeta.note));
@@ -502,6 +527,7 @@ async function doUpdate() {
 async function refreshAll() {
   try { await refreshState(); } catch (e) { console.error(LOG, e); }
   renderConsole();
+  try { bars.refresh(); } catch (e) { console.error(LOG, e); }
 }
 let refreshTimer = 0;
 function scheduleRefresh() {
@@ -533,6 +559,7 @@ function mount() {
 export function dispose() {
   clearTimeout(refreshTimer);
   runtime.reload();
+  bars.destroy();
   while (cleanups.length) { try { cleanups.pop()(); } catch (e) { console.debug(LOG, e); } }
 }
 
@@ -547,7 +574,7 @@ function start() {
   on(t.GENERATION_AFTER_COMMANDS, (_type, _opts, dryRun) => { if (!dryRun) runtime.onGenerate(); });
   on(t.MESSAGE_DELETED, () => { runtime.onDeleted(ctx().chat.length); });
   on(t.MESSAGE_SWIPED, id => { runtime.onSwiped(Number(id)); });
-  for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
+  for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();
   // 更新检查会让酒馆在服务器上联网查一次，可能要等几秒，所以放在后台，不挡界面
   checkUpdate(false).then(r => { if (r && r.status === 'available') toast('info', r.message); });

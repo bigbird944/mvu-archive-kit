@@ -32,6 +32,13 @@ export function latestStatData(chat) {
   return null;
 }
 
+/** 取某一层存着的 MVU 变量（副本）；那一层没有就返回 null */
+export function statAt(chat, floor) {
+  const m = Array.isArray(chat) ? chat[floor] : null;
+  const vars = isObj(m) && Array.isArray(m.variables) ? m.variables[m.swipe_id ?? 0] : null;
+  return isObj(vars) && isObj(vars.stat_data) ? clone(vars.stat_data) : null;
+}
+
 /** 读仓库（副本）。没有就返回空仓库的样子，查看页拿到它会显示「还没有存档」。 */
 export function readStore(chatMetadata) {
   const vars = isObj(chatMetadata) && isObj(chatMetadata.variables) ? chatMetadata.variables : {};

@@ -12,6 +12,8 @@
       "presence": { "field": "在场", "absentValues": [false] },
       "keepRounds": 3,
       "matchKey": false,
+      "uidPrefix": "obj",
+      "uidPrefixBy": { "field": "类型", "map": { "角色": "char", "群体": "grp", "物品": "item", "地点": "loc", "组织": "org", "其他": "obj" } },
       "recallFields": ["类型", "立场", "描述", "资源", "状态效果", "态度"]
     },
     {
@@ -24,6 +26,7 @@
       "presence": { "field": "状态", "absentValues": ["已完成", "已失败", "已放弃"] },
       "keepRounds": 3,
       "matchKey": false,
+      "uidPrefix": "proc",
       "recallFields": ["类型", "状态", "进度", "描述"]
     }
   ],

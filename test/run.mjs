@@ -17,6 +17,8 @@ import * as status from '../ui/status-data.mjs';
 import * as host from '../shell/host.mjs';
 import * as cardio from '../shell/cardio.mjs';
 import * as rt from '../shell/runtime.mjs';
+import * as inline from '../ui/inline.mjs';
+import * as uid from '../core/uid.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -731,7 +733,7 @@ await test('MVU 预设：只给没有 MVU 的卡装；装上、撤回都不伤�
   ok(msg.includes('已经在用 MVU'), '已有 MVU 的卡：注入时也拒绝');
 });
 
-await test('MVU 预设「通用骨架」：能组装，但缺「自动分配编号」时默认不让装', () => {
+await test('MVU 预设「通用骨架」：能组装、能装；适配配置带自动编号的前缀', () => {
   const built = mvu.buildMvuComponents('通用骨架', readPreset('通用骨架'));
   const schema = built.components.scripts[0].content;
   ok(schema.includes(mvu.PINNED.mvuZod) && !/tavern_resource\/dist/.test(schema), '参考规范里没固定版本的地址被换成固定版本');
@@ -739,9 +741,9 @@ await test('MVU 预设「通用骨架」：能组装，但缺「自动分配编�
   ok(built.notes.some(n => n.includes('额外模型')), '提示需要打开额外模型更新');
   const info = kit.inspectCard(plainCard());
   const c = mvu.checkMvuInjection(info, '通用骨架');
-  ok(!c.ok && c.reasons[0].includes('自动分配编号'), '默认不让装');
-  const forced = mvu.checkMvuInjection(info, '通用骨架', { acceptMissing: true });
-  ok(forced.ok && forced.warnings.length === 1, '明确接受时改为警告');
+  ok(c.ok, `自动编号写好以后可以装：${c.reasons.join('；')}`);
+  const cfg = core.normalizeConfig(built.adapterConfig).config;
+  eq(cfg.collections.map(x => [x.id, x.uid && x.uid.prefix, x.uid && x.uid.by && x.uid.by.map.角色]), [['实体', 'obj', 'char'], ['进程', 'proc', undefined]], '实体按类型换前缀，进程用 proc');
   let msg = '';
   try { mvu.buildMvuComponents('简易', { ...readPreset('简易'), schema: '// 空' }); } catch (e) { msg = e.message; }
   ok(msg.includes('registerMvuSchema'), '结构文件不对时拒绝组装');
@@ -833,7 +835,9 @@ await test('MVU 预设「UniPhone」（方案二）：照搬的部分完整，�
   const init = JSON.parse(files.initVar);
   eq(Object.keys(init), UNI_ROOTS, '初始变量只有不靠小手机的十二个区');
   const rules = uniRules(files.updateRules);
-  eq(rules, files.updateRules.trim(), '更新规则整份都是照搬的原文');
+  const uidPart = text => /<!-- @mvk-section:uid -->[\s\S]*<!-- \/@mvk-section:uid -->/.exec(text)[0];
+  eq(files.updateRules.trim(), `${rules}\n\n${uidPart(files.updateRules)}`, '更新规则 = 照搬的原文 + 后面一段本插件的编号规则，原文一字没动');
+  ok(uidPart(files.updateRules).includes('以这里为准') && uidPart(files.updateRules).includes('新#1'), '编号规则写明优先，并教模型用临时键');
   const sections = [...rules.matchAll(/<!-- @uniphone-section:(\w+) -->/g)].map(m => m[1]);
   eq(sections, ['_bootstrap', 'env', 'me', 'wardrobe', 'ch', 'bd', 'zc', 'home', 'vehicle', 'memory', 'news', 'world', 'rules'], '留下十三节，靠小手机 APP 的七节不收');
   for (const s of sections) ok(rules.includes(`<!-- /@uniphone-section:${s} -->`), `「${s}」一节有头有尾`);
@@ -866,7 +870,8 @@ await test('MVU 预设「联动」（方案四）：小手机部分与方案二�
   const uni = readPreset('UniPhone');
   checkSyntax(files.schema, 'link');
   eq(uniBlock(files.schema), uniBlock(uni.schema), '结构里照搬的那一段和方案二完全相同');
-  eq(uniRules(files.updateRules), uni.updateRules.trim(), '更新规则里照搬的部分和方案二完全相同');
+  eq(uniRules(files.updateRules), uniRules(uni.updateRules), '更新规则里照搬的部分和方案二完全相同');
+  ok(/@mvk-section:uid -->[\s\S]*群体、势力、地点、任务、情报[\s\S]*@mvk-section:linkage/.test(files.updateRules), '编号规则放在原文后面、联动增补前面，并覆盖联动多出来的五个区');
   eq(files.outputFormat, uni.outputFormat, '输出格式共用同一份');
   const extra = files.updateRules.slice(files.updateRules.indexOf('<!-- @mvk-section:linkage -->'));
   ok(extra.includes('<!-- /@mvk-section:linkage -->'), '增补一节有头有尾');
@@ -920,10 +925,10 @@ await test('MVU 预设「联动」（方案四）：小手机部分与方案二�
 
 await test('MVU 预设：四套方案都在清单里且都能装；用到小手机内容的两套带署名', () => {
   const list = mvu.listMvuPresets();
-  eq(list.map(p => [p.id, p.available]), [['简易', true], ['UniPhone', true], ['重型', true], ['联动', true], ['通用骨架', false]], '清单与可用状态');
+  eq(list.map(p => [p.id, p.available]), [['简易', true], ['UniPhone', true], ['重型', true], ['联动', true], ['通用骨架', true]], '清单与可用状态');
   eq(list.map(p => !!p.credit), [false, true, false, true, false], '只有用到小手机内容的两套带署名');
   const d = set.describeSetting('mvuPreset', null);
-  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['简易', false], ['UniPhone', false], ['重型', false], ['联动', false], ['通用骨架', true]], '控制台选项跟着清单走');
+  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['简易', false], ['UniPhone', false], ['重型', false], ['联动', false], ['通用骨架', false]], '控制台选项跟着清单走');
   ok(d.options.filter(o => o.disabled).every(o => /还没实现/.test(o.note)), '不能装的选项写明原因');
   for (const id of ['UniPhone', '联动']) {
     const o = d.options.find(x => x.value === id);
@@ -1073,7 +1078,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
       replaceChildren(...c) { n.children = c; },
       setAttribute(k, v) { n.attrs[k] = String(v); },
       addEventListener(t, f) { n.listeners[t] = f; },
-      remove() { n.removed = true; }, focus() {}, click() { n.clicked = true; }, showModal() { n.open = true; }, close() { n.open = false; if (n.listeners.close) n.listeners.close(); } };
+      remove() { n.removed = true; }, focus() {}, click() { n.clicked = true; }, getAttribute(k) { return n.attrs[k]; },
+      classList: { toggle(c, on) { const set = new Set(n.className.split(' ').filter(Boolean)); if (on ?? !set.has(c)) set.add(c); else set.delete(c); n.className = [...set].join(' '); }, add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); }, contains(c) { return n.className.split(' ').includes(c); } },
+      get lastChild() { return n.children[n.children.length - 1] || null; }, get firstChild() { return n.children[0] || null; },
+      querySelector(sel) { return all(n).slice(1).find(x => !x.removed && ` ${x.className} `.includes(` ${sel.slice(1)} `)) || null; }, showModal() { n.open = true; }, close() { n.open = false; if (n.listeners.close) n.listeners.close(); } };
     return n;
   };
   const all = n => [n, ...n.children.flatMap(all)];
@@ -1088,7 +1096,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   const context = {
     extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
     eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
-    eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
+    eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
     characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
     POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
     async callGenericPopup(box, type) { context.asked.push(all(box).map(n => n.textContent).filter(Boolean)); return type === 2 ? context.answer : 0; },
@@ -1099,9 +1107,13 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     metaSaved: 0, saveMetadataDebounced() { context.metaSaved++; }, prompts: {}, setExtensionPrompt(key, text, position, depth) { context.prompts[key] = { text, position, depth }; },
   };
   const tavern = fakeTavern({ cards: { '无变量卡.png': { name: '无变量卡', data: withPreset.data }, '原卡.png': plainCard() } });
+  const chatNodes = [];
+  const addMes = floor => { const m = mk('div'); m.className = 'mes'; m.attrs.mesid = String(floor); const b = mk('div'); b.className = 'mes_block'; const t = mk('div'); t.className = 'mes_text'; b.append(t); m.append(b); chatNodes.push(m); return m; };
+  addMes(0);
   const toasts = [];
   const saved = { document: globalThis.document, SillyTavern: globalThis.SillyTavern, fetch: globalThis.fetch, toastr: globalThis.toastr };
   globalThis.document = { readyState: 'complete', createElement: mk, body, getElementById: find, addEventListener() {},
+    querySelectorAll: sel => (sel === '#chat .mes' ? chatNodes.filter(n => !n.removed) : []),
     querySelector: sel => (sel.includes('mvk-dialog') ? all(body).find(n => n.tag === 'dialog' && n.open && !n.removed) || null : null) };
   globalThis.SillyTavern = { getContext: () => context };
   globalThis.toastr = { info: m => toasts.push(m), error: m => toasts.push(`错误：${m}`), success: m => toasts.push(m) };
@@ -1152,6 +1164,32 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     eq(buttons, ['重新检查', '更新', '打开变量面板', '打开存档查看页', '在这张副本上重装', '撤回', '导出备份', '用备份还原'], '控制台上的按钮');
     const btn = label => all(con).find(n => n.attrs.role === 'button' && n.textContent === label);
 
+    // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
+    const mes1 = addMes(1);
+    for (const f of handlers.character_message_rendered) f();
+    await new Promise(r => setTimeout(r, 420));
+    const barOf = m => all(m).find(n => n.className === 'mvk-bar' && !n.removed);
+    const labels = m => all(barOf(m)).filter(n => n.tag === 'button' && n.className === 'mvk-bar-btn').map(n => n.textContent);
+    eq([labels(chatNodes[0]), labels(mes1)], [['变量面板', '存档'], ['变量面板', '存档']], '带变量的回复楼层下面都有两个入口');
+    const inlineOf = m => all(barOf(m)).find(n => n.tag === 'details' && n.className === 'mvk-bar-panel');
+    ok(!inlineOf(chatNodes[0]) && inlineOf(mes1) && inlineOf(mes1).open, '只有最新一层直接展开变量面板');
+    ok(all(inlineOf(mes1)).some(n => n.textContent === '变量面板 · 基础') && all(inlineOf(mes1)).some(n => n.className === 'mvk-count' && String(n.textContent) === '1'), '展开的就是这套预设的面板，显示这一层的变量');
+    all(barOf(chatNodes[0])).find(n => n.textContent === '变量面板').listeners.click({});
+    await settle();
+    const old = all(body).filter(n => n.tag === 'dialog' && n.open && !n.removed).pop();
+    ok(old && !all(old).some(n => n.className === 'mvk-count'), '点旧楼层的「变量面板」：弹窗里是那一层的变量（开场时还没有角色）');
+    old.close();
+    all(barOf(mes1)).find(n => n.textContent === '存档').listeners.click({});
+    await settle();
+    const arch = all(body).filter(n => n.tag === 'dialog' && n.open && !n.removed).pop();
+    ok(arch, '点「存档」：直接弹出存档查看页，不用去扩展页');
+    arch.close();
+    inlineOf(mes1).open = false;
+    inlineOf(mes1).listeners.toggle();
+    eq(context.extensionSettings[host.EXTENSION_ID].inlineCollapsed, true, '收起以后记住，下次不自动展开');
+    inlineOf(mes1).open = true;
+    inlineOf(mes1).listeners.toggle();
+
     // 第三步：自动存档。这张卡装了「简易」预设，卡里带着适配配置，所以默认开
     const archiveToggle = all(con).filter(n => n.tag === 'input')[1];
     eq(archiveToggle.checked, true, '有适配配置的卡：自动存档默认开');
@@ -1182,6 +1220,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     emit(host.MVU_UPDATE_ENDED, untouched, { stat_data: clone(stat0) });
     emit(host.MVU_COMMAND_PARSED, untouched, [{ type: 'set', args: ['角色.老周.好感', '9'] }]);
     eq([untouched.stat_data.角色, context.metaSaved], [{}, savedCount], '关着的时候：不改变量，不写仓库');
+    eq(labels(mes1), ['变量面板'], '自动存档关掉以后：楼层里的「存档」入口也收走');
     eq([btn('撤回').hidden, btn('用备份还原').hidden], [false, false], '当前是本插件的副本：撤回、还原可用');
 
     // 换到一张没装过的原卡，点安装
@@ -1207,13 +1246,32 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq(all(con).filter(n => n.tag === 'details').map(n => n.children[0].textContent), ['基础（按名字记录）', 'UniPhone 结构', '重型（全面）', '重型 + UniPhone 联动', '通用骨架（参考规范，带编号）（暂时不能装）'].map(x => x), '列出预设说明');
+    eq(all(con).filter(n => n.tag === 'details').map(n => n.children[0].textContent), ['基础', 'UniPhone 结构', '重型（全面）', '重型 + UniPhone 联动', '通用骨架（参考规范，带编号）'].map(x => x), '列出预设说明');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
     entry.dispose();
-    ok(con.removed && menu.removed && Object.values(handlers).every(l => l.length === 0), '卸载时把界面和事件监听都收走');
+    ok(con.removed && menu.removed && Object.values(handlers).every(l => l.length === 0) && !chatNodes.some(barOf), '卸载时把界面、楼层里的入口条和事件监听都收走');
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
   }
+});
+
+await test('楼层里的入口条：哪些楼层放、哪一层直接展开', () => {
+  const v = { variables: [{ stat_data: { a: 1 } }], swipe_id: 0 };
+  const chat = [
+    { mes: '开场', ...v },
+    { mes: '玩家说话', is_user: true, ...v },
+    { mes: `回复${inline.PLACEHOLDER}` },
+    { mes: '回复', ...v },
+    { mes: '没有变量也没有占位符的回复' },
+    { mes: '系统提示', is_system: true, ...v },
+  ];
+  eq(inline.planBars(chat, { panel: true, archive: true }), [{ floor: 0, hasVars: true, inline: false }, { floor: 2, hasVars: false, inline: false }, { floor: 3, hasVars: true, inline: true }],
+    '带变量的、带占位符的回复才放；玩家和系统的楼层不放；最新一层带变量的直接展开');
+  eq(inline.planBars(chat, { panel: true, archive: false }).map(b => b.floor), [0, 3], '只开变量面板：只有占位符、没有变量的楼层没东西可放');
+  eq(inline.planBars(chat, { panel: false, archive: true }).map(b => [b.floor, b.inline]), [[0, false], [2, false], [3, false]], '只开自动存档：只放「存档」入口，不展开面板');
+  eq([inline.planBars(chat, {}), inline.planBars(null, { panel: true })], [[], []], '两个都关着：什么都不放');
+  eq(host.statAt(chat, 3), { a: 1 }, '取某一层的变量');
+  eq([host.statAt(chat, 4), host.statAt(chat, 99)], [null, null], '那一层没有变量');
 });
 
 // ───────── 外壳（第三步）：自动存档 ─────────
@@ -1248,7 +1306,13 @@ await test('自动存档：从指令里取路径，各种写法都认', () => {
   eq(rt.commandPaths([{ type: 'set', args: ['角色.艾莉娅.好感', '5'] }, { type: 'x', args: ['stat_data.角色.老周.在场', false] },
     { op: 'replace', path: '/角色/艾莉娅/位置' }, { op: 'move', from: '/stat_data/物品/怀表', path: '/物品/旧怀表' }, { type: 'bad' }, null, { args: [42] },
     { type: 'set', args: ['角色.艾莉娅.好感', '6'] }]),
-    ['角色.艾莉娅.好感', '角色.老周.在场', '/角色/艾莉娅/位置', '/物品/旧怀表', '/物品/怀表'], '点号和斜杠两种写法都收，去掉开头的 stat_data，不重复，认不出的跳过');
+    [['角色', '艾莉娅', '好感'], ['角色', '老周', '在场'], ['角色', '艾莉娅', '位置'], ['物品', '旧怀表'], ['物品', '怀表']], '点号和斜杠两种写法都收，去掉开头的 stat_data，不重复，认不出的跳过');
+  eq(rt.commandPaths([
+    { type: 'set', args: ['["角色"]["艾莉娅"]["好感"]', '5'], reason: 'json_patch' },
+    { type: 'insert', args: ['["物品"]', '"怀表"', '{"数量":1}'], reason: 'json_patch' },
+    { type: 'move', args: ['["物品"]["干粮"]', '["物品"]["口粮"]'], reason: 'json_patch' },
+    { type: 'set', args: ["'角色.老周.在场'", 'false'] }]),
+    [['角色', '艾莉娅', '好感'], ['物品', '怀表'], ['物品', '干粮'], ['物品', '口粮'], ['角色', '老周', '在场']], 'MVU 补丁格式交出来的方括号路径、insert 的键、move 的两头、带引号的路径都认');
   eq(rt.commandPaths(undefined), [], '没有指令');
 });
 
@@ -1318,6 +1382,81 @@ await test('自动存档：关着时什么都不做；出错不往外抛、不�
   const first = fakeHost(simpleConfig(), {});
   const r = first.turn(0, [], s => Object.assign(s, simpleStat()));
   eq([r.ended.archived, r.ended.evicted], [0, 0], '第一层、之前没有变量：不误存');
+});
+
+await test('自动编号：临时键换成正式编号，路径、值、整段对象里的引用一起换', () => {
+  const cfg = core.normalizeConfig({ collections: [
+    { id: '角色', path: '角色', nameField: '名称', uidPrefix: 'char' },
+    { id: '物品', path: '物品', nameField: '名称', ownerField: '归属', uidPrefix: 'item' },
+    { id: '实体', path: '实体', nameField: '名称', uidPrefix: 'obj', uidPrefixBy: { field: '类型', map: { 角色: 'char', 地点: 'loc' } } },
+    { id: '杂项', path: '杂项' } ] });
+  eq(cfg.errors, [], '配置合格');
+  const config = cfg.config;
+  const store = core.createStore();
+  store.objects.角色 = { char00007: { name: '老周', aliases: [], snapshots: [{ floor: 1, reason: 'absent', data: {} }] } };
+  const stat = { 角色: { char00002: { 名称: '艾莉娅' } }, 物品: { item00009: { 名称: '干粮' } }, 实体: {}, 元信息: { 序号: { loc: 4 } } };
+  const commands = [
+    { type: 'insert', args: ['["角色"]', '"新#2"', '{"名称":"船医","在场":true}'], full_match: '{"op":"add","path":"/角色/新#2"}', reason: 'json_patch' },
+    { type: 'insert', args: ['["物品"]', '"新#1"', '{"名称":"药箱","归属":"新#2"}'], reason: 'json_patch' },
+    { type: 'set', args: ['["角色"]["char00002"]["同伴"]', '"新#2"'], reason: 'json_patch' },
+    { type: 'set', args: ["'实体.新#3.类型'", "'地点'"] },
+    { type: 'set', args: ["'实体.新#3.名称'", "'灯塔'"] },
+    { type: 'set', args: ["'实体.新#12.名称'", "'无名'"] },
+    { type: 'set', args: ["'杂项.新#4'", "'x'"] },
+  ];
+  const r = uid.assignUids({ config, stat, store, commands });
+  eq(r.assigned, [{ temp: '新#1', uid: 'item00010', collection: '物品' }, { temp: '新#2', uid: 'char00008', collection: '角色' }, { temp: '新#3', uid: 'loc00005', collection: '实体' }, { temp: '新#12', uid: 'obj00001', collection: '实体' }],
+    '按临时键的数字顺序分配；序号接着变量、仓库、元信息里用过的最大号往后排；同一个集合按「类型」换前缀，没写类型用默认前缀');
+  eq(r.dangling, ['新#4'], '不是编号集合里新建的临时键：不动，报出来');
+  eq([commands[0].args[1], commands[0].full_match.includes('char00008'), commands[1].args[2], commands[2].args[1], commands[3].args[0], commands[6].args[0]],
+    ['"char00008"', true, '{"名称":"药箱","归属":"char00008"}', '"char00008"', "'实体.loc00005.类型'", "'杂项.新#4'"], '路径、键、值、整段对象里的归属、原文都换了');
+  eq(stat.元信息.序号, { loc: 5, item: 10, char: 8, obj: 1 }, '有 元信息.序号 时顺带推进');
+  const none = [{ type: 'set', args: ['角色.char00002.好感', '3'] }];
+  eq([uid.assignUids({ config, stat, store, commands: none }).assigned, none[0].args], [[], ['角色.char00002.好感', '3']], '没有临时键：什么都不动');
+  const plain = core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config;
+  const c2 = [{ type: 'set', args: ['角色.新#1.名称', '"甲"'] }];
+  eq([uid.assignUids({ config: plain, stat: {}, store, commands: c2 }).assigned, c2[0].args[0]], [[], '角色.新#1.名称'], '配置里没有编号集合：不动');
+  eq(core.normalizeConfig({ collections: [{ path: 'a', uidPrefix: 'c1' }, { path: 'b', uidPrefix: 'x', uidPrefixBy: { field: '类型', map: { 甲: '中文' } } }] }).errors.length, 3, '前缀不合格会报错');
+});
+
+await test('四套预设都用编号做键：配置带前缀、规则教临时键、面板显示名字而不是编号', () => {
+  const want = { 简易: ['角色', '物品', '任务'], 重型: ['角色', '群体', '势力', '地点', '据点', '载具', '任务', '情报'],
+    UniPhone: ['角色档案', '居所', '载具'], 联动: ['角色档案', '居所', '载具', '群体', '势力', '地点', '任务', '情报'] };
+  for (const [id, cols] of Object.entries(want)) {
+    const files = readPreset(id);
+    const cfg = core.normalizeConfig(JSON.parse(files.adapter));
+    eq(cfg.errors, [], `${id}：配置合格`);
+    eq(cfg.config.collections.filter(c => c.uid).map(c => c.id), cols, `${id}：这些集合自动编号`);
+    ok(cfg.config.collections.filter(c => c.uid).every(c => c.nameField), `${id}：编号集合都写明名字在哪个字段`);
+    ok(files.updateRules.includes('新#1') && files.updateRules.includes('<存档资料>'), `${id}：规则教模型用临时键、照抄存档里的编号`);
+    const panel = JSON.parse(files.panel);
+    for (const c of cfg.config.collections.filter(x => x.uid)) {
+      const sec = panel.sections.find(x => x.path === c.path);
+      if (sec) eq(sec.nameField, c.nameField, `${id}：面板「${c.path}」显示名字`);
+    }
+    const model = status.buildStatusModel({ [cols[0]]: { char00003: { [cfg.config.collections[0].nameField]: '艾莉娅' } } }, panel);
+    const item = model.sections.find(x => x.id === cols[0] || x.label === cols[0] || (x.items || []).length);
+    ok(item && item.items && item.items[0].name === '艾莉娅', `${id}：面板列表里显示「艾莉娅」，不是 char00003`);
+  }
+});
+
+await test('自动编号接进自动存档：新对象拿到编号；指令引用已存档的编号就读回；方括号路径也认', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', nameField: '名称', aliasField: '别名', uidPrefix: 'char', presence: { field: '在场', absentValues: [false] }, keepRounds: 1 }] }).config;
+  const h = fakeHost(config, { 角色: { char00001: { 名称: '艾莉娅', 别名: ['小艾'], 好感: 30, 在场: true } } });
+  const add = [{ type: 'insert', args: ['["角色"]', '"新#1"', '{"名称":"船医","好感":0,"在场":true}'], reason: 'json_patch' }];
+  const r1 = h.turn(1, add, s => { s.角色[JSON.parse(add[0].args[1])] = JSON.parse(add[0].args[2]); });
+  eq([r1.parsed.assigned, Object.keys(h.stat.角色)], [1, ['char00001', 'char00002']], '新角色拿到 char00002');
+  h.turn(2, [], s => { s.角色.char00001.在场 = false; });
+  h.turn(3, [], () => {});
+  ok(!('char00001' in h.stat.角色) && h.saved.objects.角色.char00001, '艾莉娅离场满期，按编号存档并移出');
+  h.messages = ['远处是小艾。'];
+  ok(h.rt.onGenerate().text.includes('艾莉娅（char00001）'), '提示词里给出「名字（编号）」，模型照着编号写就行');
+  const back = [{ type: 'set', args: ['["角色"]["char00001"]["在场"]', 'true'], reason: 'json_patch' }];
+  const r4 = h.turn(4, back, s => { s.角色.char00001.在场 = true; });
+  eq([r4.parsed.restored, h.stat.角色.char00001.好感, h.stat.角色.char00001.名称], [1, 30, '艾莉娅'], '补丁格式的方括号路径也能触发读回，数值原样回来');
+  const more = [{ type: 'insert', args: ['["角色"]', '"新#1"', '{"名称":"水手"}'], reason: 'json_patch' }];
+  h.turn(5, more, s => { s.角色[JSON.parse(more[0].args[1])] = { 名称: '水手' }; });
+  eq(JSON.parse(more[0].args[1]), 'char00003', '编号不和已存档、已在变量里的撞');
 });
 
 // ───────── 外壳（第二步）：写卡 ─────────
