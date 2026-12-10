@@ -347,6 +347,26 @@ export function rollback(store, floor) {
 }
 
 /**
+ * 打开一段聊天时：仓库记到的楼层比聊天还多，就把多出来的那一段回退掉（已知问题 11）。
+ * 酒馆开分支（/branch-create）、检查点会把整份聊天元数据连仓库一起抄过去，分支里的仓库还带着分出点之后的存档。
+ * 只在「聊天现有的楼层都对得上」时动手：仓库记着标识（floorSigs）的楼层里，比聊天短的那些，标识都和聊天里同一层一样，
+ * 而且至少对上一层。对不上的（中间楼层被删、记录乱了、没记过标识的旧仓库）不在这里动，留给删楼那条路（reconcileFloors）。
+ * @param sigs  现在每一层消息的标识（下标就是楼层号）
+ * @returns {{ from: number, to: number } | null}  回退了第 from–to 层；没动返回 null
+ */
+export function alignToChat(store, sigs, chatLength) {
+  repairStore(store);
+  if (!Array.isArray(sigs) || !isNonNegInt(chatLength)) return null;
+  const recorded = Object.entries(store.floorSigs).map(([f, s]) => [Number(f), s]).filter(([f, s]) => isNonNegInt(f) && typeof s === 'string' && s);
+  const to = recorded.reduce((m, [f]) => Math.max(m, f), -1);
+  if (to < chatLength) return null;
+  const inside = recorded.filter(([f]) => f < chatLength);
+  if (!inside.length || inside.some(([f, s]) => sigs[f] !== s)) return null;
+  rollback(store, chatLength);
+  return { from: chatLength, to };
+}
+
+/**
  * 删楼以后对齐楼层号。酒馆删掉中间某一层时，后面的消息整体往前挪，楼层号都变了；只按「剩下几层」回退会删错东西。
  * 做法：每次变量更新结束时记下那一层消息的标识（floorSigs），删楼后拿现在每一层的标识去对：
  * - 对不上的就是被删的。只删了末尾（被删的都在最后一个还在的楼层之后）：照旧回退，和以前一样。

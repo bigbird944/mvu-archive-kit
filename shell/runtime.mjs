@@ -75,11 +75,23 @@ export function createRuntime(host) {
   let prompted = false;
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
   let staleFloor = -1; // 哪一层的回复里写了变量更新、变量却没变（没有就是 -1）；之后有一层正常更新了、或者这一层被重来，就清掉
+  let aligned = null; // 打开这段聊天时回退掉的那一段 { from, to }（已知问题 11）；没有就是 null
   const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
   const last = blank();
 
   const getStore = () => {
-    if (!store) { store = host.readStore(); core.repairStore(store); }
+    if (!store) {
+      store = host.readStore();
+      core.repairStore(store);
+      // 刚打开这段聊天（或换聊天后第一次用）：仓库记到的楼层比聊天还多（从别的聊天分出来的分支、检查点），多出来的那段回退掉
+      const sigs = typeof host.getChatSigs === 'function' ? host.getChatSigs() : null;
+      const cut = Array.isArray(sigs) ? core.alignToChat(store, sigs, sigs.length) : null;
+      if (cut) {
+        host.writeStore(store);
+        aligned = cut;
+        host.log('info', `这段聊天的存档记到了第 ${cut.to} 层，聊天只有 ${cut.from} 层（多半是从别的聊天分出来的），已把第 ${cut.from}–${cut.to} 层的存档回退掉`);
+      }
+    }
     return store;
   };
   const guard = (what, fn) => {
@@ -245,11 +257,12 @@ export function createRuntime(host) {
       Object.assign(last, blank());
       touched = [];
       staleFloor = -1;
+      aligned = null;
       guard('撤掉存档资料时出错', clearPrompt);
     },
 
     /** 最近一次干了什么（给控制台显示） */
-    status() { return { ...last, staleFloor }; },
+    status() { return { ...last, staleFloor, aligned }; },
 
     /** 记事现在各有多少条（没有记事的卡返回 null） */
     notes() { return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },

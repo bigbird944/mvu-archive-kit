@@ -305,6 +305,35 @@ await test('自动存档：外壳给了消息标识时，删中间楼层会对�
   eq([r.mode, r.deleted, h.rt.gaps().map(g => g.floors), core.getArchived(h.saved, '角色', '艾莉娅').data.好感], ['middle', [3, 4], [[3, 4]], 36], '删了第 3、4 层：对齐，记下缺口，存档不丢');
 });
 
+await test('打开聊天时：仓库比聊天多出来的那一段回退掉（从别的聊天分出来的分支、检查点；已知问题 11）', () => {
+  const { store, config } = floorsWithSigs(8);
+  const branch = clone(store);
+  eq(core.alignToChat(branch, ['s0', 's1', 's2', 's3', 's4', 's5'], 6), { from: 6, to: 8 }, '分支只有第 0–5 层：回退第 6–8 层');
+  eq([core.getTimeline(branch, '人', 'a').map(n => n.floor), branch.notes.summaries.every(s => s.floor < 6), Math.max(...Object.keys(branch.floorSigs).map(Number))], [[1, 2, 3, 4, 5], true, 5], '存档轨迹、摘要、楼层标识都只剩第 5 层以前的');
+  eq(core.alignToChat(branch, ['s0', 's1', 's2', 's3', 's4', 's5'], 6), null, '对齐过了再打开：不动');
+  const same = clone(store);
+  eq(core.alignToChat(same, ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'], 9), null, '聊天和仓库一样长：不动');
+  eq(core.alignToChat(same, ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9'], 10), null, '聊天比仓库长（刚生成了一层、还没更新）：不动');
+  eq([core.alignToChat(same, ['s0', 's1', 's4', 's5'], 4), core.getTimeline(same, '人', 'a').length], [null, 8], '标识对不上（删了中间楼层、换了聊天）：不在这里动，留给删楼那条路');
+  const old = clone(store);
+  old.floorSigs = {};
+  eq(core.alignToChat(old, ['a', 'b'], 2), null, '旧仓库没有标识：不动');
+
+  // 外壳：换聊天后第一次用仓库时对齐，存回去，控制台能看到
+  const h = fakeHost(core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config, { 角色: { 艾莉娅: { 好感: 30 } } });
+  h.host.getFloorSig = f => `m${f}`;
+  for (let f = 1; f <= 6; f++) h.turn(f, [], s => { s.角色.艾莉娅.好感 = 30 + f; });
+  h.host.getChatSigs = () => ['m0', 'm1', 'm2', 'm3'];
+  h.rt.reload();
+  const writes = h.writes;
+  h.rt.notes();
+  eq([h.rt.status().aligned, h.writes - writes, core.getArchived(h.saved, '角色', '艾莉娅').data.好感], [{ from: 4, to: 6 }, 1, 33], '分支开在第 3 层：回退第 4–6 层并存回去，存档里是第 3 层的样子');
+  ok(h.logs.some(l => l.startsWith('info:这段聊天的存档记到了第 6 层，聊天只有 4 层')), '记一条日志');
+  h.rt.reload();
+  h.rt.notes();
+  eq([h.rt.status().aligned, h.writes - writes], [null, 1], '再打开：不再动');
+});
+
 await test('召回：提到名字或别名时找出存档；在场的不召回', () => {
   const ctx = newCtx();
   ctx.initial.实体.char00057.别称 = ['约翰'];

@@ -151,7 +151,9 @@ const runtime = createRuntime({
 function describeArchiveStatus() {
   const s = runtime.status();
   if (s.error) return `最近一次出错：${s.error}`;
-  if (s.floor < 0) return '这段聊天里还没有处理过变量更新。';
+  // 打开这段聊天时回退掉的那一段（已知问题 11：分支、检查点把仓库连后面楼层的存档一起抄过来）
+  const alignNote = s.aligned ? ` 打开这段聊天时，存档记到了第 ${s.aligned.to} 层、聊天只有 ${s.aligned.from} 层（多半是从别的聊天分出来的），已把多出来的第 ${s.aligned.from}–${s.aligned.to} 层回退掉。` : '';
+  if (s.floor < 0) return `这段聊天里还没有处理过变量更新。${alignNote}`;
   const parts = [`更新存档 ${s.mirrored} 个`, `移出 ${s.evicted} 个`, `读回 ${s.restored} 个`];
   const n = runtime.notes();
   if (n) parts.push(`记事：摘要 ${n.summaries} 条（${n.unmerged} 条没合并）、总结 ${n.digests} 条、大总结 ${n.events} 条、未了结 ${n.open} 条`);
@@ -161,7 +163,7 @@ function describeArchiveStatus() {
   const gapNote = gaps.length
     ? ` 注意：这段聊天里删掉过 ${gaps.length} 处中间楼层，最近一次是原来的第 ${gaps[gaps.length - 1].floors.join('、')} 层。那几层的存档变化保留着，摘要标为「楼层已删除」，可以在存档查看页的「摘要」里看到。`
     : '';
-  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。${gapNote}${s.staleFloor >= 0 ? ` 注意：${staleNote(s.staleFloor)}` : ''}`;
+  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。${gapNote}${alignNote}${s.staleFloor >= 0 ? ` 注意：${staleNote(s.staleFloor)}` : ''}`;
 }
 /** 回复里写了变量更新，变量却没变时给用户看的话 */
 function staleNote(floor) {
