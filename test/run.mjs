@@ -19,6 +19,7 @@ import * as cardio from '../shell/cardio.mjs';
 import * as rt from '../shell/runtime.mjs';
 import * as inline from '../ui/inline.mjs';
 import * as uid from '../core/uid.mjs';
+import * as notesMod from '../core/notes.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -164,7 +165,7 @@ await test('删楼：rollback 丢弃该层及之后的记录', () => {
   eq(core.listArchived(ctx.store, ctx.config, {}).map(x => x.key), ['item00032'], '只剩第 1 层的存档');
 });
 
-await test('每个对象最多保留 3 份快照', () => {
+await test('存档是完整的轨迹：每次都留，不再只留最近 3 份', () => {
   const ctx = newCtx();
   for (let f = 1; f <= 5; f++) {
     runFloor(ctx, f, v => {
@@ -176,16 +177,130 @@ await test('每个对象最多保留 3 份快照', () => {
   runFloor(ctx, 7, v => { delete v.实体.item00032; });
   runFloor(ctx, 8, v => { v.实体.item00032 = { 类型: '物品', 名称: '钥匙扣', 在场: true, 所在: '' }; });
   runFloor(ctx, 9, v => { delete v.实体.item00032; });
-  eq(ctx.store.objects.实体.item00032.snapshots.map(s => s.floor), [5, 7, 9], '只留最近 3 份');
+  eq(core.getTimeline(ctx.store, '实体', 'item00032').map(s => s.floor), [1, 3, 5, 7, 9], '五次删除都留着');
+  eq(core.getArchived(ctx.store, '实体', 'item00032', 5).data.备注, 4, '能取到第 5 层时的样子');
+  ok(!('snapshotKeep' in ctx.config) && core.normalizeConfig({ collections: [], snapshotKeep: 3 }).errors.length === 0, '旧配置里的 snapshotKeep 不再生效，写了也不报错');
 });
 
-await test('整库备份：按间隔生成、只留最近几份（第 0 档，无需适配）', () => {
-  const config = core.normalizeConfig({ collections: [], backupInterval: 2, backupKeep: 2 }).config;
-  const ctx = { store: core.createStore(), config, initial: { 任意: { 结构: 1 } }, floors: [] };
-  for (let f = 1; f <= 6; f++) runFloor(ctx, f, v => { v.任意.结构 = f; });
-  eq(core.listBackups(ctx.store), [{ floor: 4 }, { floor: 6 }], '保留第 4、6 层');
-  eq(core.getBackup(ctx.store, 4), { 任意: { 结构: 4 } }, '备份内容正确');
-  eq(core.getBackup(ctx.store, 2), null, '更早的已清理');
+await test('存档轨迹：只记改了哪几项，按需拼出任意一层的样子；回退后从整份存底重算', () => {
+  const config = core.normalizeConfig({ checkpointEvery: 3, collections: [{ id: '人', path: '人', nameField: '名称' }] }).config;
+  const store = core.createStore();
+  let prev = { 人: {} };
+  const step = (floor, fn) => { const next = clone(prev); fn(next); core.onUpdateEnded({ store, config, before: prev, after: next, floor }); prev = next; };
+  step(1, v => { v.人.a1 = { 名称: '艾莉娅', 好感: 10, 位置: '码头', 标签: ['船长'], 资源: { 金: 5, 银: 1 } }; });
+  step(2, v => { v.人.a1.好感 = 12; });
+  step(3, v => { v.人.a1.位置 = '酒馆'; v.人.a1.标签.push('老友'); });
+  step(4, () => {});
+  step(5, v => { delete v.人.a1.资源.银; v.人.a1.秘密 = '欠债'; });
+  step(6, v => { v.人.a1.好感 = 20; });
+  step(7, v => { v.人.a1.好感 = 21; });
+  const tl = core.getTimeline(store, '人', 'a1');
+  eq(tl.map(n => [n.floor, n.full]), [[1, true], [2, false], [3, false], [5, true], [6, false], [7, false]], '没变化的第 4 层不记；只记改动的节点攒满 3 个就存一份整份');
+  eq(tl[2].changed, [{ path: '位置', removed: false }, { path: '标签', removed: false }], '时间线写明这一层改了哪几项；列表整份替换');
+  const entry = store.objects.人.a1;
+  ok(!('full' in entry.nodes[1]) && JSON.stringify(entry.nodes[1]).length < JSON.stringify(entry.nodes[0]).length, '改动节点比整份小');
+  eq(core.getArchived(store, '人', 'a1', 3).data, { 名称: '艾莉娅', 好感: 12, 位置: '酒馆', 标签: ['船长', '老友'], 资源: { 金: 5, 银: 1 } }, '第 3 层：从第 1 层的整份叠两步');
+  eq(core.getArchived(store, '人', 'a1', 4).floor, 3, '第 4 层没变化：就是第 3 层的样子');
+  eq(core.getArchived(store, '人', 'a1').data, prev.人.a1, '最新一份和变量里一模一样');
+  eq(core.stateAt(entry).data, entry.head, '从节点重算的结果和直接存着的最新一份一致');
+  core.rollback(store, 6);
+  eq([core.getTimeline(store, '人', 'a1').map(n => n.floor), core.getArchived(store, '人', 'a1').data.好感, core.getArchived(store, '人', 'a1').data.秘密], [[1, 2, 3, 5], 12, '欠债'], '删到第 6 层：后面的节点丢掉，最新一份重算回第 5 层的样子');
+  core.rollback(store, 1);
+  eq(store.objects.人, undefined, '删到第 1 层：整个对象没了');
+});
+
+await test('存档轨迹：旧仓库（每个对象几份整份快照）自动迁移，数据不丢', () => {
+  const old = { version: 1, objects: { 人: { a1: { name: '老周', aliases: [], snapshots: [{ floor: 3, reason: 'absent', data: { 好感: 1 } }, { floor: 9, reason: 'removed', data: { 好感: 2 } }] } } }, backups: [], log: [] };
+  eq(core.getArchived(old, '人', 'a1').data.好感, 2, '迁移前也读得到');
+  core.repairStore(old);
+  eq([old.version, 'snapshots' in old.objects.人.a1, core.getTimeline(old, '人', 'a1').map(n => [n.floor, n.reason, n.full]), old.objects.人.a1.head], [2, false, [[3, 'absent', true], [9, 'removed', true]], { 好感: 2 }], '每份快照变成一个整份节点，最新一份就是最后那份');
+  eq(core.getArchived(old, '人', 'a1', 3).data.好感, 1, '旧的那份还在');
+});
+
+await test('备份：只备份存档对象，按编号合并，只留 3 份；没有适配的卡不存任何东西（第 0 档已取消）', () => {
+  ok(core.DEFAULTS.backupKeep === 3, '默认只留 3 份');
+  const config = core.normalizeConfig({ backupInterval: 2, collections: [{ id: '人', path: '人' }] }).config;
+  const ctx = { store: core.createStore(), config, initial: { 人: { a: { v: 0 } }, 别的: { 结构: 1 } }, floors: [] };
+  runFloor(ctx, 1, () => {});
+  runFloor(ctx, 2, v => { v.人.a.v = 2; v.别的.结构 = 2; });
+  eq(core.getBackup(ctx.store, 2), { 人: { a: { v: 2 } } }, '只有存档对象，不带变量库里别的东西');
+  runFloor(ctx, 3, v => { v.人.b = { v: 3 }; });
+  runFloor(ctx, 4, v => { v.人.a.v = 4; });
+  eq(core.getBackup(ctx.store, 4), { 人: { a: { v: 4 }, b: { v: 3 } } }, '已有的编号换成最新，新的直接写进去');
+  ctx.store.objects.人 = {}; // 假设仓库坏了，对象丢了；b 也已经不在变量里
+  delete ctx.floors[4].人.b;
+  for (let f = 5; f <= 8; f++) runFloor(ctx, f, () => {});
+  eq(core.listBackups(ctx.store).map(b => b.floor), [4, 6, 8], '只留最近 3 份');
+  eq([core.getBackup(ctx.store, 6).人.b, core.getArchived(ctx.store, '人', 'b')], [{ v: 3 }, null], '合并是从上一份备份出发的：仓库里丢了的对象，备份里还在');
+  const none = { store: core.createStore(), config: core.defaultConfig(), initial: { 任意: { 结构: 1 } }, floors: [] };
+  for (let f = 1; f <= 40; f++) runFloor(none, f, v => { v.任意.结构 = f; });
+  eq([Object.keys(none.store.objects).length, core.listBackups(none.store)], [0, []], '没有对象集合：什么都不存，也不做空备份');
+});
+
+/** 删楼测试用：第 1~last 层每层改一次 人.a.v，并写一条摘要；每层的消息标识是 s+楼层号 */
+function floorsWithSigs(last, extra = {}) {
+  const config = core.normalizeConfig({ collections: [{ id: '人', path: '人' }], notes: {}, ...extra }).config;
+  const store = core.createStore();
+  let prev = { 人: { a: { v: 0 } }, 记事: { 摘要: [] } };
+  for (let f = 1; f <= last; f++) {
+    const next = clone(prev);
+    next.人.a.v = f;
+    next.记事.摘要 = [`第${f}层的事`];
+    core.onUpdateEnded({ store, config, before: prev, after: next, floor: f, sig: `s${f}` });
+    notesMod.collectNotes({ store, config, stat: next, floor: f });
+    prev = next;
+  }
+  return { store, config };
+}
+
+await test('摘要按楼层编号：f+楼层号；同一层两条接 -2；旧仓库的摘要补上编号；备份里带摘要', () => {
+  const { store } = floorsWithSigs(4, { backupInterval: 4 });
+  eq(store.notes.summaries.map(s => s.id), ['f00001', 'f00002', 'f00003', 'f00004'], '编号就是楼层号');
+  eq(Object.keys(core.getBackup(store, 4)[core.SUMMARY_BACKUP_KEY]), ['f00001', 'f00002', 'f00003'], '备份里有摘要，按编号合并（这一层的摘要在备份之后才收进来，下一次备份带上）');
+  const taken = new Set(['f00007']);
+  eq(notesMod.summaryId(7, taken), 'f00007-2', '同一层第二条');
+  const old = core.createStore();
+  old.notes = { summaries: [{ floor: 6, text: '甲', uids: [] }, { floor: 6, text: '乙', uids: [] }, { floor: 8, text: '丙', uids: [] }], marks: [] };
+  notesMod.repairNotes(old);
+  eq(old.notes.summaries.map(s => s.id), ['f00006', 'f00006-2', 'f00008'], '旧仓库的摘要按所在楼层补编号');
+});
+
+await test('删了中间楼层：认出删的是哪几层，存档变化不丢，摘要标记，之后的楼层号对齐，新摘要编号接着原来的往下排', () => {
+  const { store, config } = floorsWithSigs(8);
+  // 删掉第 4、5 层：酒馆把后面的往前挪，第 6 层变成第 4 层……
+  const r = core.reconcileFloors(store, ['x0', 's1', 's2', 's3', 's6', 's7', 's8'], 7, config);
+  eq([r.mode, r.deleted, r.summaries, r.at], ['middle', [4, 5], ['f00004', 'f00005'], 3], '认出删的是第 4、5 层，对应两条摘要');
+  eq(core.getTimeline(store, '人', 'a').map(n => n.floor), [1, 2, 3, 4, 5, 6], '楼层号换成新的');
+  eq([core.getArchived(store, '人', 'a', 3).data.v, core.getArchived(store, '人', 'a').data.v], [5, 8], '被删两层里的变化挪到前面最近一层（第 3 层），不丢；最新一份不变');
+  eq(store.notes.summaries.map(s => [s.id, s.floor, !!s.gone]), [['f00001', 1, false], ['f00002', 2, false], ['f00003', 3, false], ['f00004', 3, true], ['f00005', 3, true], ['f00006', 4, false], ['f00007', 5, false], ['f00008', 6, false]], '摘要编号不变；删掉的两层的摘要标为已删除');
+  eq([store.gaps.length, store.gaps[0].floors, store.floorSigs], [1, [4, 5], { 1: 's1', 2: 's2', 3: 's3', 4: 's6', 5: 's7', 6: 's8' }], '记下哪一段没了；楼层标识换成新的楼层号');
+  notesMod.collectNotes({ store, config, stat: { 记事: { 摘要: ['新的一层'] } }, floor: 7 });
+  eq(store.notes.summaries.at(-1).id, 'f00009', '之后的新摘要按原来的楼层顺序编号：编号断开的地方就是删掉的那一段');
+  core.rollback(store, 6);
+  eq(core.getArchived(store, '人', 'a').data.v, 7, '之后换 swipe、删末尾，按新的楼层号回退，不会删错');
+  const vm = view.buildViewModel({ store, config });
+  const g = vm.archive.groups.find(x => x.id === view.SUMMARY_GROUP);
+  ok(g && g.items.some(i => i.key === 'f00004' && i.gone && i.name.startsWith('（楼层已删除）')), '查看页的「摘要」组里看得到，删掉的那几条标出来');
+  ok(view.getSnapshot(store, view.SUMMARY_GROUP, 'f00004').data.说明.includes('被删除'), '点开能看到说明');
+});
+
+await test('删楼：只删末尾照旧回退；没有楼层标识的旧仓库也照旧', () => {
+  const { store, config } = floorsWithSigs(8);
+  const r = core.reconcileFloors(store, ['x0', 's1', 's2', 's3', 's4'], 5, config);
+  eq([r.mode, core.getTimeline(store, '人', 'a').map(n => n.floor), store.notes.summaries.length, store.gaps.length], ['tail', [1, 2, 3, 4], 4, 0], '末尾 4 层删掉：那几层的记录撤销，不算缺口');
+  const old = floorsWithSigs(6).store;
+  old.floorSigs = {};
+  eq([core.reconcileFloors(old, ['a', 'b', 'c'], 3, config).mode, core.getTimeline(old, '人', 'a').map(n => n.floor)], ['tail', [1, 2]], '旧仓库没有标识：按剩下的楼层数回退');
+});
+
+await test('自动存档：外壳给了消息标识时，删中间楼层会对齐，控制台能查到', () => {
+  const h = fakeHost(core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config, { 角色: { 艾莉娅: { 好感: 30 } } });
+  h.host.getFloorSig = f => `m${f}`;
+  for (let f = 1; f <= 6; f++) h.turn(f, [], s => { s.角色.艾莉娅.好感 = 30 + f; });
+  eq(Object.keys(h.saved.floorSigs).length, 6, '每一层的标识都记下了');
+  h.host.getChatSigs = () => ['m0', 'm1', 'm2', 'm5', 'm6'];
+  const r = h.rt.onDeleted(5);
+  eq([r.mode, r.deleted, h.rt.gaps().map(g => g.floors), core.getArchived(h.saved, '角色', '艾莉娅').data.好感], ['middle', [3, 4], [[3, 4]], 36], '删了第 3、4 层：对齐，记下缺口，存档不丢');
 });
 
 await test('召回：提到名字或别名时找出存档；在场的不召回', () => {
@@ -1220,7 +1335,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const gone = { stat_data: { ...clone(stat0), 角色: {} } };
     emit(host.MVU_UPDATE_ENDED, gone, { stat_data: clone(stat0) });
     const saved0 = context.chatMetadata.variables[host.STORE_KEY];
-    ok(saved0 && saved0.objects.角色.老周.snapshots[0].data.好感 === 5 && context.metaSaved > 0, '收到「变量更新结束」：被删掉的角色存进了聊天变量里的仓库，并让酒馆保存');
+    ok(saved0 && core.getArchived(saved0, '角色', '老周').data.好感 === 5 && context.metaSaved > 0, '收到「变量更新结束」：被删掉的角色存进了聊天变量里的仓库，并让酒馆保存');
     context.chat.push({ mes: '北门又见到了老周。', is_user: true });
     emit('GENERATION_AFTER_COMMANDS', 'normal', {}, true);
     ok(!context.prompts[host.EXTENSION_ID], '试算提示词（dryRun）时不动');
@@ -1360,10 +1475,11 @@ await test('自动存档：每轮全量存；离场的在用户发出消息时�
   eq([r1.ended.mirrored, Object.keys(h.saved.objects.角色), Object.keys(h.saved.objects.物品)], [4, ['艾莉娅', '老周'], ['怀表', '干粮']], '第一轮：变量里的每个对象都整份存下，不用等它离场或被删');
   eq(h.turn(2, [], () => {}).ended.mirrored, 0, '没变化的不重复存');
   const r3 = h.turn(3, [], s => { s.角色.艾莉娅.活跃 = false; s.角色.艾莉娅.好感 = 40; });
-  eq([r3.ended.mirrored, r3.ended.evicted, h.saved.objects.角色.艾莉娅.snapshots.map(x => [x.reason, x.data.好感])], [1, 0, [['live', 40]]], '离场那一轮：存档换成最新的（只留一份），人还留在变量里，玩家能看到');
+  const tl = () => core.getTimeline(h.saved, '角色', '艾莉娅').map(x => [x.floor, x.reason]);
+  eq([r3.ended.mirrored, r3.ended.evicted, tl(), core.getArchived(h.saved, '角色', '艾莉娅').data.好感], [1, 0, [[1, 'live'], [3, 'live']], 40], '离场那一轮：轨迹上多一个节点，最新一份是离场时的样子，人还留在变量里，玩家能看到');
   const r4 = h.send(4);
   eq([Object.keys(h.stat.角色), Object.keys(h.stat.物品), r4.ended.evicted], [['老周'], ['干粮'], 2], '玩家发出下一条消息：她和她的怀表一起移出变量，别的不动');
-  eq([h.saved.objects.角色.艾莉娅.snapshots.map(x => [x.reason, x.data.好感]), h.saved.objects.物品.怀表.snapshots[0].data.描述], [[['absent', 40]], '走得不准'], '仓库里存着移出时的样子');
+  eq([tl(), core.getArchived(h.saved, '角色', '艾莉娅').data.好感, core.getArchived(h.saved, '物品', '怀表').reason, core.getArchived(h.saved, '物品', '怀表').data.描述], [[[1, 'live'], [3, 'live'], [4, 'absent']], 40, 'absent', '走得不准'], '仓库里存着移出时的样子；跟着主人走的怀表记成离场，不会又被记成「还在变量里」');
   eq(h.rt.status().floor, 4, '记下最近一次是哪一层');
 
   h.messages = ['今天风很大。', '你在码头远远看见了小艾。'];
@@ -1396,13 +1512,13 @@ await test('自动存档：每轮全量存；离场的在用户发出消息时�
 await test('自动存档：被删掉的先存一份；删楼、换 swipe 回退；换聊天重新读仓库', () => {
   const h = fakeHost(simpleConfig(), simpleStat());
   h.turn(1, [], s => { delete s.角色.老周; });
-  eq(h.saved.objects.角色.老周.snapshots[0].reason, 'removed', '模型把角色删了：删除前的数据存进仓库');
+  eq(core.getArchived(h.saved, '角色', '老周').reason, 'removed', '模型把角色删了：删除前的数据存进仓库');
   h.turn(2, [], s => { delete s.物品.干粮; });
-  ok(h.saved.objects.物品.干粮, '第 2 层删了干粮');
+  eq(core.getArchived(h.saved, '物品', '干粮').reason, 'removed', '第 2 层删了干粮');
   h.rt.onDeleted(2);
-  ok(!(h.saved.objects.物品 && h.saved.objects.物品.干粮) && h.saved.objects.角色.老周, '删掉第 2 层：那一层的存档撤销，之前的还在');
+  eq([core.getTimeline(h.saved, '物品', '干粮').map(n => [n.floor, n.reason]), !!core.getArchived(h.saved, '角色', '老周')], [[[1, 'live']], true], '删掉第 2 层：删除那一条撤销，干粮回到第 1 层时的样子；之前的存档还在');
   h.rt.onSwiped(1);
-  ok(!(h.saved.objects.角色 && h.saved.objects.角色.老周), '第 1 层换 swipe：那一层的存档也撤销');
+  ok(!(h.saved.objects.角色 && h.saved.objects.角色.老周) && !(h.saved.objects.物品 && h.saved.objects.物品.干粮), '第 1 层换 swipe：那一层的存档也撤销');
   const other = core.createStore();
   other.objects.角色 = { 别人: { name: '别人', aliases: [], snapshots: [{ floor: 0, reason: 'removed', data: { 身份: '路人' } }] } };
   h.saved = other;
@@ -1801,7 +1917,7 @@ await test('只留最新几条（keepLatest，给手写配置用）：超出的�
   write(2, { 名称: '夜探商会', 关键词: ['密室'] });
   const [third, r3] = write(3, { 名称: '海上追击', 关键词: ['黑帆'] });
   eq([third, Object.keys(h.stat.记录.事件), r3.ended.evicted], ['evt00003', ['evt00002', 'evt00003'], 1], '第三条写进来，最早的一条移出变量');
-  eq(h.saved.objects.事件.evt00001.snapshots.map(s => [s.reason, s.data.结果]), [['overflow', '和解']], '移出前完整存档，原因记为超出保留数量');
+  eq([core.getTimeline(h.saved, '事件', 'evt00001').map(s => s.reason), core.getArchived(h.saved, '事件', 'evt00001').data.结果], [['overflow'], '和解'], '移出前完整存档，原因记为超出保留数量');
   h.messages = ['账房里翻出了那本走私账本。'];
   ok(h.rt.onGenerate().text.includes('码头风波（evt00001）') && h.prompt.includes('和解'), '剧情提到关键词：存档的那条放回提示词');
   eq(write(4, { 名称: '归航' })[0], 'evt00004', '新编号接着排，不和存档里的撞');
@@ -1837,7 +1953,7 @@ await test('记事四件套：摘要、总结、大总结写完即收走，存�
   const digest = { 名称: '初到港口', 时间范围: '第一天', 内容: '主角在港口站稳脚跟，和艾莉娅结成同盟。', 关键词: ['港口', '灰衣人'] };
   const r21 = round('第21轮的事', { cmds: [{ type: 'insert', args: ['["记事"]["总结"]', '"新#1"', JSON.stringify(digest)], reason: 'json_patch' }],
     apply: (s, cmds) => { s.记事.总结[JSON.parse(cmds[1].args[1])] = JSON.parse(cmds[1].args[2]); } });
-  eq([Object.keys(h.stat.记事.总结), Object.keys(h.saved.objects.总结), h.saved.objects.总结.sum00001.snapshots[0].reason, r21.ended.evicted], [[], ['sum00001'], 'inbox', 1], '总结拿到编号，存进仓库，随即从变量里收走');
+  eq([Object.keys(h.stat.记事.总结), Object.keys(h.saved.objects.总结), core.getArchived(h.saved, '总结', 'sum00001').reason, r21.ended.evicted], [[], ['sum00001'], 'inbox', 1], '总结拿到编号，存进仓库，随即从变量里收走');
   g = h.rt.onGenerate();
   eq([g.notes.merge, g.notes.unmerged, g.notes.fixed.digests], [false, 1, 1], '合并过了：前 20 条算已合并，只剩这一轮新写的 1 条；总结固定放出来');
   ok(g.text.includes('初到港口（sum00001）｜第一天：主角在港口站稳脚跟'), '总结的样子');
@@ -1879,11 +1995,12 @@ await test('记事四件套：未了结留在变量里靠开关离场；大总�
   const c4 = [{ type: 'set', args: ['["记事"]["未了结"]["open00001"]["活跃"]', 'false'], reason: 'json_patch' },
     { type: 'insert', args: ['["记事"]["大总结"]', '"新#1"', JSON.stringify(ev)], reason: 'json_patch' }, push('账本到手')];
   round(c4, s => { s.记事.未了结.open00001.活跃 = false; s.记事.大总结[JSON.parse(c4[1].args[1])] = JSON.parse(c4[1].args[2]); s.记事.摘要.push(said); });
-  const saved = h.saved.objects.大总结.evt00001.snapshots[0].data;
+  const saved = core.getArchived(h.saved, '大总结', 'evt00001').data;
   eq([Object.keys(h.stat.记事.大总结), saved.起止, saved.关联对象], [[], [2, 8], ['char00001']], '大总结收走存档；起点取自那条未了结出现的楼层；关联对象是这段时间别的被动过的对象，关键对象和事件自己不重复算');
+  eq([core.getTimeline(h.saved, '大总结', 'evt00001').length, core.stateAt(h.saved.objects.大总结.evt00001).data.关联对象], [1, ['char00001']], '插件补的字段写进了轨迹上的节点，不只是改了最新一份');
   ok('open00001' in h.stat.记事.未了结, '了结的未了结这一轮还看得到');
   h.send(++floor);
-  eq([Object.keys(h.stat.记事.未了结), h.saved.objects.未了结.open00001.snapshots.at(-1).reason], [[], 'absent'], '玩家发出下一条消息：它被移出变量，存档里留着');
+  eq([Object.keys(h.stat.记事.未了结), core.getArchived(h.saved, '未了结', 'open00001').reason], [[], 'absent'], '玩家发出下一条消息：它被移出变量，存档里留着');
 
   h.messages = ['今天风很大。'];
   let g = h.rt.onGenerate();

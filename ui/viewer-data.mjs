@@ -1,18 +1,38 @@
-// MVU 变量库管理插件 · 查看页数据层（v0.3）
+// MVU 变量库管理插件 · 查看页数据层（v0.5）
 // 只读：只接收「仓库」和「适配配置」，不接收、不读取、不写入 MVU 变量。
 // 这里的函数不会修改传进来的任何对象（测试里用冻结对象验证）。
+// 存档是轨迹（core/history.mjs，纯函数）；旧仓库（每个对象几份整份快照）也认。
+
+import { nodesOf, latestOf, stateAt, timelineOf } from '../core/history.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const text = v => (typeof v === 'string' ? v : '');
 
 const DEX_FIELDS = ['图鉴', '图鉴编号', 'dex'];
+/** 查看页里「摘要」这一组的内部 id（不会和集合 id 撞） */
+export const SUMMARY_GROUP = '$摘要';
+
+/** 仓库里的摘要（只取形状对的；旧仓库没有编号的按楼层补一个，只用于显示） */
+function summariesOf(store) {
+  const raw = isObj(store) && isObj(store.notes) && Array.isArray(store.notes.summaries) ? store.notes.summaries : [];
+  const out = [];
+  const seen = new Set();
+  for (const s of raw) {
+    if (!isObj(s) || !Number.isInteger(s.floor) || typeof s.text !== 'string') continue;
+    let id = text(s.id) || `f${String(s.floor).padStart(5, '0')}`;
+    for (let n = 2; seen.has(id); n++) id = `${text(s.id) || `f${String(s.floor).padStart(5, '0')}`}-${n}`;
+    seen.add(id);
+    out.push({ id, floor: s.floor, text: s.text, uids: Array.isArray(s.uids) ? s.uids.filter(u => typeof u === 'string') : [], gone: s.gone === true });
+  }
+  return out;
+}
 
 export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
-  absent: '离场后存档',
+  absent: '离场时存档',
   overflow: '超出保留数量后存档',
-  live: '还在变量里，这是最新的一份',
+  live: '在变量里时的变化',
   inbox: '记事：写完即存档',
   note: '摘要',
 });
@@ -38,10 +58,11 @@ export function buildViewModel(input) {
     const active = new Set(isObj(activeKeys) && Array.isArray(activeKeys[id]) ? activeKeys[id].map(String) : []);
     const items = [];
     for (const [key, entry] of Object.entries(entries)) {
-      const snaps = isObj(entry) && Array.isArray(entry.snapshots) ? entry.snapshots.filter(isObj) : [];
-      if (!snaps.length) continue;
-      const last = snaps[snaps.length - 1];
-      const lastData = isObj(last.data) ? last.data : {};
+      const nodes = nodesOf(entry).filter(n => Number.isInteger(n.floor));
+      if (!nodes.length) continue;
+      const last = nodes[nodes.length - 1];
+      const now = latestOf(entry);
+      const lastData = now && isObj(now.data) ? now.data : {};
       items.push({
         id: `${id}\u0000${key}`, // 页面内部用的唯一标识
         dex: DEX_FIELDS.map(f => lastData[f]).find(v => typeof v === 'string' && v) || '', // 它用的图鉴编号（如果有）
@@ -52,11 +73,24 @@ export function buildViewModel(input) {
         floor: last.floor,
         reason: last.reason,
         active: isObj(activeKeys) ? active.has(key) : null, // null = 外壳没告知
-        snapshots: snaps.map(s => ({ floor: s.floor, reason: s.reason })).reverse(),
+        // 时间线，新的在前；changed = 这一层改了哪几项（整份的节点为 null）
+        snapshots: timelineOf(entry).filter(n => Number.isInteger(n.floor)).map(n => ({ floor: n.floor, reason: n.reason, changed: n.changed })).reverse(),
       });
     }
     items.sort((a, b) => b.floor - a.floor || a.name.localeCompare(b.name, 'zh'));
     if (items.length) groups.push({ id, label: labelOf.get(id) || id, known: labelOf.has(id), items });
+  }
+
+  // 摘要：不在 objects 里（没有对象编号），按楼层编号列成单独一组；删掉的楼层上的摘要标出来
+  const sums = summariesOf(store);
+  if (sums.length) {
+    const items = sums.map(s => ({
+      id: `${SUMMARY_GROUP}\u0000${s.id}`, dex: '', collection: SUMMARY_GROUP, key: s.id,
+      name: `${s.gone ? '（楼层已删除）' : ''}${s.text.length > 24 ? `${s.text.slice(0, 24)}…` : s.text}`,
+      aliases: [], floor: s.floor, reason: 'note', active: null, gone: !!s.gone,
+      snapshots: [{ floor: s.floor, reason: 'note', changed: null }],
+    })).sort((a, b) => b.floor - a.floor || b.key.localeCompare(a.key));
+    groups.push({ id: SUMMARY_GROUP, label: '摘要', known: true, items });
   }
 
   const dex = [];
@@ -98,9 +132,9 @@ export function buildViewModel(input) {
     else if (strong && !cur.strong) cand.set(word, { target, strong, clash: false });
     else if (strong === cur.strong) cur.clash = true;
   };
-  for (const g of groups) for (const it of g.items) offer(it.key, { tab: 'archive', id: it.id, name: it.name }, true);
+  for (const g of groups) if (g.id !== SUMMARY_GROUP) for (const it of g.items) offer(it.key, { tab: 'archive', id: it.id, name: it.name }, true);
   for (const d of dexItems) offer(d.id, { tab: 'dex', id: d.id, name: d.name }, true);
-  for (const g of groups) for (const it of g.items) {
+  for (const g of groups) if (g.id !== SUMMARY_GROUP) for (const it of g.items) {
     for (const w of [it.name, ...it.aliases]) offer(w, { tab: 'archive', id: it.id, name: it.name }, false);
   }
   for (const d of dexItems) offer(d.name, { tab: 'dex', id: d.id, name: d.name }, false);
@@ -125,11 +159,20 @@ export function filterItems(items, query) {
     .some(s => typeof s === 'string' && s.toLowerCase().includes(q)));
 }
 
-/** 取某个对象的一份存档（副本）；floor 省略取最新 */
+/** 取某个对象在某一层的样子（副本）；floor 省略取最新。给的楼层不是它的节点时返回 null */
 export function getSnapshot(store, collection, key, floor) {
+  if (collection === SUMMARY_GROUP) {
+    const s = summariesOf(store).find(x => x.id === key);
+    if (!s || (floor !== undefined && floor !== null && floor !== s.floor)) return null;
+    const data = { 内容: s.text, 编号: s.id, 现在的楼层: s.floor };
+    if (s.uids.length) data.涉及对象 = s.uids.slice();
+    if (s.gone) data.说明 = '写这条摘要的那一层后来被删除了（删的是中间楼层）。摘要和那一层的存档变化都保留着。';
+    return { floor: s.floor, reason: 'note', data };
+  }
   const entry = isObj(store) && isObj(store.objects) && isObj(store.objects[collection]) ? store.objects[collection][key] : null;
-  const snaps = isObj(entry) && Array.isArray(entry.snapshots) ? entry.snapshots : [];
-  const snap = floor === undefined || floor === null ? snaps[snaps.length - 1] : snaps.find(s => s && s.floor === floor);
+  if (!isObj(entry)) return null;
+  if (floor !== undefined && floor !== null && !nodesOf(entry).some(n => n.floor === floor)) return null;
+  const snap = floor === undefined || floor === null ? latestOf(entry) : stateAt(entry, floor);
   return snap ? { floor: snap.floor, reason: snap.reason, data: clone(snap.data) } : null;
 }
 
@@ -140,7 +183,7 @@ export function getDexEntry(store, presetDex, id) {
   return isObj(e) ? clone(e) : null;
 }
 
-/** 取某一层的整库备份（副本） */
+/** 取某一层的备份（副本）：{ 集合id: { 编号: 最新的一份 } } */
 export function getBackupData(store, floor) {
   const b = (isObj(store) && Array.isArray(store.backups) ? store.backups : []).find(x => x && x.floor === floor);
   return b ? clone(b.data) : null;

@@ -108,7 +108,7 @@ export function validateConfig(raw, statData) {
   const { config, errors } = normalizeConfig(raw);
   const warnings = [];
   if (!config) return { ok: false, config: null, errors, warnings };
-  if (!config.collections.length) warnings.push('没有任何对象集合：插件只会做整库备份');
+  if (!config.collections.length) warnings.push('没有任何对象集合：插件不会存档任何东西（必须适配，见规格书 §9.20）');
   for (const col of config.collections) {
     const items = getPath(statData, col.path);
     if (items === undefined) { warnings.push(`「${col.path}」在当前变量库里不存在（可能还没出现过这类对象）`); continue; }

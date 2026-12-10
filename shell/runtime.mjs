@@ -59,6 +59,8 @@ export function recallBlock(body, mode) {
  *   writeStore(store): void    把仓库存回聊天变量
  *   getFloor(): number         正在处理的是第几层
  *   isUserFloor(): boolean     正在处理的这一层是不是用户发出的消息（不提供就当不是）
+ *   getFloorSig(floor): string 可选。某一层消息的标识（发送时间）；记下来，删了中间楼层时靠它认出删的是哪几层
+ *   getChatSigs(): string[]    可选。现在每一层消息的标识（下标就是楼层号）；不提供就照旧按剩下的楼层数回退
  *   getStat(): object|null     此刻的变量（生成前扫描用）
  *   getMessages(): string[]    最近几条消息的文字，旧的在前
  *   setPrompt(text): void      放进提示词；空字符串表示撤掉
@@ -108,7 +110,7 @@ export function createRuntime(host) {
       });
     },
 
-    /** 变量更新结束：存档被删的和离场满期的，把满期的移出变量，到间隔就整库备份 */
+    /** 变量更新结束：存档被删的和离场满期的，把满期的移出变量，到间隔就按编号做一次备份 */
     onUpdateEnded(variables, before) {
       return guard('存档时出错', () => {
         const config = host.getConfig();
@@ -119,7 +121,8 @@ export function createRuntime(host) {
         const prev = isObj(before) && isObj(before.stat_data) ? before.stat_data : {};
         const s = getStore();
         const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor() : false;
-        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser });
+        const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
+        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig });
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
@@ -147,14 +150,19 @@ export function createRuntime(host) {
       });
     },
 
-    /** 删楼之后：chatLength 是删完以后的楼层数，丢掉那之后的全部记录 */
+    /** 删楼之后：chatLength 是删完以后的楼层数。只删了末尾就丢掉那之后的记录；删了中间的就对齐楼层号并记下哪一段没了 */
     onDeleted(chatLength) {
       return guard('回退存档时出错', () => {
-        if (!host.getConfig() || !Number.isInteger(chatLength) || chatLength < 0) return null;
+        const config = host.getConfig();
+        if (!config || !Number.isInteger(chatLength) || chatLength < 0) return null;
         const s = getStore();
-        core.rollback(s, chatLength);
+        const sigs = typeof host.getChatSigs === 'function' ? host.getChatSigs() : null;
+        const r = core.reconcileFloors(s, sigs, chatLength, config);
         host.writeStore(s);
-        return { from: chatLength };
+        if (r.mode === 'middle' && r.deleted.length) {
+          host.log('warn', `中间楼层被删除：原来的第 ${r.deleted.join('、')} 层${r.summaries.length ? `，对应摘要 ${r.summaries.join('、')} 已标记` : ''}；之后的楼层号已对齐`);
+        }
+        return { from: chatLength, mode: r.mode, deleted: r.deleted, summaries: r.summaries };
       });
     },
 
@@ -182,5 +190,8 @@ export function createRuntime(host) {
 
     /** 记事现在各有多少条（没有记事的卡返回 null） */
     notes() { return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
+
+    /** 这段聊天里删掉过的中间楼层（最近的在后） */
+    gaps() { return guard('读取删楼记录时出错', () => (host.getConfig() ? getStore().gaps.map(g => ({ ...g })) : [])) || []; },
   };
 }

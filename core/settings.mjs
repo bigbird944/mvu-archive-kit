@@ -69,7 +69,7 @@ export const SETTING_NOTES = Object.freeze({
     label: '给没有 MVU 的卡装上变量结构',
     note: '可选，默认不装。只给原本没有 MVU 的卡装。安装从不改原卡：先让酒馆复制一份，只改副本，并给副本单独建一本世界书。会往副本里加入 MVU 本体、一套预设的变量结构、初始变量、更新规则和三条整理显示的正则；撤回时一起去掉。撤回、用备份还原只对本插件自己的副本开放。装好后要开新聊天才有变量，第一次打开需要联网加载 MVU。',
     options: [
-      { value: '', label: '不装', note: '保持原卡的样子，只用本插件的整库备份（第 0 档）。' },
+      { value: '', label: '不装', note: '保持原卡的样子。原卡没有编号、「活跃」开关、记事这三样时，本插件不会自动存档。' },
       // 预设清单只在 mvupreset.mjs 里维护一份；不能装的标 disabled，并在备注里写原因
       ...listMvuPresets().map(p => ({ value: p.id, label: p.label, note: (p.available ? p.note : `${p.note}（${p.blocked}）`) + (p.credit ? ` ${p.credit}` : ''), disabled: !p.available, shelved: p.shelved })),
     ],
@@ -185,7 +185,7 @@ export function resolveArchive(profile) {
   const defaultValue = hasCollections;
   const reason = hasCollections
     ? `这张卡有适配配置（${cfg.collections.length} 组对象），所以默认打开。`
-    : '这张卡没有适配配置，插件不知道角色、物品这些对象放在变量的哪里，所以默认关闭。手动打开的话只会定期给整个变量库做备份。';
+    : '这张卡没有适配配置，插件不知道角色、物品这些对象放在变量的哪里，所以默认关闭。没有适配时打开也不会存任何东西（必须先适配）。';
   const chosen = readSetting(cfg, 'archive');
   if (typeof chosen === 'boolean') return { enabled: chosen, source: 'user', defaultValue, hasCollections, reason: chosen === defaultValue ? reason : `你手动${chosen ? '打开' : '关闭'}了它。${reason}` };
   return { enabled: defaultValue, source: 'default', defaultValue, hasCollections, reason };

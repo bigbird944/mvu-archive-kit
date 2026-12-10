@@ -134,6 +134,9 @@ const runtime = createRuntime({
   },
   getFloor: () => ctx().chat.length - 1,
   isUserFloor: () => { const c = ctx().chat; const m = c[c.length - 1]; return !!(m && m.is_user); },
+  // 每层消息的标识：发送时间（酒馆存的是精确到毫秒的时间）+ 是谁发的。删了中间楼层时靠它认出删的是哪几层
+  getFloorSig: floor => messageSig(ctx().chat[floor]),
+  getChatSigs: () => ctx().chat.map(messageSig),
   getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
   // 1 = 插在聊天记录里（按深度）；深度 1 = 最后一条消息之前；不参与世界书扫描；0 = 系统身份
@@ -148,8 +151,16 @@ function describeArchiveStatus() {
   const n = runtime.notes();
   if (n) parts.push(`记事：摘要 ${n.summaries} 条（${n.unmerged} 条没合并）、总结 ${n.digests} 条、大总结 ${n.events} 条、未了结 ${n.open} 条`);
   if (s.merged) parts.push(`补回字段 ${s.merged} 个`);
-  if (s.backedUp) parts.push('做了一次整库备份');
-  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。`;
+  if (s.backedUp) parts.push('做了一次备份');
+  const gaps = runtime.gaps();
+  const gapNote = gaps.length
+    ? ` 注意：这段聊天里删掉过 ${gaps.length} 处中间楼层，最近一次是原来的第 ${gaps[gaps.length - 1].floors.join('、')} 层。那几层的存档变化保留着，摘要标为「楼层已删除」，可以在存档查看页的「摘要」里看到。`
+    : '';
+  return `最近一次（第 ${s.floor} 层）：${parts.join('，')}。${gapNote}`;
+}
+function messageSig(m) {
+  if (!m || m.send_date === undefined || m.send_date === null || m.send_date === '') return '';
+  return `${String(m.send_date)}|${m.is_user ? 'u' : 'a'}`;
 }
 
 async function panelLayout() {

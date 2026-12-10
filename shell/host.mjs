@@ -44,7 +44,7 @@ export function readStore(chatMetadata) {
   const vars = isObj(chatMetadata) && isObj(chatMetadata.variables) ? chatMetadata.variables : {};
   let raw = vars[STORE_KEY];
   if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = null; } }
-  return isObj(raw) ? clone(raw) : { version: 1, objects: {}, tracking: {}, backups: [], log: [], dex: {} };
+  return isObj(raw) ? clone(raw) : { version: 2, objects: {}, tracking: {}, backups: [], log: [], dex: {} };
 }
 
 /**
@@ -75,7 +75,7 @@ export function describeInspection(inspection) {
   const lines = [];
   const preset = inspection.installed && inspection.installed.mvuPreset;
   if (preset) lines.push(`这张卡装了本插件自带的预设「${preset}」。`);
-  else if (inspection.hasMvu) lines.push('这张卡自己带有 MVU 变量结构。要对它做存档管理需要一份适配配置；自动写配置的智能助手还没做，目前只能整库备份。');
+  else if (inspection.hasMvu) lines.push('这张卡自己带有 MVU 变量结构。要对它做存档管理需要先适配（编号、「活跃」开关、记事这三样）；给原生卡自动适配的功能还没做，现在不会自动存档。');
   else lines.push('这张卡没有 MVU 变量。可以在下面给它的副本装一套本插件自带的预设。');
   if (inspection.installed && !preset) lines.push('这张卡已经装过本插件的组件。');
   const sum = inspection.summary;

@@ -2,13 +2,16 @@
 // 纯逻辑：不碰 SillyTavern、不碰网络、不调用模型。外壳负责监听事件、读写变量、保存仓库。
 // 规格见 插件规格书.md。所有函数处理的 before / after / variables 都是 stat_data 本身。
 
+import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry, remapEntry } from './history.mjs';
+export { latestOf, stateAt, timelineOf } from './history.mjs';
+
 export const CORE_VERSION = '0.4.0';
 
 export const DEFAULTS = Object.freeze({
-  snapshotKeep: 3,     // 每个对象保留几份快照
+  checkpointEvery: 20, // 存档轨迹：只记改动的节点攒满几个就存一份整份（重算时最多往后叠这么多步）
   keepRounds: 3,       // 离场后在变量里再保留几层才移出
-  backupInterval: 20,  // 每隔几层给整个变量库做一次备份；0 表示关闭
-  backupKeep: 5,       // 保留几份整库备份
+  backupInterval: 20,  // 每隔几层做一次备份（按编号合并所有存档对象的最新一份）；0 表示关闭
+  backupKeep: 3,       // 保留几份备份
   logKeep: 200,
   recall: Object.freeze({ limit: 5, minNameLength: 2, maxChars: 600, mode: 'full', scanDepth: 2, caseSensitive: false }),
   lateRestore: 'absent', // 迟到读回：'absent' 只补插件自己移出的对象 / 'all' 被删除的也补 / 'off' 关闭
@@ -18,6 +21,8 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const isNonNegInt = v => Number.isInteger(v) && v >= 0;
 const UID_LIKE = /^[A-Za-z]{2,}[-_]?\d{3,}$/; // 形如 char00057 的编号，扫描时总是可以按编号命中
+/** 备份里放摘要的那一栏的名字（摘要没有对象编号，按楼层编号 id 合并） */
+export const SUMMARY_BACKUP_KEY = '记事·摘要';
 
 /** 把 source 里有、target 里缺的字段补进 target（逐层）；target 已有的值不动。返回是否补过东西。 */
 function fillMissing(target, source) {
@@ -183,7 +188,8 @@ export function normalizeConfig(raw) {
     version: 1,
     name: typeof raw.name === 'string' ? raw.name : '',
     collections,
-    snapshotKeep: Math.max(1, num(raw.snapshotKeep, DEFAULTS.snapshotKeep, 'snapshotKeep')),
+    // 旧配置里的 snapshotKeep（每个对象留几份快照）已作废：存档改成完整的轨迹，不再按份数删（规格书 §9.20）。写了也不报错
+    checkpointEvery: Math.max(1, num(raw.checkpointEvery, DEFAULTS.checkpointEvery, 'checkpointEvery')),
     backupInterval: num(raw.backupInterval, DEFAULTS.backupInterval, 'backupInterval'),
     backupKeep: Math.max(1, num(raw.backupKeep, DEFAULTS.backupKeep, 'backupKeep')),
     recall: {
@@ -235,26 +241,37 @@ function normalizeNotes(raw, errors) {
   return out;
 }
 
-/** 没有任何适配配置时使用：只做整库备份（第 0 档） */
+/**
+ * 一份没有任何对象集合的空配置。第 0 档（不适配、只做整库备份）已取消（规格书 §9.20）：
+ * 用它跑核心不会存任何东西，外壳在卡没有适配配置时也不启用自动存档。留着只为兼容旧调用。
+ */
 export function defaultConfig() {
   return normalizeConfig({ name: '未适配', collections: [] }).config;
 }
 
-/** 新建空仓库。仓库是普通对象，由外壳负责保存（建议存聊天变量）。 */
+/**
+ * 新建空仓库。仓库是普通对象，由外壳负责保存（存聊天变量）。
+ * objects{集合id}{键} = { name, aliases[], head, nodes[] }，轨迹的写法见 core/history.mjs。
+ */
 export function createStore() {
-  return { version: 1, objects: {}, tracking: {}, backups: [], log: [], dex: {}, stubs: {}, seen: {} };
+  return { version: 2, objects: {}, tracking: {}, backups: [], log: [], dex: {}, stubs: {}, seen: {} };
 }
 
 export function repairStore(store) {
   const s = isObj(store) ? store : {};
   if (!isObj(s.objects)) s.objects = {};
+  if (s.version !== 2) { // 旧仓库（每个对象几份整份快照）→ 轨迹：每份快照变成一个整份节点，数据不丢
+    for (const entries of Object.values(s.objects)) if (isObj(entries)) for (const entry of Object.values(entries)) migrateEntry(entry);
+  }
   if (!isObj(s.tracking)) s.tracking = {};
   if (!Array.isArray(s.backups)) s.backups = [];
   if (!Array.isArray(s.log)) s.log = [];
   if (!isObj(s.dex)) s.dex = {}; // 图鉴条目：{ name, keywords[], collection, floor, data }；生成逻辑在第二版
   if (!isObj(s.stubs)) s.stubs = {}; // 留桩：{ 集合id: { 键: 留桩时的楼层 } }
   if (!isObj(s.seen)) s.seen = {};   // { 集合id: { 键: 第一次见到它的楼层 } }
-  s.version = 1;
+  if (!isObj(s.floorSigs)) s.floorSigs = {}; // { 楼层: 那一层消息的标识 }：删了中间楼层时靠它认出删的是哪几层（reconcileFloors）
+  if (!Array.isArray(s.gaps)) s.gaps = [];   // 删掉过的中间楼层：[{ floors, at, summaries }]
+  s.version = 2;
   return s;
 }
 
@@ -271,8 +288,7 @@ export function rollback(store, floor) {
   repairStore(store);
   for (const [colId, entries] of Object.entries(store.objects)) {
     for (const [key, entry] of Object.entries(entries)) {
-      entry.snapshots = (entry.snapshots || []).filter(s => s.floor < floor);
-      if (!entry.snapshots.length) delete entries[key];
+      if (!isObj(entry) || !truncateEntry(entry, floor)) delete entries[key]; // 丢掉这一层及以后的节点，从整份存底重算最新的一份
     }
     if (!Object.keys(entries).length) delete store.objects[colId];
   }
@@ -293,11 +309,92 @@ export function rollback(store, floor) {
     for (const [key, since] of Object.entries(t)) if (since >= floor) delete t[key];
     if (!Object.keys(t).length) delete store.seen[colId];
   }
+  for (const f of Object.keys(store.floorSigs)) if (Number(f) >= floor) delete store.floorSigs[f];
   if (isObj(store.notes)) { // 记事（core/notes.mjs）：摘要和「合并到第几条」的记号一起回退
     if (Array.isArray(store.notes.summaries)) store.notes.summaries = store.notes.summaries.filter(x => x.floor < floor);
     if (Array.isArray(store.notes.marks)) store.notes.marks = store.notes.marks.filter(x => x.floor < floor);
   }
   return store;
+}
+
+/**
+ * 删楼以后对齐楼层号。酒馆删掉中间某一层时，后面的消息整体往前挪，楼层号都变了；只按「剩下几层」回退会删错东西。
+ * 做法：每次变量更新结束时记下那一层消息的标识（floorSigs），删楼后拿现在每一层的标识去对：
+ * - 对不上的就是被删的。只删了末尾（被删的都在最后一个还在的楼层之后）：照旧回退，和以前一样。
+ * - 删了中间的：末尾被删的照旧回退；中间被删的那几层，存档里的变化**不丢**（后面楼层的变量本来就带着这些变化），
+ *   挪到它前面最近一个还在的楼层上；那几层的摘要标记为「楼层已删除」；之后所有楼层号换成新的；记一条 gaps 说明哪一段没了。
+ * 没有记过标识的旧仓库：照旧按剩下的楼层数回退。
+ * @param sigs        删完以后每一层消息的标识（下标就是楼层号）
+ * @param chatLength  删完以后的楼层数
+ * @returns {{ mode: 'tail'|'middle', deleted: number[], summaries: string[], at?: number }}
+ */
+export function reconcileFloors(store, sigs, chatLength, config) {
+  repairStore(store);
+  const recorded = Object.entries(store.floorSigs).map(([f, s]) => [Number(f), s])
+    .filter(([f, s]) => isNonNegInt(f) && typeof s === 'string' && s).sort((a, b) => a[0] - b[0]);
+  const tail = () => { rollback(store, chatLength); return { mode: 'tail', deleted: [], summaries: [] }; };
+  if (!recorded.length || !Array.isArray(sigs)) return tail();
+  const where = new Map();
+  sigs.forEach((s, i) => { if (typeof s === 'string' && s && !where.has(s)) where.set(s, i); });
+  const surv = [];
+  const gone = [];
+  for (const [f, s] of recorded) { const n = where.get(s); if (n === undefined) gone.push(f); else surv.push([f, n]); }
+  if (surv.some(([, n], i) => i > 0 && n <= surv[i - 1][1])) return tail(); // 先后乱了：认不准，照旧
+  const maxSurv = surv.length ? surv[surv.length - 1][0] : -1;
+  const middle = gone.filter(f => f < maxSurv);
+  if (!middle.length && surv.every(([f, n]) => f === n)) return tail();
+
+  rollback(store, maxSurv + 1); // 末尾被删的照旧撤销
+  const survMap = new Map(surv);
+  const goneSet = new Set(middle);
+  const map = x => {
+    if (survMap.has(x)) return survMap.get(x);
+    let base = null;
+    let next = null;
+    for (const p of surv) { if (p[0] < x) base = p; else { next = p; break; } }
+    if (goneSet.has(x)) return base ? base[1] : 0; // 被删的：挪到前面最近一个还在的楼层
+    const guess = base ? base[1] + (x - base[0]) : x; // 没记过标识的：跟着前面最近一层平移
+    return Math.max(base ? base[1] : 0, next ? Math.min(guess, next[1]) : guess);
+  };
+  const mapRec = obj => { if (isObj(obj)) for (const [k, v] of Object.entries(obj)) if (isNonNegInt(v)) obj[k] = map(v); };
+  const dedupeByFloor = list => { // 换完同一层有几条时留最后一条
+    const out = [];
+    for (const x of list) { if (out.length && out[out.length - 1].floor === x.floor) out[out.length - 1] = x; else out.push(x); }
+    return out;
+  };
+
+  for (const entries of Object.values(store.objects)) {
+    if (isObj(entries)) for (const entry of Object.values(entries)) if (isObj(entry)) remapEntry(entry, map, config ? config.checkpointEvery : DEFAULTS.checkpointEvery);
+  }
+  for (const t of Object.values(store.tracking)) mapRec(t);
+  for (const t of Object.values(store.stubs)) mapRec(t);
+  for (const t of Object.values(store.seen)) mapRec(t);
+  store.backups = dedupeByFloor(store.backups.map(b => ({ ...b, floor: map(b.floor) })));
+  for (const l of store.log) if (isObj(l) && isNonNegInt(l.floor)) l.floor = map(l.floor);
+  for (const e of Object.values(store.dex)) if (isObj(e) && isNonNegInt(e.floor)) e.floor = map(e.floor);
+
+  const goneSummaries = [];
+  if (isObj(store.notes)) {
+    if (Array.isArray(store.notes.summaries)) for (const s of store.notes.summaries) {
+      if (!isObj(s) || !isNonNegInt(s.floor)) continue;
+      if (goneSet.has(s.floor)) { s.gone = true; if (s.id) goneSummaries.push(s.id); }
+      s.floor = map(s.floor);
+    }
+    if (Array.isArray(store.notes.marks)) store.notes.marks = dedupeByFloor(store.notes.marks.map(m => ({ ...m, floor: map(m.floor) })));
+    // 之后新摘要的编号接着原来的楼层往下排，所以编号断开的地方就是删掉的那一段
+    store.notes.offset = (isNonNegInt(store.notes.offset) ? store.notes.offset : 0) + (surv.length ? maxSurv - survMap.get(maxSurv) : 0);
+  }
+  store.floorSigs = Object.fromEntries(surv.map(([f, n]) => [n, store.floorSigs[f]]));
+
+  const result = { mode: 'middle', deleted: middle, summaries: goneSummaries };
+  if (middle.length) {
+    result.at = map(middle[0]);
+    store.gaps.push({ floors: middle.slice(), at: result.at, summaries: goneSummaries.slice() });
+    if (store.gaps.length > 20) store.gaps.splice(0, store.gaps.length - 20);
+    addLog(store, result.at, 'warn', `中间楼层被删除：原来的第 ${middle.join('、')} 层` +
+      (goneSummaries.length ? `，对应的摘要 ${goneSummaries.join('、')} 已标记为「楼层已删除」` : '') + '；之后的楼层号已对齐');
+  }
+  return result;
 }
 
 function isAbsent(col, item) {
@@ -308,7 +405,7 @@ function isAbsent(col, item) {
 
 function saveSnapshot(store, config, col, key, data, floor, reason) {
   const entries = (store.objects[col.id] ||= {});
-  const entry = (entries[key] ||= { name: '', aliases: [], snapshots: [] });
+  const entry = (entries[key] ||= { name: '', aliases: [], nodes: [] });
   const seen = ((store.seen ||= {})[col.id] ||= {}); // 第一次见到这个对象是在第几层（大总结找事件起点用）
   if (!(key in seen)) seen[key] = floor;
   if (isObj(data)) {
@@ -325,13 +422,8 @@ function saveSnapshot(store, config, col, key, data, floor, reason) {
       entry.aliases = Array.from(new Set(all)).filter(a => a !== entry.name);
     }
   } else if (!entry.name) entry.name = key;
-  // 「live」是对象还在变量里时的最新一份，每个对象只留一份、总在最后；对象离开变量时，它被离开时那一份顶替
-  entry.snapshots = entry.snapshots.filter(s => s.floor !== floor && s.reason !== 'live');
-  entry.snapshots.push({ floor, reason, data: clone(data) });
-  entry.snapshots.sort((a, b) => a.floor - b.floor);
-  if (entry.snapshots.length > config.snapshotKeep) {
-    entry.snapshots.splice(0, entry.snapshots.length - config.snapshotKeep);
-  }
+  // 轨迹上记一个节点：live（还在变量里时的变化）只记改了哪几项；离场、删除、投递口这些关键时刻存整份
+  return recordNode(entry, { floor, reason, data, forceFull: reason !== 'live', checkpointEvery: config.checkpointEvery });
 }
 
 /** 这个对象现在是不是只剩一个「桩」（真正的数据在仓库里） */
@@ -368,18 +460,20 @@ function collectOwned(config, lookup, rootKey) {
  * 变量更新结束后调用。
  * - 被删掉的对象：先把删除前的数据存进仓库
  * - 离场满 keepRounds 层的对象：连同它持有的对象一起存档，并列入 evict（由外壳从变量里移除）
- * - 到达备份间隔：给整个变量库做一份备份
+ * - 到达备份间隔：把所有存档对象的最新一份按编号合进上一份备份，存成新的一份
  * - 迟到读回：有存档的对象在变量里重新出现（或桩被改动、解除离场）时，把存档里有、变量里缺的字段补回去，列入 merge
  * - 留桩：集合设置了 stubFields 时，移出不是删除，而是只留这几个字段（evict 项带 stub）
  * - 每轮全量存档（config.mirror）：变量里的每个对象，新出现的整份存下，有变化的换成最新的（原因记为 live）
  * - 投递口（集合的 inbox）：里面的对象存档后立刻移出
  * @param isUser  正在处理的是不是用户发出的那一层；config.sweep 为 user 时，只在这种楼层移出离场的对象
+ * @param sig     这一层消息的标识（外壳给，例如发送时间）；记下来，删了中间楼层时用来认出删的是哪几层
  * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean, mirrored: number }}
  */
-export function onUpdateEnded({ store, config, before, after, floor, isUser = false }) {
+export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '' }) {
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
   repairStore(store);
   rollback(store, floor);
+  if (typeof sig === 'string' && sig) store.floorSigs[floor] = sig;
   const result = { archived: [], evict: [], merge: [], backedUp: false, mirrored: 0 };
   const evicted = new Set();
 
@@ -415,6 +509,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     }
 
     for (const [key, rawItem] of Object.entries(aItems)) {
+      if (evicted.has(`${col.id}\u0000${key}`)) continue; // 已经跟着主人一起存档移出了，不能再记成「还在变量里」
       let item = rawItem;
       const snap = latest(store.objects[col.id] && store.objects[col.id][key]);
       const stub = isStub(store, col, key);
@@ -432,13 +527,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
           result.merge.push({ collection: col.id, path: col.path, key, floor: snap.floor, data: merged });
         }
       }
-      if (config.mirror) {
-        const now = latest(store.objects[col.id] && store.objects[col.id][key]);
-        if (!now || now.reason !== 'live' || JSON.stringify(now.data) !== JSON.stringify(item)) {
-          saveSnapshot(store, config, col, key, item, floor, 'live');
-          result.mirrored++;
-        }
-      }
+      if (config.mirror && saveSnapshot(store, config, col, key, item, floor, 'live')) result.mirrored++;
       if (!isAbsent(col, item)) { delete tracking[key]; continue; }
       if (!(key in tracking)) tracking[key] = floor;
       // 一轮 = 用户一层 + 回复一层，所以按「用户发出时」清的时候，缓冲几轮要乘 2
@@ -477,10 +566,25 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     if (!Object.keys(tracking).length) delete store.tracking[col.id];
   }
 
-  if (config.backupInterval > 0 && floor > 0 && floor % config.backupInterval === 0 && isObj(after)) {
-    store.backups.push({ floor, data: clone(after) });
-    if (store.backups.length > config.backupKeep) store.backups.splice(0, store.backups.length - config.backupKeep);
-    result.backedUp = true;
+  // 备份：只备份存档里的对象，按编号合并——从上一份备份出发，已有的编号换成最新的，没有的直接写进去（规格书 §9.20）
+  if (config.backupInterval > 0 && floor > 0 && floor % config.backupInterval === 0) {
+    const prev = store.backups[store.backups.length - 1];
+    const data = prev && isObj(prev.data) ? clone(prev.data) : {};
+    for (const [colId, entries] of Object.entries(store.objects)) {
+      if (!isObj(entries)) continue;
+      for (const [key, entry] of Object.entries(entries)) {
+        const now = latestOf(entry);
+        if (now) (data[colId] ||= {})[key] = clone(now.data);
+      }
+    }
+    // 摘要没有对象编号，按它的楼层编号（id）合并进来
+    const sums = isObj(store.notes) && Array.isArray(store.notes.summaries) ? store.notes.summaries : [];
+    for (const s of sums) if (isObj(s) && typeof s.id === 'string' && s.id) (data[SUMMARY_BACKUP_KEY] ||= {})[s.id] = clone(s);
+    if (Object.keys(data).length) { // 还没有任何存档对象时不做空备份
+      store.backups.push({ floor, data });
+      if (store.backups.length > config.backupKeep) store.backups.splice(0, store.backups.length - config.backupKeep);
+      result.backedUp = true;
+    }
   }
   if (result.merge.length) {
     addLog(store, floor, 'info', `迟到读回 ${result.merge.length} 个对象：` +
@@ -518,9 +622,17 @@ export function applyMerges(variables, merge) {
   return n;
 }
 
-function latest(entry) {
-  const s = entry && entry.snapshots;
-  return s && s.length ? s[s.length - 1] : null;
+const latest = latestOf; // 最新的一份：{ floor, reason, data }，data 是仓库里的 head 本身，要改先复制
+
+/**
+ * 改写某个对象最新那个节点的内容（会修改仓库）。给插件自己补字段用，例如大总结的「关联对象」。
+ * 同一层只留最后一次，所以这等于把那一层重新记一遍，并存成整份。
+ */
+export function amendLatest(store, collection, key, data) {
+  const entry = store && store.objects && store.objects[collection] && store.objects[collection][key];
+  const now = latestOf(entry);
+  if (!now) return false;
+  return recordNode(entry, { floor: now.floor, reason: now.reason, data, forceFull: true });
 }
 
 /** 从更新指令的路径里认出它指向哪个集合的哪个对象 */
@@ -613,12 +725,18 @@ export function listArchived(store, config, variables) {
   return out;
 }
 
-/** 读取某个对象的存档；floor 省略时取最新一份 */
+/** 读取某个对象的存档：floor 省略时取最新一份，给了就是「到第 floor 层为止」的样子（从整份存底往后叠出来） */
 export function getArchived(store, collection, key, floor) {
   const entry = store && store.objects && store.objects[collection] && store.objects[collection][key];
   if (!entry) return null;
-  const snap = floor === undefined ? latest(entry) : (entry.snapshots || []).find(s => s.floor === floor);
-  return snap ? { floor: snap.floor, reason: snap.reason, name: entry.name, aliases: entry.aliases.slice(), data: clone(snap.data) } : null;
+  const snap = floor === undefined ? latest(entry) : stateAt(entry, floor);
+  return snap ? { floor: snap.floor, reason: snap.reason, name: entry.name, aliases: (entry.aliases || []).slice(), data: clone(snap.data) } : null;
+}
+
+/** 某个对象的时间线：每个节点在第几层、为什么记、改了哪几项 */
+export function getTimeline(store, collection, key) {
+  const entry = store && store.objects && store.objects[collection] && store.objects[collection][key];
+  return entry ? timelineOf(entry) : [];
 }
 
 export function listBackups(store) {

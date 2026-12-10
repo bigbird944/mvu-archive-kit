@@ -51,9 +51,8 @@
       "uidPrefix": "open"
     }
   ],
-  "snapshotKeep": 3,
   "backupInterval": 20,
-  "backupKeep": 5,
+  "backupKeep": 3,
   "recall": {
     "limit": 5,
     "minNameLength": 2,

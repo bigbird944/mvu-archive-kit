@@ -10,21 +10,37 @@
 //   固定：较早的摘要（跳过最近 skipRecent 条，再往前 showSummaries 条）+ 最新 showDigests 条总结 + 最新 showEvents 条大总结（简版）
 //   按需：最近的消息里提到了某个对象或某件事 → 相关的旧摘要（最多 recallSummaries 条）、旧总结（最多 recallDigests 条）、旧大总结（不限）
 //
-// 纯逻辑，不碰酒馆。仓库里多一块 notes = { summaries: [{ floor, text, uids }], marks: [{ floor, count }] }；
+// 纯逻辑，不碰酒馆。仓库里多一块 notes = { summaries: [{ id, floor, text, uids, gone? }], marks: [{ floor, count }], offset }；
 // marks 记「第几层写了一条总结，那时已有多少条摘要」，最后一个 mark 的 count 就是已经合并到第几条。回退由 core.rollback 一起做。
+// 摘要按楼层编号：id = f + 写它的那一层在「原来的楼层顺序」里的号（f00042；同一层有两条时第二条是 f00042-2）。
+// 删了中间楼层以后，楼层号会变，编号不变（offset 记着已经往前挪了几层）；那几层的摘要标 gone，编号断开的地方就是删掉的那一段。
 
-import { getPath, repairStore, makeMatcher } from './core.mjs';
+import { getPath, repairStore, makeMatcher, latestOf, amendLatest } from './core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = v => (typeof v === 'string' ? v : '');
 const list = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x) : []);
-const last = entry => { const s = entry && entry.snapshots; return s && s.length ? s[s.length - 1] : null; };
+const last = latestOf; // 存档里最新的一份 { floor, reason, data }
+
+/** 摘要的编号：楼层号补到 5 位，前面加 f；已经用过就接 -2、-3 */
+export function summaryId(floor, taken) {
+  const base = `f${String(floor).padStart(5, '0')}`;
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
+}
 
 export function repairNotes(store) {
   repairStore(store);
   if (!isObj(store.notes)) store.notes = {};
   if (!Array.isArray(store.notes.summaries)) store.notes.summaries = [];
   if (!Array.isArray(store.notes.marks)) store.notes.marks = [];
+  if (!Number.isInteger(store.notes.offset) || store.notes.offset < 0) store.notes.offset = 0;
+  if (store.notes.summaries.some(s => isObj(s) && !s.id)) { // 旧仓库的摘要没有编号：按它所在的楼层补上
+    const taken = new Set(store.notes.summaries.map(s => isObj(s) && s.id).filter(Boolean));
+    for (const s of store.notes.summaries) if (isObj(s) && !s.id) { s.id = summaryId(s.floor, taken); taken.add(s.id); }
+  }
   return store.notes;
 }
 
@@ -51,8 +67,11 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
   const box = getPath(stat, nc.path);
   const incoming = isObj(box) ? list(box[nc.summary]) : [];
   const uids = Array.from(new Set(list(touched)));
+  const taken = new Set(notes.summaries.map(s => s && s.id).filter(Boolean));
   for (const text of incoming) {
-    notes.summaries.push({ floor, text, uids });
+    const id = summaryId(floor + notes.offset, taken);
+    taken.add(id);
+    notes.summaries.push({ id, floor, text, uids });
     out.added++;
   }
   if (isObj(box) && Array.isArray(box[nc.summary]) && box[nc.summary].length) box[nc.summary] = [];
@@ -72,11 +91,13 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
         const seen = from && store.seen && store.seen[nc.open] ? store.seen[nc.open][from] : undefined;
         const start = Number.isInteger(seen) ? seen : null;
         if (start !== null) {
-          const key = new Set(list(snap.data.关键对象));
+          const data = JSON.parse(JSON.stringify(snap.data));
+          const key = new Set(list(data.关键对象));
           const related = new Set();
           for (const s of notes.summaries) if (s.floor >= start) for (const u of s.uids || []) if (!key.has(u) && u !== a.key && u !== from) related.add(u);
-          snap.data.关联对象 = Array.from(new Set([...list(snap.data.关联对象), ...related]));
-          snap.data.起止 = [start, floor];
+          data.关联对象 = Array.from(new Set([...list(data.关联对象), ...related]));
+          data.起止 = [start, floor];
+          amendLatest(store, nc.event, a.key, data); // 改的是存档轨迹上这一层的节点，head 跟着一起换
         }
       }
     }

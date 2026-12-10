@@ -1,5 +1,5 @@
 // MVU 变量库管理插件 · 查看页界面（v0.4）
-// 只读页面：给玩家看存档、图鉴、整库备份。不接收 MVU 变量，页面上没有任何会改数据的按钮。
+// 只读页面：给玩家看存档、图鉴、备份。不接收 MVU 变量，页面上没有任何会改数据的按钮。
 // 所有数据都用 textContent 写进页面，不拼 HTML（存档内容来自模型输出，不能当代码执行）。
 // v0.4 新增：跳转（点对象名字或编号直接打开对应条目）、弹窗（窄屏下条目以弹层打开；另可整页用弹窗打开）。
 
@@ -10,7 +10,7 @@ import {
 const TABS = [
   { id: 'archive', label: '存档' },
   { id: 'dex', label: '图鉴' },
-  { id: 'backup', label: '整库备份' },
+  { id: 'backup', label: '备份' },
 ];
 
 function el(tag, cls, txt) {
@@ -196,14 +196,14 @@ export function mountViewer(container, opts = {}) {
     if (!vm.archive.total) {
       empty(listPane, '还没有存档', vm.adapted
         ? '对象被删除、或离场一段时间后，会自动存到这里。'
-        : '这张卡还没有适配配置，目前只做整库备份。');
+        : '这张卡还没有适配，不会自动存档。');
     } else if (!groups.length) empty(listPane, '没有找到', `没有名字或编号里带「${state.query}」的存档。`);
     for (const g of groups) {
       const sec = el('div', 'mvk-group');
       sec.append(el('h3', 'mvk-group-title', `${g.label} · ${g.items.length}`));
       for (const it of g.items) {
         sec.append(listButton(it.id, it.name,
-          `第 ${it.floor} 层${it.snapshots.length > 1 ? ` · 共 ${it.snapshots.length} 份` : ''}`,
+          `第 ${it.floor} 层${it.snapshots.length > 1 ? ` · 记了 ${it.snapshots.length} 次` : ''}`,
           it.active === true ? '已读回' : ''));
       }
       listPane.append(sec);
@@ -281,14 +281,14 @@ export function mountViewer(container, opts = {}) {
   }
 
   function renderBackup(vm, ctx) {
-    if (!vm.backups.length) empty(listPane, '还没有整库备份', '每隔一段楼层会自动把整个变量库拷贝一份放在这里。');
+    if (!vm.backups.length) empty(listPane, '还没有备份', '每隔一段楼层会把所有存档对象的最新一份按编号合并备份一次，只留最近 3 份。');
     for (const b of vm.backups) listPane.append(listButton(b.floor, `第 ${b.floor} 层`, `${b.sections} 个分区`, ''));
     const sel = vm.backups.find(b => b.floor === state.selected.backup);
     if (!sel) { if (vm.backups.length) empty(detailPane, '选一份备份查看', '在列表里点楼层。'); return; }
     detailPane.append(detailBar());
     const h = el('header', 'mvk-detail-head');
-    h.append(el('h2', 'mvk-detail-name', `第 ${sel.floor} 层的整库备份`));
-    h.append(el('p', 'mvk-detail-meta', '当时整个变量库的样子。这里只能看，恢复功能由插件设置页提供。'));
+    h.append(el('h2', 'mvk-detail-name', `第 ${sel.floor} 层的备份`));
+    h.append(el('p', 'mvk-detail-meta', '当时所有存档对象的最新一份（按编号合并）。这里只能看，恢复功能由插件设置页提供。'));
     detailPane.append(h, renderNode(describeValue(getBackupData(data.store, sel.floor)), 0, ctx));
   }
 
