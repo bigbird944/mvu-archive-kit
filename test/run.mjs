@@ -326,6 +326,7 @@ await test('打开聊天时：仓库比聊天多出来的那一段回退掉（�
   h.host.getChatSigs = () => ['m0', 'm1', 'm2', 'm3'];
   h.rt.reload();
   const writes = h.writes;
+  eq(h.rt.open(), { from: 4, to: 6 }, '换聊天后马上读一次仓库就对齐（不等下一次生成，查看页一打开就是对齐以后的）');
   h.rt.notes();
   eq([h.rt.status().aligned, h.writes - writes, core.getArchived(h.saved, '角色', '艾莉娅').data.好感], [{ from: 4, to: 6 }, 1, 33], '分支开在第 3 层：回退第 4–6 层并存回去，存档里是第 3 层的样子');
   ok(h.logs.some(l => l.startsWith('info:这段聊天的存档记到了第 6 层，聊天只有 4 层')), '记一条日志');

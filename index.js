@@ -801,7 +801,7 @@ function start() {
   globalThis[INTERCEPTOR] = interceptGeneration;
   const t = ctx().eventTypes || {};
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
-  on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); clearTimeout(repairTimer); repairer.reset(); });
+  on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); runtime.open(); clearTimeout(repairTimer); repairer.reset(); });
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
   on(MVU_COMMAND_PARSED, (variables, commands) => { runtime.onCommandParsed(variables, commands); });
   on(MVU_UPDATE_ENDED, (variables, before) => {

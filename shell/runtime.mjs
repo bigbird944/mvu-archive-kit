@@ -264,6 +264,12 @@ export function createRuntime(host) {
     /** 最近一次干了什么（给控制台显示） */
     status() { return { ...last, staleFloor, aligned }; },
 
+    /**
+     * 打开了一段聊天（换聊天之后，在 reload 之后调）：马上读一次仓库，仓库比聊天多出来的那段（分支、检查点抄过来的）当场回退掉。
+     * 不等到下一次生成才读，这样查看页、控制台一打开看到的就是对齐以后的。自动存档关着时不碰仓库。
+     */
+    open() { return guard('读取存档时出错', () => { if (!host.getConfig()) return null; getStore(); return aligned; }); },
+
     /** 记事现在各有多少条（没有记事的卡返回 null） */
     notes() { return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
 
