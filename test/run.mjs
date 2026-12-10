@@ -2485,7 +2485,7 @@ await test('MVU 预设「仅记录」：只有记事四件套；三套预设的�
     const cur = mvu.buildMvuComponents(id, readPreset(id)).components.entries.find(e => e.comment === '[存档插件]当前变量');
     ok(cur.content.startsWith(mvu.VARIABLE_LIST) && cur.content.endsWith(mvu.CONSISTENCY_NOTE) && !/\[mvu_(update|plot)\]/.test(cur.comment), `「${id}」的「当前变量」后面跟着防编造的约束，条目名里没有只发给一个模型的记号`);
   }
-  for (const must of ['<记事>', '<存档资料>', '不要编', '只写大意', '记不清', '一字不差']) ok(mvu.CONSISTENCY_NOTE.includes(must), `防编造的约束写明：${must}`);
+  for (const must of ['<记事>', '<存档资料>', '不要编', '只写大意', '记不清', '一字不差', '以事情发生那一层的记录为准', '复述那几层记下的说法不算数']) ok(mvu.CONSISTENCY_NOTE.includes(must), `防编造的约束写明：${must}`);
   ok(record.includes('只记「谁向谁说起了哪件事」') && record.includes('以 <记事> 里当时的记录为准'), '记事规则写明：只是复述旧事的一轮，摘要不把复述的原话再抄一遍');
   for (const must of ['每轮在末尾追加一条', '不超过 200 字', '照抄原话', '本轮请写一条总结', '/记事/总结/新#1', '/记事/大总结/新#1', '/记事/未了结/新#1', '同一件事只写一次', '<记事>',
     '是不是已经记着这件事', '以那边为准', '不写可能性、不写预测', '也不要为了了结它而安排剧情', '活跃 改成 false']) ok(record.includes(must), `记事规则写明：${must}`);
