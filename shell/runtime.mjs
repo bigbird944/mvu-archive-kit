@@ -19,6 +19,7 @@ import { assignUids, commandTarget } from '../core/uid.mjs';
 import { collectNotes, buildNotesBlock, notesStatus } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, DEX_HEAD } from '../core/dex.mjs';
+import { evolutionForMessage } from '../core/evolve.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -205,10 +206,16 @@ export function createRuntime(host) {
       ? formatDex(pickDex({ store: getStore(), config, card: getCard(), variables, text }), config)
       : { text: '', tokens: 0, over: false };
     if (dex.over) host.log('warn', `这一轮放进提示词的图鉴估算有 ${dex.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
-    const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text, dex.text].filter(Boolean).join('\n\n');
+    // 演变史（§9.28.4）：只认玩家这一轮刚发的那条消息（最后一层是玩家发的）里的「【演变史：编号 名称】」
+    const userText = typeof host.isUserFloor === 'function' && host.isUserFloor() ? String(messages[messages.length - 1] || '') : '';
+    const evo = userText ? evolutionForMessage({ store: getStore(), config, text: userText }) : { text: '', keys: [], missing: [] };
+    if (evo.keys.length) host.log('info', `玩家要了演变史：${evo.keys.join('、')}（估算 ${evo.tokens} token）`);
+    if (evo.missing.length) host.log('warn', `演变史：存档里没有 ${evo.missing.join('、')}，没放`);
+    if (evo.over) host.log('warn', `这一轮的演变史估算有 ${evo.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
+    const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text, dex.text, evo.text].filter(Boolean).join('\n\n');
     last.recalled = items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
-    return { recalled: items.length, text: block, notes, dex };
+    return { recalled: items.length, text: block, notes, dex, evo };
   };
 
   /**

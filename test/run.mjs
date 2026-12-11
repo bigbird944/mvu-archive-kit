@@ -23,6 +23,7 @@ import * as notesMod from '../core/notes.mjs';
 import * as repairCore from '../core/repair.mjs';
 import * as repairShell from '../shell/repair.mjs';
 import * as dex from '../core/dex.mjs';
+import * as evolve from '../core/evolve.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -2489,6 +2490,35 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   h.messages = ['还记得码头账本案吗？'];
   ok(h.rt.onGenerate().text.includes('码头账本案（evt00001）｜'), '提到事件名字：照样调出');
   h.config = config;
+
+  // 演变史（§9.28.4）：用这段聊天拼灰衣人、艾莉娅的经历
+  const ev2 = evolve.buildEvolution({ store: h.saved, config, key: 'char00002' });
+  eq([ev2.collection, ev2.name, ev2.summaries.map(s => s.floor), ev2.events.map(e => e.key), ev2.digests.length, ev2.latest.reason],
+    ['角色', '灰衣人', [2, 6, 8, 40], ['evt00001'], 1, 'absent'],
+    '灰衣人：贴着编号的 3 条 + 文字里写到他的第 40 层；他在码头账本案的关联对象里；那条总结合并的摘要里有他；最新存档是离场');
+  ok(ev2.changes.some(c => /位置 .+→别处/.test(c.text)) && ev2.changes[ev2.changes.length - 1].text.includes('离场'), '变量变化每个节点一句话：「位置 甲→乙」，最后一条是离场');
+  const ev2s = evolve.buildEvolution({ store: h.saved, config, key: 'char00002', limit: 2 });
+  eq([ev2s.summaries.map(s => s.floor), ev2s.summariesTotal, ev2s.summariesCovered], [[2, 6], 4, 2], '超过上限：都已被总结合并，名额给登场那几层（最早的），没放的记着已由总结代替');
+  const ev1 = evolve.buildEvolution({ store: h.saved, config, key: 'char00001' });
+  const sumFloors = ev1.summaries.map(s => s.floor);
+  eq([ev1.summaries.length, sumFloors[sumFloors.length - 1], ev1.summariesTotal > 30], [30, 90, true], '常驻的艾莉娅超过 30 条：放满 30 条，没合并的（最新到第 90 层）全在');
+  ok(sumFloors.every((f, i) => !i || f > sumFloors[i - 1]) && sumFloors[0] < 42, '剩下的名额给登场那几层；按楼层从早到晚');
+  eq(evolve.buildEvolution({ store: h.saved, config, key: 'char09999' }), null, '仓库里没有：null');
+  eq(evolve.evolveKeysIn('【演变史:char00002】和【演变史：char00001 艾莉娅】还有【演变史：char00002 灰衣人】'), ['char00002', 'char00001'], '半角冒号也认，去重');
+  eq(evolve.evolveTrigger('char00002', '灰衣人'), '【演变史：char00002 灰衣人】', '按钮写进输入框的样子');
+  h.user = true;
+  h.messages = ['老周笑了笑。', '【演变史：char00002 灰衣人】他后来去了哪？'];
+  const withEvo = h.rt.onGenerate().text;
+  ok(withEvo.includes('<演变史>') && withEvo.includes('【灰衣人（char00002）】') && withEvo.includes('第 40 层｜艾莉娅说那个灰衣人左手少一根指头') && withEvo.indexOf('<演变史>') > withEvo.indexOf('</记事>'),
+    '玩家刚发的消息里有触发词：这一轮放进 <演变史>，接在记事后面');
+  h.messages = ['【演变史：char00002 灰衣人】他后来去了哪？', '模型的回复。'];
+  h.user = false;
+  ok(!String(h.rt.onGenerate().text).includes('<演变史>'), '触发词只在前一条消息里、最后一层是模型的回复：不放（只认玩家这一轮刚发的）');
+  h.user = true;
+  h.messages = ['【演变史：char09999 没这个人】'];
+  h.rt.onGenerate();
+  ok(h.logs.some(l => l.startsWith('warn:演变史：存档里没有 char09999')), '存档里没有的编号：提醒');
+  h.user = false;
 });
 
 await test('自动存档：回复里写了变量更新、变量却没变时认得出来（更新块格式坏了，MVU 没执行）', () => {
