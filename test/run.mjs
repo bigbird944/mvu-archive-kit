@@ -3666,6 +3666,23 @@ await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核�
     eq(calls.notes.filter(t => t.startsWith('error')), [], '过程中没有报错');
     page.destroy();
     eq(box.children.length, 0, '收走');
+
+    // 自动存档关着（有配置、没打开）：这段聊天的只能看，这张卡通用的照常能改（12-12 实机发现：原来看着能改，点保存说「没有具名图鉴」）
+    const box2 = mk('div');
+    const lockedHost = { ...hostApi, load: () => ({ store, config, card, backup, schema: null, stat: s, active: false }), edit(fn) { calls.edit++; return fn(core.createStore(), null, card) || {}; } };
+    const page2 = dexPage.mountDexPage(box2, lockedHost);
+    const all2 = () => all(box2);
+    ok(all2().some(n => n.className === 'mvk-note mvk-dex-state' && String(n.textContent).startsWith('这张卡没开自动存档：这段聊天的图鉴') && !n.hidden), '上面写明这段聊天的只能看');
+    eq(all2().filter(n => n.className === 'mvk-dex-pick').length, 0, '不给勾选做模板');
+    page2.open('char00002');
+    const btn2 = label => all2().find(n => n.tag === 'button' && n.textContent === label && !n.hidden);
+    ok(!btn2('保存修改') && !btn2('用现在的样子刷新') && !btn2('让模型校正') && btn2('看演变史') && btn2('去存档里看'), '这段聊天的具名：没有保存、刷新、校正，能看演变史、去存档');
+    ok(all2().filter(n => n.tag === 'input' || n.tag === 'textarea').every(n => n.disabled || n.className === 'mvk-search'), '表单锁住');
+    page2.open('card:人/老王');
+    const edits = calls.edit;
+    btn2('保存修改').fire('click');
+    eq(calls.edit, edits + 1, '这张卡通用的照常能保存');
+    page2.destroy();
   } finally {
     globalThis.document = savedDoc;
   }

@@ -249,7 +249,8 @@ export function mountDexPage(container, host) {
   root.setAttribute('aria-label', '图鉴');
   const head = el('header', 'mvk-head');
   const title = el('div', 'mvk-title');
-  title.append(el('strong', 'mvk-title-main', '图鉴'), el('span', 'mvk-readonly mvk-dex-editable', '可以改 · 不回写变量'));
+  const badge = el('span', 'mvk-readonly mvk-dex-editable', '可以改 · 不回写变量');
+  title.append(el('strong', 'mvk-title-main', '图鉴'), badge);
   const search = el('input', 'mvk-search');
   search.type = 'search';
   search.placeholder = '按名字、编号、关键词查找';
@@ -274,9 +275,21 @@ export function mountDexPage(container, host) {
   const find = id => allItems().find(it => it.id === id) || null;
   const touch = () => { state.dirty = true; };
 
+  // 自动存档关着时（有配置但没打开）这段聊天的仓库不存（runtime.editDex 给一个空仓库），
+  // 所以这段聊天的具名、模板只能看：不给保存、刷新、校正、勾选做模板，免得「保存好了」其实没存
+  const chatLocked = () => !data.active;
+  const LOCK_NOTE = '这张卡没开自动存档：这段聊天的图鉴（具名、存在这段聊天的模板）只能看，改了存不进去；要改先到控制台「这张卡 · 卡设置」打开自动存档。「这张卡通用」的、卡作者预置的模板照常能改。';
+  const lockForm = node => {
+    const walk = n => [n, ...Array.from(n.children || []).flatMap(walk)];
+    const all = typeof node.querySelectorAll === 'function' ? Array.from(node.querySelectorAll('input, textarea, select, button')) : walk(node).filter(n => /^(input|textarea|select|button)$/i.test(n.tag || n.tagName || ''));
+    for (const x of all) x.disabled = true;
+    return node;
+  };
+
   function stateNote() {
     const c = data.config;
     if (!c) return '这张卡没开自动存档（或还没适配），图鉴不工作；下面只能看卡作者预置的模板。';
+    if (chatLocked()) return LOCK_NOTE;
     if (!c.dex || !c.dex.enabled) return '这张卡的图鉴没打开：不会自动建具名，也不往提示词里放。下面的内容还可以看、可以改。';
     return '';
   }
@@ -284,6 +297,7 @@ export function mountDexPage(container, host) {
   function renderList() {
     note.textContent = stateNote();
     note.hidden = !note.textContent;
+    badge.textContent = chatLocked() ? '这段聊天的只能看' : '可以改 · 不回写变量';
     const keep = listPane.scrollTop;
     listPane.replaceChildren();
     if (!list.total) {
@@ -298,7 +312,7 @@ export function mountDexPage(container, host) {
       sec.append(el('h3', 'mvk-group-title', `${g.label} · ${items.length}`));
       for (const it of items) {
         const row = el('div', 'mvk-dex-item');
-        if (it.kind === 'named') {
+        if (it.kind === 'named' && !chatLocked()) {
           const cb = el('input', 'mvk-dex-pick');
           cb.type = 'checkbox';
           cb.checked = state.picks.has(it.id);
@@ -328,9 +342,9 @@ export function mountDexPage(container, host) {
     renderTools();
   }
   function renderTools() {
-    makeBtn.hidden = state.picks.size === 0;
+    makeBtn.hidden = state.picks.size === 0 || chatLocked();
     makeBtn.textContent = `把勾选的 ${state.picks.size} 条做成模板`;
-    modelMakeBtn.hidden = state.picks.size === 0 || typeof host.askModel !== 'function';
+    modelMakeBtn.hidden = state.picks.size === 0 || chatLocked() || typeof host.askModel !== 'function';
     modelMakeBtn.disabled = state.asking;
     modelMakeBtn.textContent = state.asking ? '正在问模型…' : `让模型把这 ${state.picks.size} 条做成模板`;
     exportBtn.hidden = list.total === 0;
@@ -453,6 +467,10 @@ export function mountDexPage(container, host) {
       meta.append(l);
     }
     const form = buildForm(t.data, { hints: t.hints, changed: pc ? new Set(pc.fields) : null, onChange: touch });
+    if (t.scope === 'chat' && chatLocked()) {
+      detail.append(el('p', 'mvk-note', '只能看：这张卡没开自动存档（见上面）。'), lockForm(meta), lockForm(form.node));
+      return;
+    }
     const box = issuesBox();
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('保存', () => {
@@ -481,6 +499,21 @@ export function mountDexPage(container, host) {
     detail.append(headBox(n.name, [`集合：${n.collection}`, `编号 ${n.key}`, `第 ${n.floor} 层登场`, n.changed.length ? changedWord(n.changed.length) : SOURCE_WORDS.first].join(' · ')));
     if (n.aliases.length) detail.append(el('p', 'mvk-detail-meta', `又名 ${n.aliases.join('、')}`));
     if (n.changed.length) detail.append(el('p', 'mvk-note', '标「改过」的是和原样（第一次登场时的备份）不一样的项。改、刷新都不限次数，随时能「还原成原样」。'));
+    if (chatLocked()) {
+      // 只能看：表单锁住，只留看演变史、去存档里看
+      detail.append(el('p', 'mvk-note', '只能看：这张卡没开自动存档（见上面）。'));
+      const form = buildForm(n.data, { templateData: tpl ? tpl.data : null, changed: new Set(n.changed), onChange: touch });
+      const actions = el('div', 'mvk-dex-actions');
+      actions.append(
+        btn(state.evo === n.key ? '收起演变史' : '看演变史', () => { state.evo = state.evo === n.key ? null : n.key; renderDetail(); }),
+        btn('去存档里看', () => host.openArchive(n.key)));
+      detail.append(lockForm(form.node), actions);
+      if (state.evo === n.key) {
+        const evo = buildEvolution({ store: data.store, config: data.config, key: n.key, collection: n.collection });
+        detail.append(el('h3', 'mvk-group-title', '演变史'), el('pre', 'mvk-dex-evo', evo ? formatEvolution(evo, data.config).text : '存档里没有这个对象，拼不出演变史。'));
+      }
+      return;
+    }
     detail.append(templatePicker({ collection: n.collection, template: n.template }, id => {
       commit((store, config, card) => setNamedTemplate({ store, card, scope: 'chat', collection: n.collection, key: n.key, template: id }), id ? '参考模板改好了。' : '已经不参考模板了。');
     }));

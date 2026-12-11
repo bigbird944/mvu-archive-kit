@@ -425,7 +425,7 @@ async function onLibraryTab(id) {
   lib.panes[id].prepend(lib.whose);
   const name = state.card ? `「${state.card.name || '未命名'}」` : '';
   lib.whose.textContent = !state.card ? '还没有打开聊天。'
-    : id === 'dex' ? `当前聊天（${name}）的图鉴：可以改值，改了不回写变量。`
+    : id === 'dex' ? (archiveConfig() ? `当前聊天（${name}）的图鉴：可以改值，改了不回写变量。` : `当前聊天（${name}）的图鉴：这张卡没开自动存档，这段聊天的只能看；「这张卡通用」的能改。`)
     : id === 'panel' ? `当前聊天（${name}）的变量，只能看。`
     : `当前聊天（${name}）的${id === 'archive' ? '存档' : '备份'}，只能看，不改变量。`;
   if (id === 'panel') {
