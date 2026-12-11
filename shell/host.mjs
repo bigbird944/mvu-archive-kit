@@ -7,8 +7,12 @@
 //     聊天变量放在 聊天元数据.variables。
 //   - SillyTavern 1.18.0（public/scripts/st-context.js）：getContext() 提供 chat、characters、characterId、chatMetadata。
 
+import { MVU_PRESETS } from '../core/mvupreset.mjs';
+
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+/** 预设给人看的名字（「简易」显示成「基础」，和安装下拉框一致）；认不出的照原样 */
+export const presetLabel = id => (MVU_PRESETS[id] && MVU_PRESETS[id].label) || id;
 
 export const EXTENSION_ID = 'mvu-archive-kit';
 /** 仓库（存档、图鉴、备份）在聊天变量里的名字。自动存档打开时，shell/runtime.mjs 算出的结果由 index.js 存到这里。 */
@@ -74,7 +78,7 @@ export function describeInspection(inspection) {
   if (!inspection) return ['还没有选中角色卡。'];
   const lines = [];
   const preset = inspection.installed && inspection.installed.mvuPreset;
-  if (preset) lines.push(`这张卡装了本插件自带的预设「${preset}」。`);
+  if (preset) lines.push(`这张卡装了本插件自带的预设「${presetLabel(preset)}」。`);
   else if (inspection.hasMvu) lines.push('这张卡自己带有 MVU 变量结构。要对它做存档管理需要先适配（编号、「活跃」开关、记事这三样）；给原生卡自动适配的功能还没做，现在不会自动存档。');
   else lines.push('这张卡没有 MVU 变量。可以在下面给它的副本装一套本插件自带的预设。');
   if (inspection.installed && !preset) lines.push('这张卡已经装过本插件的组件。');

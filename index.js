@@ -10,6 +10,8 @@
 //   8. （第 5 步 5a）控制台搬进一个弹窗页面（ui/console.mjs）：角色卡、设置、存档、图鉴、模型接口五个页签；
 //      「角色卡」里可以选任何一张卡来检查、安装、改设置；「存档」就是只读的查看页；图鉴编辑、模型接口还是占位。
 //      扩展页里的抽屉只留入口：版本与更新、一行状态、「打开控制台」。
+//   9. 打开控制台的另外三个入口：魔法棒菜单一组（MVU 控制台、变量面板、存档）；/mvk 斜杠命令（能写进快速回复 QR 的按钮）
+//      和 mvu_archive_kit_open 事件（酒馆助手脚本的按钮里 eventEmit 它）；能拖、松手贴边、平时缩进去一半的悬浮球（ui/ball.mjs）。
 // 还没做什么：AI 助手界面（所以卡自己带 MVU 变量的卡还没法自动写出适配配置）、适配配置的编辑界面。
 // 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
 //       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
@@ -21,8 +23,9 @@ import { normalizeConfig } from './core/core.mjs';
 import * as settings from './core/settings.mjs';
 import { openViewerDialog, mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
+import { createFloatBall, normalizeBallPos } from './ui/ball.mjs';
 import { openStatusDialog } from './ui/status.mjs';
-import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection } from './shell/host.mjs';
+import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel } from './shell/host.mjs';
 import { createRuntime } from './shell/runtime.mjs';
 import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
@@ -425,7 +428,9 @@ function buildDrawer() {
   ui.drawerStatus = el('div', 'mvk-con-line');
   const row = el('div', 'mvk-con-row');
   row.append(button('打开控制台', () => openConsole()));
-  entry.append(ui.drawerStatus, row, el('div', 'mvk-con-note', '检查和安装角色卡、各项设置、看存档，都在控制台里。'));
+  const ballCheck = check('显示悬浮球（按住可以拖，松手贴边）', () => setBallEnabled(!!ui.ballToggle.checked));
+  ui.ballToggle = ballCheck.input;
+  entry.append(ui.drawerStatus, row, ballCheck.label, el('div', 'mvk-con-note', '检查和安装角色卡、各项设置、看存档，都在控制台里。别的入口：魔法棒菜单里的「MVU 控制台」；聊天框里输入 /mvk（也可以写进快速回复的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。'));
   body.append(ver, entry);
   drawer.append(head, body);
   return drawer;
@@ -440,7 +445,7 @@ function buildPage() {
   const pickLine = el('label', 'mvk-con-num mvk-con-pick');
   ui.cardPick = el('select', 'text_pole mvk-con-select');
   ui.cardPick.setAttribute('aria-label', '看哪张角色卡');
-  ui.cardPick.addEventListener('change', () => { pickedId = ui.cardPick.value; refreshAll(); });
+  ui.cardPick.addEventListener('change', () => { pickedId = ui.cardPick.value; ui.result.replaceChildren(); refreshAll(); });
   pickLine.append(el('span', '', '看哪张卡'), ui.cardPick);
   ui.cardName = el('div', 'mvk-con-line');
   ui.cardBrief = el('div', 'mvk-con-note');
@@ -622,6 +627,8 @@ function renderConsole() {
   // 菜单入口和抽屉跟着当前聊天的卡走（不管控制台里在看哪张卡）
   const cur = state.panel || { enabled: false };
   if (ui.menuItem) ui.menuItem.hidden = !cur.enabled;
+  if (ui.menuArchive) ui.menuArchive.hidden = !(state.cardId && state.archive && state.archive.enabled);
+  if (ui.ballToggle) ui.ballToggle.checked = !!ballSettings().enabled;
   if (ui.drawerStatus) {
     ui.drawerStatus.textContent = state.card
       ? `当前角色卡「${state.card.name || '未命名'}」：变量面板${cur.enabled ? '开' : '关'}，自动存档${state.archive && state.archive.enabled ? '开' : '关'}。`
@@ -692,7 +699,7 @@ function renderConsole() {
   ui.summaryFound.textContent = needSummary ? `检查到：${bare.summary.findings.filter(f => f.confidence === 'high').map(f => f.name).join('、')}` : '';
   if (busy) ui.installWhy.textContent = '正在处理，请稍等…';
   else if (!v.cardId) ui.installWhy.textContent = '选中一张角色卡后才能安装。';
-  else if (ours) ui.installWhy.textContent = `这是本插件的副本${v.inspection.installed.mvuPreset ? `，现在装的是「${v.inspection.installed.mvuPreset}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
+  else if (ours) ui.installWhy.textContent = `这是本插件的副本${v.inspection.installed.mvuPreset ? `，现在装的是「${presetLabel(v.inspection.installed.mvuPreset)}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
   else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。';
   else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。会先复制一份，原卡不动。';
 }
@@ -931,16 +938,84 @@ function mount() {
     cleanups.push(() => drawer.remove());
   }
   const menu = document.getElementById('extensionsMenu');
-  if (menu && !document.getElementById(`${EXTENSION_ID}-menu`)) {
-    ui.menuItem = el('div', 'list-group-item flex-container flexGap5 interactable');
-    ui.menuItem.id = `${EXTENSION_ID}-menu`;
-    ui.menuItem.tabIndex = 0;
+  if (menu && !document.getElementById(`${EXTENSION_ID}-wand`)) {
+    // 魔法棒菜单：一组三个入口。控制台一直在；变量面板、存档跟着当前聊天的卡开没开
+    const group = el('div', 'extension_container');
+    group.id = `${EXTENSION_ID}-wand`;
+    const item = (id, icon, label, run) => {
+      const n = el('div', 'list-group-item flex-container flexGap5 interactable');
+      if (id) n.id = id;
+      n.tabIndex = 0;
+      n.setAttribute('role', 'listitem');
+      n.append(el('div', `fa-fw fa-solid ${icon} extensionsMenuExtensionButton`), el('span', '', label));
+      const go = () => { Promise.resolve().then(run).catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); }); };
+      n.addEventListener('click', go);
+      n.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      group.append(n);
+      return n;
+    };
+    item(`${EXTENSION_ID}-wand-console`, 'fa-box-archive', 'MVU 控制台', () => openConsole());
+    ui.menuItem = item(`${EXTENSION_ID}-menu`, 'fa-table-list', '变量面板', openStatus);
     ui.menuItem.hidden = true;
-    ui.menuItem.append(el('div', 'fa-solid fa-table-list extensionsMenuExtensionButton'), el('span', '', '变量面板'));
-    ui.menuItem.addEventListener('click', () => { openStatus().catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); }); });
-    menu.append(ui.menuItem);
-    cleanups.push(() => ui.menuItem.remove());
+    ui.menuArchive = item(`${EXTENSION_ID}-wand-archive`, 'fa-folder-open', '存档', () => openConsole('archive'));
+    ui.menuArchive.hidden = true;
+    menu.append(group);
+    cleanups.push(() => group.remove());
   }
+  mountBall();
+}
+
+// ───────── 别处打开控制台：斜杠命令（快速回复 QR 的按钮可以直接写它）、事件（酒馆助手脚本的按钮用） ─────────
+/** 「/mvk」后面写什么 → 打开哪里 */
+const OPEN_TARGETS = { '': 'last', 控制台: 'last', console: 'last', 角色卡: 'card', card: 'card', 设置: 'settings', settings: 'settings', 存档: 'archive', archive: 'archive', 图鉴: 'dex', dex: 'dex', 模型接口: 'model', model: 'model', 面板: 'panel', 变量面板: 'panel', panel: 'panel' };
+/** 打开事件的名字：酒馆助手脚本里 eventEmit('mvu_archive_kit_open', '存档') 就能打开（第二个参数和 /mvk 后面写的一样，可以不写） */
+export const OPEN_EVENT = 'mvu_archive_kit_open';
+function openByName(name) {
+  const key = String(name ?? '').trim();
+  const target = OPEN_TARGETS[key] ?? OPEN_TARGETS[key.toLowerCase()];
+  if (!target) { toast('error', `「/mvk ${key}」认不出要打开哪里。可以写：控制台、设置、存档、图鉴、模型接口、面板。`); return false; }
+  if (target === 'panel') openStatus().catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); });
+  else openConsole(target === 'last' ? undefined : target);
+  return true;
+}
+function registerCommand() {
+  const c = ctx();
+  const { SlashCommandParser, SlashCommand, SlashCommandArgument, ARGUMENT_TYPE } = c;
+  if (!SlashCommandParser || !SlashCommand || typeof SlashCommandParser.addCommandObject !== 'function') return;
+  if (SlashCommandParser.commands && SlashCommandParser.commands.mvk) return; // 已经注册过（重载扩展时）
+  SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+    name: 'mvk',
+    callback: (_args, value) => { openByName(value); return ''; },
+    unnamedArgumentList: SlashCommandArgument && ARGUMENT_TYPE ? [SlashCommandArgument.fromProps({
+      description: '打开哪里：控制台（不写也是）、设置、存档、图鉴、模型接口、面板', typeList: [ARGUMENT_TYPE.STRING], isRequired: false,
+      enumList: ['控制台', '设置', '存档', '图鉴', '模型接口', '面板'],
+    })] : [],
+    helpString: '打开 MVU 变量库管理的控制台。<code>/mvk</code> 打开控制台；<code>/mvk 存档</code> 直接看存档；<code>/mvk 面板</code> 打开变量面板。可以写进快速回复（QR）的按钮里。',
+  }));
+}
+
+// ───────── 悬浮球（ui/ball.mjs）：开关和位置是全局的，存在扩展设置里 ─────────
+let ball = null;
+function ballSettings() {
+  profiles(); // 确保设置对象在
+  const own = ctx().extensionSettings[EXTENSION_ID];
+  if (!own.ball || typeof own.ball !== 'object') own.ball = { enabled: true, ...normalizeBallPos(null) };
+  return own.ball;
+}
+function mountBall() {
+  const s = ballSettings();
+  if (!s.enabled) { if (ball) { ball.destroy(); ball = null; } return; }
+  if (ball) return;
+  ball = createFloatBall({
+    document, window: globalThis, pos: s, title: '打开 MVU 控制台',
+    onOpen: () => openConsole(),
+    onMove(pos) { Object.assign(ballSettings(), pos); saveSettings(); },
+  });
+}
+function setBallEnabled(on) {
+  ballSettings().enabled = !!on;
+  saveSettings();
+  mountBall();
 }
 
 /** 卸掉本扩展放进页面的东西（界面、事件监听、定时器） */
@@ -950,6 +1025,8 @@ export function dispose() {
   if (globalThis[INTERCEPTOR] === interceptGeneration) delete globalThis[INTERCEPTOR];
   runtime.reload();
   bars.destroy();
+  if (ball) { ball.destroy(); ball = null; }
+  try { const p = ctx().SlashCommandParser; if (p && p.commands && p.commands.mvk) delete p.commands.mvk; } catch (e) { console.debug(LOG, e); }
   while (cleanups.length) { try { cleanups.pop()(); } catch (e) { console.debug(LOG, e); } }
 }
 
@@ -964,6 +1041,7 @@ function noteOldFloor() {
 
 function start() {
   mount();
+  try { registerCommand(); } catch (e) { console.error(LOG, '注册 /mvk 命令失败', e); }
   globalThis[INTERCEPTOR] = interceptGeneration;
   const t = ctx().eventTypes || {};
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
@@ -981,6 +1059,7 @@ function start() {
     toast('warning', staleNote(r.floor));
   });
   on(t.MESSAGE_RECEIVED, onReplyReceived);
+  on(OPEN_EVENT, name => { openByName(name); });
   on(t.GENERATION_AFTER_COMMANDS, (_type, _opts, dryRun) => { if (!dryRun) runtime.onGenerate(); });
   // 酒馆先发上面那个事件、后把用户这条消息加进聊天（1.19.1 public/script.js 的 Generate），所以消息加进来以后再算一次。
   // 装了 MVU 时它在同一个事件里处理用户楼层，runtime 会在「变量更新结束」里再算；这一条管没有 MVU 处理的情况。两次谁先谁后都一样。

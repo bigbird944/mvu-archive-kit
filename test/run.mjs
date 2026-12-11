@@ -1334,6 +1334,15 @@ await test('外壳：从聊天记录取此刻的变量、读仓库、把角色�
   ok(host.describeInspection(null)[0].includes('还没有选中'), '没选卡');
 });
 
+await test('悬浮球：松手贴到近的一边，离顶部按比例存；存坏的位置换成默认', async () => {
+  const b = await import('../ui/ball.mjs');
+  eq(b.snapBall({ x: 100, y: 22, size: 44, vw: 1000, vh: 800 }), { side: 'left', top: 0 }, '左半边贴左；拖到最上面是 0');
+  eq(b.snapBall({ x: 900, y: 422, size: 44, vw: 1000, vh: 800 }), { side: 'right', top: 0.529 }, '右半边贴右；离顶部按（窗口高 − 球高）的比例');
+  eq(b.snapBall({ x: 500, y: 5000, size: 44, vw: 1000, vh: 800 }), { side: 'right', top: 1 }, '拖出屏幕外：夹回屏幕里；正中间算右边');
+  eq([b.normalizeBallPos(null), b.normalizeBallPos({ side: 'left', top: '0.2' }), b.normalizeBallPos({ side: 'up', top: 'x' }), b.normalizeBallPos({ top: 7 })],
+    [{ side: 'right', top: 0.66 }, { side: 'left', top: 0.2 }, { side: 'right', top: 0.66 }, { side: 'right', top: 1 }], '没存过、存坏了：右边靠下；超出范围的夹住');
+});
+
 await test('外壳：入口脚本在假的酒馆页面里能跑起来——控制台、菜单入口、面板开关、更新提示', async () => {
   const mk = tag => {
     const n = { tag, className: '', textContent: '', children: [], attrs: {}, style: {}, listeners: {}, hidden: false,
@@ -1362,6 +1371,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', MESSAGE_SENT: 'message_sent', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
     characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
     POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
+    SlashCommandParser: { commands: {}, addCommandObject(o) { this.commands[o.name] = o; } }, SlashCommand: { fromProps: p => p },
     async callGenericPopup(box, type) { context.asked.push(all(box).map(n => n.textContent).filter(Boolean)); return type === 2 ? context.answer : 0; },
     async getCharacters() { context.characters = Object.entries(tavern.cards).map(([avatar, c]) => ({ name: c.data.name, avatar, data: c.data })); context.reloaded = (context.reloaded || 0) + 1; },
     async updateWorldInfoList() { context.worldsReloaded = true; },
@@ -1407,11 +1417,16 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     eq(tabsOf().map(n => [n.textContent, n.attrs['aria-selected']]), [['角色卡', 'true'], ['设置', 'false'], ['存档', 'false'], ['图鉴', 'false'], ['模型接口', 'false']], '五个页签，先显示角色卡');
     const texts = () => [...all(con), ...all(pg)].map(n => String(n.textContent)).filter(Boolean);
     const checkOf = text => all(pg).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
-    ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「简易」')), '显示当前角色卡和检查结果');
+    ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「基础」')), '显示当前角色卡和检查结果（预设用给人看的名字，和安装下拉框一致）');
     ok(texts().some(t => t.includes('当前版本 0.4.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     const menu = find(`${host.EXTENSION_ID}-menu`);
+    const wand = find(`${host.EXTENSION_ID}-wand`);
+    eq(wand.children.map(n => [n.children[1].textContent, !!n.hidden]), [['MVU 控制台', false], ['变量面板', false], ['存档', false]], '魔法棒菜单：一组三个入口（这张卡变量面板、自动存档都开着）');
+    let ballNode = all(body).find(n => n.className.startsWith('mvk-ball'));
+    ok(ballNode && ballNode.className.includes('mvk-ball-right') && ballNode.style.top.includes('0.66'), `悬浮球默认在右边、靠下：${ballNode && ballNode.className} ${ballNode && ballNode.style.top}`);
+    ok(typeof context.SlashCommandParser.commands.mvk.callback === 'function', '注册了 /mvk 命令');
     eq([toggle.checked, menu.hidden], [true, false], '用自带预设的卡：面板默认开，菜单入口显示');
     ok(texts().some(t => t.startsWith('默认：') && t.includes('简易')), '说明为什么默认开');
     toggle.checked = false;
@@ -1595,9 +1610,39 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.includes('自己填的密钥只存在这个浏览器里')), '「模型接口」还是占位，写着定下来的做法');
     pg.close();
     eq(pg.open, false, '关掉控制台');
+    // 三个新入口
+    wand.children[0].listeners.click();
+    await settle();
+    eq([pg.open, tabsOf().find(n => n.attrs['aria-selected'] === 'true').textContent], [true, '模型接口'], '魔法棒「MVU 控制台」：打开控制台，回到上次看的页签');
+    pg.close();
+    context.SlashCommandParser.commands.mvk.callback({}, '存档');
+    await settle();
+    eq([pg.open, tabsOf().find(n => n.attrs['aria-selected'] === 'true').textContent], [true, '存档'], '「/mvk 存档」：直接打开存档页签');
+    pg.close();
+    context.SlashCommandParser.commands.mvk.callback({}, '乱写');
+    ok(!pg.open && toasts.some(t => t.startsWith('错误：「/mvk 乱写」认不出')), '写错了：不打开，提示可以写什么');
+    toasts.splice(toasts.findIndex(t => t.startsWith('错误：「/mvk 乱写」')), 1);
+    emit('mvu_archive_kit_open', '设置');
+    await settle();
+    eq([pg.open, tabsOf().find(n => n.attrs['aria-selected'] === 'true').textContent], [true, '设置'], '酒馆助手脚本发 mvu_archive_kit_open 事件：打开指定页签');
+    pg.close();
+    ballNode.listeners.pointerdown({ button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    ballNode.listeners.pointerup({ pointerId: 1, clientX: 102, clientY: 101 });
+    await settle();
+    ok(pg.open, '点悬浮球（几乎没动）：打开控制台');
+    pg.close();
+    const ballToggle = all(con).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith('显示悬浮球'))).children[0];
+    eq(ballToggle.checked, true, '抽屉里的悬浮球开关默认开');
+    ballToggle.checked = false;
+    ballToggle.listeners.change();
+    eq([ballNode.removed, context.extensionSettings[host.EXTENSION_ID].ball.enabled], [true, false], '关掉悬浮球：收走，记进扩展设置');
+    ballToggle.checked = true;
+    ballToggle.listeners.change();
+    ballNode = all(body).find(n => n.className.startsWith('mvk-ball') && !n.removed);
+    ok(ballNode, '再打开：悬浮球回来');
     entry.dispose();
     ok(pg.removed, '卸载时把控制台页面也收走');
-    ok(con.removed && menu.removed && Object.values(handlers).every(l => l.length === 0) && !chatNodes.some(barOf), '卸载时把界面、楼层里的入口条和事件监听都收走');
+    ok(con.removed && wand.removed && ballNode.removed && !context.SlashCommandParser.commands.mvk && Object.values(handlers).every(l => l.length === 0) && !chatNodes.some(barOf), '卸载时把界面、魔法棒入口、悬浮球、/mvk 命令、楼层里的入口条和事件监听都收走');
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
   }
