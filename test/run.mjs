@@ -768,27 +768,30 @@ await test('设置：两层（5b）——这张卡单独设的 > 所有卡的默
   eq(set.globalView(p).notes.showDigests, set.effectiveConfig({ config: { collections: [], notes: {} } }).notes.showDigests, '全局没设的项显示插件默认值');
   eq([eff('a.png').notes.mergeAt, eff('a.png').hide.keep], [30, 6], '没单独设的卡跟着全局');
   const rb = set.resolveProfile(p, 'b.png', null).profile;
-  eq([eff('b.png').notes.mergeAt, eff('b.png').hide.keep, rb.overrides, rb.author.map(a => [a.key, a.current, a.changed])],
-    [8, 6, [], [['notes.mergeAt', 8, false], ['hide.enabled', true, false]]], '卡里写的值和默认不一样：算卡作者设的，单独列出、全局不盖；和默认一样的跟全局');
-  set.setGlobalSetting(p, 'hide.enabled', false);
-  eq(eff('b.png').hide.enabled, true, '卡作者设的只随这张卡：全局改了也不盖');
+  eq([eff('b.png').notes.mergeAt, eff('b.png').hide.keep, rb.overrides, rb.author], [8, 6, ['notes.mergeAt', 'hide.enabled'], []], '卡里没带配置：存着和默认值不一样的值按玩家改的算（旧版本没记谁改的），全局不盖；和默认一样的跟全局');
+  // 卡作者设的：看卡里自带的那份配置
+  const authorCard = { data: { extensions: { [kit.META_KEY]: { adapterConfig: { collections: [], notes: { mergeAt: 8 }, hide: { keep: 10 } } } } } };
+  const effB = () => set.effectiveConfig(set.resolveProfile(p, 'b.png', authorCard).profile);
+  const rbA = set.resolveProfile(p, 'b.png', authorCard).profile;
+  eq([rbA.overrides, rbA.author.map(a => [a.key, a.current, a.author, a.changed])], [['hide.enabled'], [['notes.mergeAt', 8, 8, false]]],
+    '卡里自带配置写了和默认不一样的值：算卡作者设的，单独列出；hide.enabled 卡里没写、是玩家开的，不算卡作者的');
+  set.setGlobalSetting(p, 'notes.mergeAt', 31);
+  eq(effB().notes.mergeAt, 8, '卡作者设的只随这张卡：全局改了也不盖');
   set.setSetting(p, 'b.png', 'notes.mergeAt', 12);
-  const rb2 = set.resolveProfile(p, 'b.png', null).profile;
-  eq([eff('b.png').notes.mergeAt, set.getProfile(p, 'b.png').authorValues, rb2.overrides, rb2.author[0]],
-    [12, { 'notes.mergeAt': 8 }, [], { key: 'notes.mergeAt', label: '摘要攒到几条时合并成一条总结', current: 12, author: 8, changed: true }], '改了卡作者设的：记下卡作者的值，仍算卡作者那一组（不进「改回跟着默认」）');
-  eq(set.clearOverrides(p, 'b.png', ['notes.mergeAt']), 0, '「改回跟着默认」不删卡作者设的');
-  set.setSetting(p, 'b.png', 'notes.mergeAt', 15);
-  eq(set.getProfile(p, 'b.png').authorValues, { 'notes.mergeAt': 8 }, '再改一次：记的还是卡作者原来的值');
-  eq([set.restoreAuthor(p, 'b.png'), eff('b.png').notes.mergeAt, set.getProfile(p, 'b.png').authorValues, set.getProfile(p, 'b.png').userKeys], [1, 8, undefined, []], '一键还原：回到卡作者的值');
-  set.setSetting(p, 'b.png', 'hide.enabled', false);
-  set.setSetting(p, 'b.png', 'hide.enabled', true);
-  eq([set.getProfile(p, 'b.png').authorValues, set.resolveProfile(p, 'b.png', null).profile.author[1].changed], [undefined, false], '改回和卡作者一样：就当没改过');
+  const rb2 = set.resolveProfile(p, 'b.png', authorCard).profile;
+  eq([effB().notes.mergeAt, rb2.overrides, rb2.author[0]],
+    [12, ['hide.enabled'], { key: 'notes.mergeAt', label: '摘要攒到几条时合并成一条总结', current: 12, author: 8, changed: true }], '改了卡作者设的：写明卡作者的值，仍算卡作者那一组（不进「改回跟着默认」）');
+  eq(set.clearOverrides(p, 'b.png', ['notes.mergeAt'], { authorCfg: rb2.authorConfig }), 0, '「改回跟着默认」不删卡作者设的');
+  eq([set.restoreAuthor(p, 'b.png', rb2.authorConfig), effB().notes.mergeAt, set.resolveProfile(p, 'b.png', authorCard).profile.author[0].changed], [1, 8, false], '一键恢复：回到卡里的值');
+  set.setSetting(p, 'b.png', 'notes.mergeAt', 9);
+  set.setSetting(p, 'b.png', 'notes.mergeAt', 8);
+  eq(set.resolveProfile(p, 'b.png', authorCard).profile.author[0].changed, false, '改回和卡作者一样：就当没改过');
   eq(set.resolveProfile(p, 'c.png', null).profile.config.notes, undefined, '卡里没有记事：全局的记事数量不凭空加进去');
   set.setSetting(p, 'a.png', 'notes.mergeAt', 20);
   eq([eff('a.png').notes.mergeAt, set.getProfile(p, 'a.png').userKeys], [20, ['notes.mergeAt']], '玩家在这张卡上改过（哪怕等于默认值）：照这张卡的');
   eq(set.resolveProfile(p, 'a.png', null).profile.baseConfig.notes.mergeAt, 20, 'baseConfig 是叠全局之前的原样');
   eq(set.clearOverrides(p, 'a.png', ['notes.mergeAt', 'archive']), 1, '改回跟着默认：只删能设全局的项');
-  eq([eff('a.png').notes.mergeAt, set.getProfile(p, 'a.png').userKeys], [30, []], '改回以后又跟着全局');
+  eq([eff('a.png').notes.mergeAt, set.getProfile(p, 'a.png').userKeys], [31, []], '改回以后又跟着全局');
   set.saveProfile(p, 'a.png', { config: { collections: [], notes: { mergeAt: 20 } } });
   set.setSetting(p, 'a.png', 'hide.keep', 3);
   eq(set.getProfile(p, 'a.png').userKeys, ['hide.keep'], '重新保存整份配置时，记下的「单独设过」不丢');
@@ -1608,10 +1611,13 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     layer.value = 'global'; layer.listeners.change(); await settle();
     nums[0].value = '20'; nums[0].listeners.change(); await settle();
     layer.value = 'card'; layer.listeners.change(); await settle();
-    // 卡作者设的项（卡里写的值和默认不一样）：单独列出来；改之前再问一次；能一键恢复
+    // 卡作者设的项（卡里自带的配置写了、和默认不一样）：单独列出来；改之前再问一次；能一键恢复
     const cardCfg = () => stored().cards['无变量卡.png'];
     const repaint = async () => { for (const v of [false, true]) { toggle.checked = v; toggle.listeners.change(); await settle(); } };
-    cardCfg().config.hide = { ...(cardCfg().config.hide || {}), keep: 4 };
+    const ownMeta = context.characters[0].data.extensions[kit.META_KEY];
+    const authorBefore = clone(ownMeta.adapterConfig);
+    ownMeta.adapterConfig.hide = { ...(ownMeta.adapterConfig.hide || {}), keep: 4 };
+    if (cardCfg().config.hide) delete cardCfg().config.hide.keep;
     await repaint();
     ok(texts().includes('· 发送最近几层：4') && btn('恢复卡作者的设置').hidden === true && numInputs[0].value === '4', '卡作者设的项单独列出来，没改过时没有「恢复」');
     const askedBefore = context.asked.length;
@@ -1619,20 +1625,31 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     numInputs[0].value = '7';
     numInputs[0].listeners.change();
     await settle();
-    eq([context.asked.length - askedBefore, cardCfg().config.hide.keep, numInputs[0].value], [1, 4, '4'], '改卡作者设的项：先再问一次；点取消就不改');
+    eq([context.asked.length - askedBefore, (cardCfg().config.hide || {}).keep, numInputs[0].value], [1, undefined, '4'], '改卡作者设的项：先再问一次；点取消就不改');
     ok(context.asked[askedBefore].some(t => t.includes('卡作者特意设的')), '确认框里写明是卡作者设的');
     context.answer = 1;
     numInputs[0].value = '7';
     numInputs[0].listeners.change();
     await settle();
-    eq([cardCfg().config.hide.keep, cardCfg().authorValues], [7, { 'hide.keep': 4 }], '点确定：改了，并记下卡作者的值');
+    eq(cardCfg().config.hide.keep, 7, '点确定：改了');
     ok(texts().includes('· 发送最近几层：7（你改过，卡作者设的是 4）') && btn('恢复卡作者的设置').hidden === false && btn('这几项改回跟着默认').hidden === true, '写明改过；「恢复卡作者的设置」出现，玩家那一组没有它');
     btn('恢复卡作者的设置').listeners.click();
     await settle();
-    eq([cardCfg().config.hide.keep, cardCfg().authorValues, numInputs[0].value], [4, undefined, '4'], '一键恢复成卡作者的');
+    eq([cardCfg().config.hide.keep, numInputs[0].value], [4, '4'], '一键恢复成卡作者的');
     context.asked.splice(askedBefore);
     delete cardCfg().config.hide.keep;
+    ownMeta.adapterConfig = authorBefore;
     await repaint();
+    // 刷新页面后还没进聊天（没选中卡）：只能改全局；进了聊天自动回到「只改这张卡」
+    const keepChar = context.characterId;
+    context.characterId = undefined;
+    for (const f of handlers.chat_id_changed) f();
+    await new Promise(r => setTimeout(r, 420));
+    eq([layer.value, layer.disabled], ['global', true], '没选中卡：只能改所有卡的默认');
+    context.characterId = keepChar;
+    for (const f of handlers.chat_id_changed) f();
+    await new Promise(r => setTimeout(r, 420));
+    eq([layer.value, layer.disabled], ['card', false], '有了卡：自动回到「只改这张卡」');
     archiveToggle.checked = false;
     archiveToggle.listeners.change();
     await settle();

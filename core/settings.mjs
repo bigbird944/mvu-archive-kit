@@ -210,8 +210,8 @@ export function resolveArchive(profile) {
 //   这张卡单独设的 > 全局 > 卡里自带的（预设、卡作者写的） > 插件默认值。
 // 「这张卡单独设的」分两种：
 //   · 玩家在这张卡上改过的（userKeys）：可以「改回跟着默认」；
-//   · 卡作者设的（卡里写的值和插件默认值不一样，卡作者特意调的）：只随这张卡，全局不盖；控制台单独列出来，
-//     改之前要再确认一次，第一次改时把卡作者的值记在 authorValues，可以一键还原（驾驶员 12-11 定）。
+//   · 卡作者设的（卡里自带的那份配置里写了、和插件默认值不一样的，卡作者特意调的）：只随这张卡，全局不盖；
+//     控制台单独列出来，改之前要再确认一次，可以一键恢复成卡里的值（驾驶员 12-11 定）。
 // 变量面板、自动存档的开关按卡的情况给默认值，不进全局。
 // profile.overrides（resolveProfile 给的）只是玩家改过的那种；profile.author 是卡作者设的那几项。
 
@@ -266,64 +266,71 @@ export function setGlobalSetting(profiles, key, value, { now = '' } = {}) {
   return { ok: true, errors: [] };
 }
 
-/** 这张卡单独设了哪几项（GLOBAL_KEYS 里的）：玩家改过的 + 卡作者设的。这些项全局都不盖。profile.config 是原样配置。 */
-export function overrideKeys(profile) {
-  if (!profile || !isObj(profile.config)) return [];
-  const user = Array.isArray(profile.userKeys) ? profile.userKeys : [];
-  const author = new Set(authorKeys(profile));
-  return GLOBAL_KEYS.filter(k => author.has(k) || (user.includes(k) && readSetting(profile.config, k) !== undefined));
+/** 卡里自带的那份适配配置（安装时写进卡的；卡作者、预设设的值都在这里）。没有就是 null */
+export function cardAuthorConfig(card) {
+  const meta = card && card.data && card.data.extensions && card.data.extensions[META_KEY];
+  const cfg = isObj(meta) ? meta.adapterConfig : null;
+  return isObj(cfg) && !normalizeConfig(cfg).errors.length ? cfg : null;
 }
 /**
- * 卡作者设的项：卡里写的值和插件默认值不一样、玩家没在这张卡上改过的（卡作者特意调的）；
- * 玩家确认后改掉的也还算（原值记在 authorValues，能一键还原）。这几项只随这张卡，全局不盖。
+ * 卡作者设的项：卡里自带的配置里写了、而且和插件默认值不一样的（卡作者特意调的）。
+ * 这几项只随这张卡，全局不盖；控制台单独列出来，改之前再确认一次，可以一键恢复成卡里的值。
+ * 直接对照卡里那份，不靠猜：旧版本存的设置没记「谁改的」，玩家自己改过的不会被当成卡作者设的。
  */
-export function authorKeys(profile) {
+export function authorKeys(authorCfg) {
+  if (!isObj(authorCfg)) return [];
+  const base = BUILTIN();
+  return GLOBAL_KEYS.filter(k => { const v = readSetting(authorCfg, k); return v !== undefined && !same(v, readSetting(base, k)); });
+}
+/** 这张卡单独设了哪几项（GLOBAL_KEYS 里的）：卡作者设的 + 玩家改过的。这些项全局都不盖。profile.config 是原样配置。 */
+export function overrideKeys(profile, authorCfg) {
   if (!profile || !isObj(profile.config)) return [];
   const base = BUILTIN();
   const user = Array.isArray(profile.userKeys) ? profile.userKeys : [];
-  const kept = isObj(profile.authorValues) ? profile.authorValues : {};
+  const author = new Set(authorKeys(authorCfg));
   return GLOBAL_KEYS.filter(k => {
-    if (k in kept) return true;
+    if (author.has(k)) return true;
     const v = readSetting(profile.config, k);
-    return v !== undefined && !user.includes(k) && !same(v, readSetting(base, k));
+    // 玩家改过的（userKeys）；或者存着和默认值不一样的值（旧版本存的设置没记谁改的，按玩家改的算）
+    return v !== undefined && (user.includes(k) || !same(v, readSetting(base, k)));
   });
 }
 /** 只是玩家在这张卡上改过的（不含卡作者设的）：「改回跟着默认」删的就是这几项 */
-export function userOverrideKeys(profile) {
-  const author = new Set(authorKeys(profile));
-  return overrideKeys(profile).filter(k => !author.has(k));
+export function userOverrideKeys(profile, authorCfg) {
+  const author = new Set(authorKeys(authorCfg));
+  return overrideKeys(profile, authorCfg).filter(k => !author.has(k));
 }
 /** 卡作者设的项，给控制台列出来：现在是多少、卡作者设的是多少、改过没有 */
-export function authorView(profile) {
-  const kept = profile && isObj(profile.authorValues) ? profile.authorValues : {};
-  return authorKeys(profile).map(key => {
-    const current = clone(readSetting(profile.config, key));
-    const author = key in kept ? clone(kept[key]) : current;
+export function authorView(profile, authorCfg) {
+  return authorKeys(authorCfg).map(key => {
+    const author = clone(readSetting(authorCfg, key));
+    const own = profile && isObj(profile.config) ? readSetting(profile.config, key) : undefined;
+    const current = own === undefined ? author : clone(own);
     return { key, label: GLOBAL_KEY_LABELS[key] || key, current, author, changed: !same(current, author) };
   });
 }
-/** 把卡作者设的项改回卡作者的值（keys 不给就是全部）。返回改回了几项。 */
-export function restoreAuthor(profiles, cardId, keys, { now = '' } = {}) {
+/** 把卡作者设的项改回卡里的值（keys 不给就是全部）。返回改回了几项。 */
+export function restoreAuthor(profiles, cardId, authorCfg, keys, { now = '' } = {}) {
   needId(cardId);
   repairProfiles(profiles);
   const p = profiles.cards[cardId];
-  if (!p || !isObj(p.authorValues)) return 0;
+  if (!p) return 0;
   let n = 0;
-  for (const k of Object.keys(p.authorValues)) {
-    if (Array.isArray(keys) && !keys.includes(k)) continue;
-    writeSetting(p.config, k, clone(p.authorValues[k]));
-    delete p.authorValues[k];
-    if (Array.isArray(p.userKeys)) p.userKeys = p.userKeys.filter(x => x !== k);
+  for (const a of authorView(p, authorCfg)) {
+    if (!a.changed || (Array.isArray(keys) && !keys.includes(a.key))) continue;
+    writeSetting(p.config, a.key, clone(a.author));
+    if (Array.isArray(p.userKeys)) p.userKeys = p.userKeys.filter(x => x !== a.key);
     n++;
   }
-  if (!Object.keys(p.authorValues).length) delete p.authorValues;
   p.updatedAt = now;
   return n;
 }
 /** 把全局设的值叠到这张卡的原样配置上（这张卡单独设过的不动；卡里没有记事的，记事那几项不加，免得凭空打开记事） */
-function applyGlobal(config, profile, global) {
+function applyGlobal(config, profile, global, authorCfg) {
   const out = clone(config);
-  const own = new Set(overrideKeys(profile));
+  // 卡作者设的、存着的设置里却没有（比如卡后来重装过、卡作者改了数）：用卡里的值
+  for (const a of authorView(profile, authorCfg)) if (readSetting(out, a.key) === undefined) writeSetting(out, a.key, clone(a.author));
+  const own = new Set(overrideKeys(profile, authorCfg));
   for (const k of GLOBAL_KEYS) {
     const v = readSetting(global, k);
     if (v === undefined || own.has(k)) continue;
@@ -334,12 +341,12 @@ function applyGlobal(config, profile, global) {
 }
 
 /** 把玩家在这张卡上单独设的几项改回跟随全局（从这张卡的设置里删掉；卡作者设的不删，那几项用 restoreAuthor）。返回删了几项。 */
-export function clearOverrides(profiles, cardId, keys, { now = '' } = {}) {
+export function clearOverrides(profiles, cardId, keys, { now = '', authorCfg = null } = {}) {
   needId(cardId);
   repairProfiles(profiles);
   const p = profiles.cards[cardId];
   if (!p) return 0;
-  const author = new Set(authorKeys(p));
+  const author = new Set(authorKeys(authorCfg));
   let n = 0;
   for (const k of keys) {
     if (!GLOBAL_KEYS.includes(k) || author.has(k)) continue;
@@ -378,7 +385,6 @@ export function saveProfile(profiles, cardId, { config, integration, cardName = 
   if (checked.errors.length) return { ok: false, errors: checked.errors };
   profiles.cards[cardId] = { cardName: cardName || (old && old.cardName) || '', integration: mode, config: raw, updatedAt: now };
   if (old && Array.isArray(old.userKeys)) profiles.cards[cardId].userKeys = [...old.userKeys];
-  if (old && isObj(old.authorValues)) profiles.cards[cardId].authorValues = clone(old.authorValues);
   return { ok: true, errors: [], profile: clone(profiles.cards[cardId]) };
 }
 
@@ -422,19 +428,9 @@ export function setSetting(profiles, cardId, key, value, { now = '' } = {}) {
   writeSetting(next, key, value);
   const checked = normalizeConfig(next);
   if (checked.errors.length) return { ok: false, errors: checked.errors };
-  // 卡作者设的项第一次被改：先记下卡作者的值，好一键还原；改回和卡作者一样，就当没改过
-  const isAuthor = GLOBAL_KEYS.includes(key) && authorKeys(p).includes(key);
-  if (isAuthor && !(isObj(p.authorValues) && key in p.authorValues)) {
-    if (!isObj(p.authorValues)) p.authorValues = {};
-    p.authorValues[key] = clone(readSetting(p.config, key));
-  }
   p.config = next;
   p.updatedAt = now;
-  if (isAuthor && same(p.authorValues[key], value)) {
-    delete p.authorValues[key];
-    if (!Object.keys(p.authorValues).length) delete p.authorValues;
-    if (Array.isArray(p.userKeys)) p.userKeys = p.userKeys.filter(x => x !== key);
-  } else if (GLOBAL_KEYS.includes(key)) { // 记下「这张卡单独设了这一项」，以后全局改了也不跟
+  if (GLOBAL_KEYS.includes(key)) { // 记下「这张卡单独设了这一项」，以后全局改了也不跟
     if (!Array.isArray(p.userKeys)) p.userKeys = [];
     if (!p.userKeys.includes(key)) p.userKeys.push(key);
   }
@@ -471,18 +467,20 @@ export function resolveProfile(profiles, cardId, card) {
   const found = findProfile(profiles, cardId, card);
   if (!found.profile) return found;
   const p = found.profile;
+  const authorCfg = cardAuthorConfig(card);
+  p.authorConfig = authorCfg ? clone(authorCfg) : null;
   p.baseConfig = clone(p.config);
-  p.overrides = userOverrideKeys(p);
-  p.author = authorView(p);
-  p.config = applyGlobal(p.config, p, getGlobal(profiles));
+  p.overrides = userOverrideKeys(p, authorCfg);
+  p.author = authorView(p, authorCfg);
+  p.config = applyGlobal(p.config, p, getGlobal(profiles), authorCfg);
   return found;
 }
 function findProfile(profiles, cardId, card) {
   const saved = getProfile(profiles, cardId);
   if (saved) return { profile: saved, source: 'saved' };
   const meta = card && card.data && card.data.extensions && card.data.extensions[META_KEY];
-  const embedded = isObj(meta) ? meta.adapterConfig : null;
-  if (isObj(embedded) && !normalizeConfig(embedded).errors.length) {
+  const embedded = cardAuthorConfig(card);
+  if (embedded) {
     const integration = INTEGRATIONS[meta.integration] ? meta.integration : 'standalone';
     return { profile: { cardName: '', integration, config: clone(embedded), updatedAt: '' }, source: 'card' };
   }

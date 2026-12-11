@@ -658,6 +658,7 @@ function onConsoleTab(id) {
   }).catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); });
 }
 
+let layerForced = false; // 「改哪一层」是因为没选中卡才被切到全局的
 function renderConsole() {
   // 菜单入口和抽屉跟着当前聊天的卡走（不管控制台里在看哪张卡）
   const cur = state.panel || { enabled: false };
@@ -679,8 +680,9 @@ function renderConsole() {
   ui.otherCard.textContent = other ? '这张卡不是当前聊天用的卡。这里装、撤回、改设置都可以，用它聊天时生效。' : '';
   ui.otherCard.hidden = !other;
   ui.otherNote.textContent = other ? `正在看「${v.card.name || '未命名'}」的设置（不是当前聊天用的卡）：改了以后用它聊天时生效；最近一次存档、隐藏楼层、补写的状态只显示当前聊天的。` : '';
-  // 改哪一层：没选中卡时只能改所有卡的默认
-  if (!v.cardId) ui.layerSelect.value = 'global';
+  // 改哪一层：没选中卡时只能改所有卡的默认；之后有了卡（比如刷新页面后进了聊天），自动回到「只改这张卡」
+  if (!v.cardId) { if (ui.layerSelect.value !== 'global') layerForced = true; ui.layerSelect.value = 'global'; }
+  else if (layerForced) { ui.layerSelect.value = 'card'; layerForced = false; }
   ui.layerSelect.disabled = !v.cardId;
   const global = ui.layerSelect.value === 'global';
   ui.otherNote.hidden = !other || global;
@@ -972,7 +974,7 @@ function doResetOverrides() {
     const res = settings.saveProfile(all, view.cardId, { config: view.profile.baseConfig || view.profile.config, cardName: view.card ? view.card.name : '', now: new Date().toISOString() });
     if (!res.ok) { toast('error', `没能保存：${(res.errors || []).join('；')}`); return; }
   }
-  settings.clearOverrides(all, view.cardId, keys, { now: new Date().toISOString() });
+  settings.clearOverrides(all, view.cardId, keys, { now: new Date().toISOString(), authorCfg: view.profile.authorConfig });
   saveSettings();
   cfgCache = null;
   refreshAll();
@@ -983,7 +985,7 @@ function doRestoreAuthor() {
   if (!view.cardId) return;
   const all = profiles();
   if (!settings.getProfile(all, view.cardId)) return; // 没保存过设置就不可能改过
-  settings.restoreAuthor(all, view.cardId, null, { now: new Date().toISOString() });
+  settings.restoreAuthor(all, view.cardId, view.profile && view.profile.authorConfig, null, { now: new Date().toISOString() });
   saveSettings();
   cfgCache = null;
   refreshAll();
