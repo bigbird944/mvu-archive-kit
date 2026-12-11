@@ -399,10 +399,12 @@ export function buildEventRequest({ store, config, pending: p, floorText = '' })
   const openCol = config.collections.find(c => c.id === nc.open);
   const openSnap = openCol ? last(store.objects[openCol.id] && store.objects[openCol.id][p.open]) : null;
   const mat = eventMaterials({ store, nc, from: p.from, to: p.to, digests });
-  // 对象表：这条未了结的关键对象、材料里的摘要贴过的编号，写上名字，模型填关键对象时照着用
+  // 对象表：这条未了结的关键对象、材料里的摘要贴过的编号，写上名字，模型填关键对象时照着用。
+  // 只列角色、物品、任务这类对象；摘要贴的编号里也有这一轮动过的总结、大总结、未了结，那些不是「对象」，不列（12-11 实机）
+  const plain = plainKeys(store, config);
   const ids = new Set(openSnap && isObj(openSnap.data) ? list(openSnap.data.关键对象) : []);
   for (const s of mat.summaries) for (const u of s.uids || []) ids.add(u);
-  const table = [...ids].filter(u => u !== p.open).map(name);
+  const table = [...ids].filter(u => plain.has(u)).map(name);
   const lines = [`【这件事】未了结「${p.name}」（${p.open}）从第 ${p.from} 层开始，在第 ${p.to} 层了结。`];
   if (openSnap && isObj(openSnap.data)) lines.push('', '【这条未了结最后的样子】', JSON.stringify(openSnap.data));
   if (mat.digests.length) lines.push('', `【材料·总结】（合并过第 ${p.from}–${p.to} 层这一段的）`, ...mat.digests.map(digestLine));
@@ -412,6 +414,14 @@ export function buildEventRequest({ store, config, pending: p, floorText = '' })
   if (table.length) lines.push('', '【对象表】（关键对象只能用这里的编号）', table.join('、'));
   lines.push('', '照模板写这件事的大总结，只输出 JSON。');
   return { system: EVENT_SYSTEM, prompt: lines.join('\n') };
+}
+
+/** 仓库里的普通对象（角色、物品、任务……）的编号：不算投递口（总结、大总结）和未了结 */
+function plainKeys(store, config) {
+  const out = new Set();
+  const open = config.notes ? config.notes.open : '';
+  for (const col of config.collections) if (!col.inbox && col.id !== open) for (const k of Object.keys(store.objects[col.id] || {})) out.add(k);
+  return out;
 }
 
 const EVENT_TEXT = ['名称', '时间范围', '起因', '经过', '结果', '影响'];
@@ -449,8 +459,7 @@ export function recordEvent({ store, config, pending: p, data, stat }) {
   if (at < 0) return { ok: false, reason: '这件事已经撤销或写过了' };
   const key = nextUid({ config, stat, store, collection: nc.event });
   if (!key) return { ok: false, reason: `「${nc.event}」没有自动编号` };
-  const known = new Set();
-  for (const col of config.collections) for (const k of Object.keys(store.objects[col.id] || {})) known.add(k);
+  const known = plainKeys(store, config);
   const clean = { ...data, 关键对象: list(data.关键对象).filter(u => known.has(u)), 来自: p.open };
   if (!recordObject(store, config, nc.event, key, fillEvent(store, nc, key, clean, p.from, p.to), p.to)) return { ok: false, reason: `没有「${nc.event}」这个集合` };
   notes.pending.splice(at, 1);

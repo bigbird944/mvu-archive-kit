@@ -2663,6 +2663,18 @@ await test('记事：单独写大总结的几个零件——读回复、发编�
   const store = core.createStore();
   eq(uid.nextUid({ config, stat: { 记事: { 大总结: { evt00004: {} } } }, store, collection: '大总结' }), 'evt00005', '发编号看变量里用过的');
   eq(uid.nextUid({ config, stat: null, store, collection: '世界' }), '', '没有自动编号的集合：空');
+  // 对象表只列普通对象：摘要贴的编号里有总结、未了结的，不列（12-11 实机 sum00002 混进对象表）
+  core.recordObject(store, config, '角色', 'char00001', { 名称: '艾莉娅', 活跃: true }, 1, 'live');
+  core.recordObject(store, config, '总结', 'sum00001', { 名称: '前情', 内容: 'x' }, 2);
+  core.recordObject(store, config, '未了结', 'open00002', { 名称: '另一件', 活跃: true }, 2, 'live');
+  core.recordObject(store, config, '未了结', 'open00001', { 名称: '账本', 关键对象: ['char00001', 'sum00001'], 活跃: false }, 3, 'live');
+  store.notes = { summaries: [{ id: 'f00003', floor: 3, text: '找到账本', uids: ['char00001', 'sum00001', 'open00002', 'open00001'] }], marks: [], offset: 0, pending: [] };
+  const req = notesMod.buildEventRequest({ store, config, pending: { open: 'open00001', name: '账本', from: 1, to: 3 } });
+  eq(/【对象表】.*\n(.*)/.exec(req.prompt)[1], '艾莉娅（char00001）', '对象表只有角色；总结、未了结的编号不列');
+  const p2 = { open: 'open00001', name: '账本', from: 1, to: 3 };
+  store.notes.pending = [p2];
+  notesMod.recordEvent({ store, config, pending: p2, data: { 名称: '账本案', 关键对象: ['char00001', 'sum00001', 'open00002'] } });
+  eq(core.getArchived(store, '大总结', 'evt00001').data.关键对象, ['char00001'], '关键对象也只留普通对象');
 });
 
 await test('自动存档：回复里写了变量更新、变量却没变时认得出来（更新块格式坏了，MVU 没执行）', () => {
