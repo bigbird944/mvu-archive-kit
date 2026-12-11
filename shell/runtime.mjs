@@ -76,8 +76,9 @@ export function swapNotesBlock(messages, text) {
  *   getConfig(): object|null   这张卡生效的适配配置（补全过默认值的）；返回 null 表示自动存档关着
  *   readStore(): object        从聊天变量读仓库
  *   writeStore(store): void    把仓库存回聊天变量
- *   getFloor(): number         正在处理的是第几层
- *   isUserFloor(): boolean     正在处理的这一层是不是用户发出的消息（不提供就当不是）
+ *   getFloor(): number         最后一层的楼层号；MVU 没说在处理哪段文字、或者那段文字在聊天里找不到时，就当是在处理它
+ *   findFloorByText(text): number 可选。从后往前找原文和 text 完全一样的楼层，找不到返回 -1；用来认出 MVU 在处理哪一层
+ *   isUserFloor(floor?): boolean 那一层（不给就是最后一层）是不是用户发出的消息（不提供就当不是）
  *   getFloorSig(floor): string 可选。某一层消息的标识（发送时间）；记下来，删了中间楼层时靠它认出删的是哪几层
  *   getChatSigs(): string[]    可选。现在每一层消息的标识（下标就是楼层号）；不提供就照旧按剩下的楼层数回退
  *   getStat(): object|null     此刻的变量（生成前扫描用）
@@ -97,6 +98,9 @@ export function createRuntime(host) {
   let aligned = null; // 打开这段聊天时回退掉的那一段 { from, to }（已知问题 11）；没有就是 null
   let pendingDelete = null; // 攒着还没对齐的删楼：删完以后的楼层数（已知问题 12）；没有就是 null
   let deleteTimer = null;
+  // MVU 这一次是不是在重跑旧楼层：「指令解析完」时按它带来的那段文字认出来，「变量更新结束」时用掉。两个事件在 MVU 的同一次更新里先后发出
+  // （MagVarUpdate@571f5d6 bundle.js：同一个函数里先 COMMAND_PARSED 后 VARIABLE_UPDATE_ENDED）。{ floor, old }；没有就是 null
+  let processing = null;
   const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
   const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
   const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
@@ -165,10 +169,29 @@ export function createRuntime(host) {
     return { recalled: items.length, text: block, notes };
   };
 
+  /**
+   * 认出 MVU 在处理哪一层。text 是 MVU「指令解析完」事件带的那段文字：
+   * 在聊天里找得到、就是最后一层 → 照常；找得到、但比最后一层早 → old（MVU 的「重演」、恢复旧楼层变量这类在重跑旧楼层）；
+   * 找不到（额外模型的输出不在聊天里）或没带文字 → 当成最后一层，和以前一样。
+   */
+  const locateFloor = text => {
+    const lastFloor = host.getFloor();
+    if (typeof text !== 'string' || !text || typeof host.findFloorByText !== 'function') return { floor: lastFloor, old: false };
+    const f = host.findFloorByText(text);
+    if (!Number.isInteger(f) || f < 0 || f >= lastFloor) return { floor: lastFloor, old: false };
+    return { floor: f, old: true };
+  };
+  const skipOld = floor => host.log('warn', `MVU 在重新处理第 ${floor} 层（不是最新一层，多半是 MVU 的「重演」或恢复旧楼层变量），插件这次不存档、不读回、不换编号，免得把之后的存档回退掉`);
+
   return (api = {
-    /** 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量 */
-    onCommandParsed(variables, commands) {
+    /**
+     * 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量。
+     * text 是 MVU 这次在处理的那段文字，用来认出是哪一层；MVU 在重跑旧楼层时整个跳过。
+     */
+    onCommandParsed(variables, commands, text) {
       flushDeleted();
+      processing = guard('认楼层时出错', () => locateFloor(text));
+      if (processing && processing.old) { skipOld(processing.floor); return { skipped: true, floor: processing.floor }; }
       return guard('读回存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
@@ -196,6 +219,10 @@ export function createRuntime(host) {
      */
     onUpdateEnded(variables, before) {
       flushDeleted();
+      // 前面「指令解析完」认出 MVU 在重跑旧楼层：跳过。其余情形认出来的都是最后一层，这里照旧取最后一层
+      const at = processing;
+      processing = null;
+      if (at && at.old) return { skipped: true, floor: at.floor };
       const res = guard('存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
@@ -204,7 +231,7 @@ export function createRuntime(host) {
         if (!Number.isInteger(floor) || floor < 0) return null;
         const prev = isObj(before) && isObj(before.stat_data) ? before.stat_data : {};
         const s = getStore();
-        const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor() : false;
+        const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor(floor) : false;
         // 回复里有 <UpdateVariable>，变量却和更新前一模一样：多半是更新块的格式坏了（比如漏了结束标签），MVU 没有执行，
         // 这一轮的摘要也就没存下。要在插件自己动变量之前比。只看得出「随正文输出」的情形；用额外模型更新变量时回复里没有这个块。
         // 思维链里写到的 <UpdateVariable> 不算（§9.24 第一条，标签见 core/repair.mjs）。

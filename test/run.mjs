@@ -909,6 +909,34 @@ await test('MVU 预设：组装出的组件带记号、条目位置正确、正�
   eq([done.replace(strip, ''), half.replace(strip, '')], ['正文。\n', '正文。\n'], '发给模型时去掉更新块（含没写完的）');
 });
 
+await test('MVU 预设：MVU 本体和结构适配器主源失败时换备用镜像', async () => {
+  const built = mvu.buildMvuComponents('简易', readPreset('简易'));
+  const [schema, runtime] = built.components.scripts.map(s => s.content);
+  eq(mvu.mirrorsOf(mvu.PINNED.mvuBundle).map(u => new URL(u).host), ['testingcf.jsdelivr.net', 'cdn.jsdelivr.net'], '先 testingcf，再 cdn');
+  for (const [code, url, what] of [[runtime, mvu.PINNED.mvuBundle, 'MVU 本体'], [schema, mvu.PINNED.mvuZod, '结构适配器']]) {
+    ok(!/^\s*import\s/m.test(code), `${what}：没有静态 import（静态 import 失败就没法换源）`);
+    for (const u of mvu.mirrorsOf(url)) ok(code.includes(JSON.stringify(u)), `${what}：带着 ${new URL(u).host} 的固定版本地址`);
+    const tmp = join(tmpdir(), `mvk-loader-${process.pid}.mjs`);
+    writeFileSync(tmp, code);
+    try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe' }); } finally { unlinkSync(tmp); }
+  }
+  // 把 import(url) 换成假的加载函数，在异步函数里跑加载那一段
+  const loader = runtime.replace(/^\/\/[^\n]*\n/, '').replace('import(url)', '__imp(url)');
+  const AsyncFn = Object.getPrototypeOf(async () => {}).constructor;
+  const run = async failHosts => {
+    const tried = []; const toasts = [];
+    const imp = async u => { tried.push(new URL(u).host); if (failHosts.includes(new URL(u).host)) throw new Error('网络错误'); return { ok: true }; };
+    const quiet = { warn() {} };
+    let err = null;
+    try { await new AsyncFn('__imp', 'toastr', 'console', loader)(imp, { error: m => toasts.push(m) }, quiet); } catch (e) { err = e; }
+    return { tried, toasts, err };
+  };
+  eq((await run([])).tried, ['testingcf.jsdelivr.net'], '主源能用：只加载一次');
+  eq((await run(['testingcf.jsdelivr.net'])).tried, ['testingcf.jsdelivr.net', 'cdn.jsdelivr.net'], '主源失败：换备用镜像');
+  const all = await run(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net']);
+  ok(all.err && all.toasts.length === 1 && all.toasts[0].includes('所有地址都加载失败'), '都失败：弹一次提示并报错');
+});
+
 await test('MVU 预设：只给没有 MVU 的卡装；装上、撤回都不伤原卡', () => {
   const original = deepFreeze(plainCard());
   const inspection = kit.inspectCard(original);
@@ -1591,6 +1619,39 @@ await test('自动存档：从指令里取路径，各种写法都认', () => {
     { type: 'set', args: ["'角色.老周.在场'", 'false'] }]),
     [['角色', '艾莉娅', '好感'], ['物品', '怀表'], ['物品', '干粮'], ['物品', '口粮'], ['角色', '老周', '在场']], 'MVU 补丁格式交出来的方括号路径、insert 的键、move 的两头、带引号的路径都认');
   eq(rt.commandPaths(undefined), [], '没有指令');
+});
+
+await test('认楼层：按 MVU 带来的文字找是哪一层；重跑旧楼层时不存档、不回退；找不到就当最后一层', () => {
+  const h = fakeHost(core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config, { 角色: { 艾莉娅: { 好感: 30 } } });
+  const texts = ['开场', '第1层', '第2层', '第3层', '第4层'];
+  h.host.findFloorByText = t => texts.lastIndexOf(t);
+  h.host.getFloorText = f => texts[f] || '';
+  const userAsked = [];
+  h.host.isUserFloor = f => { userAsked.push(f); return false; };
+  const step = (text, mutate) => {
+    const before = { stat_data: clone(h.stat) };
+    const vars = { stat_data: clone(h.stat) };
+    const parsed = h.rt.onCommandParsed(vars, [], text);
+    mutate(vars.stat_data);
+    const ended = h.rt.onUpdateEnded(vars, before);
+    h.stat = vars.stat_data;
+    return { parsed, ended };
+  };
+  for (let f = 1; f <= 4; f++) { h.floor = f; step(`第${f}层`, s => { s.角色.艾莉娅.好感 = 30 + f; }); }
+  const tl = () => core.getTimeline(h.saved, '角色', '艾莉娅').map(x => x.floor);
+  eq([tl(), userAsked], [[1, 2, 3, 4], [1, 2, 3, 4]], '最新一层的文字：照常存，问「是不是用户楼层」时问的就是这一层');
+  // MVU「重演」：最后一层是 4，MVU 在重跑第 2 层
+  const logsBefore = h.logs.length;
+  const replay = step('第2层', s => { s.角色.艾莉娅.好感 = 99; });
+  eq([replay.parsed, replay.ended, tl(), core.getArchived(h.saved, '角色', '艾莉娅').data.好感], [{ skipped: true, floor: 2 }, { skipped: true, floor: 2 }, [1, 2, 3, 4], 34], '重跑旧楼层：两个事件都跳过，第 3、4 层的存档没被回退');
+  ok(h.logs.slice(logsBefore).some(l => l.startsWith('warn:') && l.includes('第 2 层')), '日志里说明跳过了哪一层');
+  h.floor = 4;
+  eq(step('额外模型的输出，不在聊天里', s => { s.角色.艾莉娅.好感 = 50; }).ended.floor, 4, '文字在聊天里找不到：当成最后一层');
+  eq(step(undefined, s => { s.角色.艾莉娅.好感 = 51; }).ended.floor, 4, '没带文字：当成最后一层');
+  // 只发了「变量更新结束」、没有「指令解析完」：照旧当最后一层，不会用上一次认出来的旧楼层
+  h.rt.onCommandParsed({ stat_data: clone(h.stat) }, [], '第1层');
+  h.rt.onUpdateEnded({ stat_data: clone(h.stat) }, { stat_data: clone(h.stat) });
+  eq(h.rt.onUpdateEnded({ stat_data: clone(h.stat) }, { stat_data: clone(h.stat) }).floor, 4, '认出来的楼层只用一次');
 });
 
 await test('自动存档：每轮全量存；离场的在用户发出消息时移出；剧情提到 → 放进提示词；指令一写 → 数据原样回来', () => {

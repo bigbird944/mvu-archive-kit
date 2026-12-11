@@ -30,6 +30,26 @@ const creditLine = c => `变量结构与规则来自 ${c.name}，原作者 ${c.a
 // 没有固定版本的写法；注入时统一换成上面的固定版本
 const UNPINNED_ZOD = /https:\/\/(?:testingcf|cdn)\.jsdelivr\.net\/gh\/StageDog\/tavern_resource(?:@[^/]+)?\/dist\/util\/mvu_zod\.js/g;
 
+// 加载 MVU 本体和结构适配器时按顺序试的 jsDelivr 镜像（同一个固定提交，内容一样）。
+// 前一个加载报错才换下一个；不设超时：超时后再换源，原来那个晚到了也会执行，MVU 就跑了两份。
+// testingcf 放第一个：它是 v0.4 实机一直在用的源；cdn.jsdelivr.net 是 UP v1.2.5 用的主源，在这里当备用。
+export const CDN_HOSTS = Object.freeze(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net']);
+/** 把一个固定版本的地址换成各个镜像的地址，顺序同 CDN_HOSTS */
+export const mirrorsOf = url => CDN_HOSTS.map(h => url.replace(/^https:\/\/[^/]+/, `https://${h}`));
+/** 生成「按顺序试几个镜像、返回模块」的一段代码（表达式，要在模块里用，酒馆助手的脚本就是模块） */
+function importWithFallback(url, what) {
+  const fail = `[存档插件] ${what}所有地址都加载失败，这张卡的变量功能用不了。请检查网络后刷新页面。`;
+  return `await (async () => {
+  for (const url of ${JSON.stringify(mirrorsOf(url))}) {
+    try { return await import(url); } catch (e) { console.warn('[存档插件] ${what}加载失败，换下一个地址：', url, e); }
+  }
+  try { toastr.error(${JSON.stringify(fail)}); } catch { /* 没有 toastr 时只抛错 */ }
+  throw new Error(${JSON.stringify(fail)});
+})()`;
+}
+// 预设结构文件第一行的静态 import（换成固定版本之后的样子）；组装时换成上面那段
+const ZOD_IMPORT = new RegExp(`import\\s*\\{\\s*registerMvuSchema\\s*\\}\\s*from\\s*['"]${PINNED.mvuZod.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}['"]\\s*;?`);
+
 /**
  * 可选的预设。files 是这套预设需要的文件（相对插件目录）；genericRules 是可选的通用规则文字；outputFormat 是这套预设自带的输出格式
  * （自写的几套都指向 预设/共用/输出格式.md；每套预设都必须有）；extract 表示从 Markdown 里取某一节的代码块。
@@ -239,9 +259,9 @@ export const CONSISTENCY_NOTE = `<前后一致>
 这几处都查不到的，不要编：只写大意，或者让角色说记不清了。不要把大意说成「一字不差」的原话。
 </前后一致>`;
 
-/** 运行 MVU 的脚本：只有一行，加载固定版本的 MVU */
+/** 运行 MVU 的脚本：加载固定版本的 MVU，主源失败换备用镜像 */
 export function runtimeScriptContent() {
-  return `// [存档插件] 加载 MVU（版本固定，见插件规格书 §9.11）。由 MVU 变量库管理插件注入，撤回时会被移除。\nimport '${PINNED.mvuBundle}';\n`;
+  return `// [存档插件] 加载 MVU（版本固定，见插件规格书 §9.11；主源加载失败换备用镜像）。由 MVU 变量库管理插件注入，撤回时会被移除。\n${importWithFallback(PINNED.mvuBundle, 'MVU 本体')};\n`;
 }
 
 /**
@@ -264,7 +284,8 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
     if (typeof v !== 'string' || !v.trim()) throw new Error(`预设「${presetId}」缺少${label}`);
     return v;
   };
-  const schema = need('schema', '变量结构').replace(UNPINNED_ZOD, PINNED.mvuZod);
+  const schema = need('schema', '变量结构').replace(UNPINNED_ZOD, PINNED.mvuZod)
+    .replace(ZOD_IMPORT, () => `const { registerMvuSchema } = ${importWithFallback(PINNED.mvuZod, 'MVU 结构适配器')};`);
   if (!/registerMvuSchema\s*\(/.test(schema)) throw new Error(`预设「${presetId}」的变量结构里没有 registerMvuSchema`);
   let rules = need('updateRules', '更新规则').trim();
   if (rules.includes(RECORD_MARK)) rules = rules.split(RECORD_MARK).join(need('recordRules', '记事规则（摘要、总结、大总结）').trim());

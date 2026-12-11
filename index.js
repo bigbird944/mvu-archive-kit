@@ -135,7 +135,9 @@ const runtime = createRuntime({
     c.saveMetadataDebounced();
   },
   getFloor: () => ctx().chat.length - 1,
-  isUserFloor: () => { const c = ctx().chat; const m = c[c.length - 1]; return !!(m && m.is_user); },
+  // MVU 在处理哪一层：用它「指令解析完」事件带的那段文字，从后往前在聊天里找原文一样的楼层
+  findFloorByText: text => { const c = ctx().chat; for (let i = c.length - 1; i >= 0; i--) if (c[i] && c[i].mes === text) return i; return -1; },
+  isUserFloor: floor => { const c = ctx().chat; const m = c[Number.isInteger(floor) ? floor : c.length - 1]; return !!(m && m.is_user); },
   // 每层消息的标识：发送时间（酒馆存的是精确到毫秒的时间）+ 是谁发的。删了中间楼层时靠它认出删的是哪几层
   getFloorSig: floor => messageSig(ctx().chat[floor]),
   getChatSigs: () => ctx().chat.map(messageSig),
@@ -815,6 +817,15 @@ export function dispose() {
   while (cleanups.length) { try { cleanups.pop()(); } catch (e) { console.debug(LOG, e); } }
 }
 
+// MVU 在重跑旧楼层（「重演」、恢复旧楼层变量）时插件不存档；重演会一层接一层跑，提示只弹一次（10 秒内不重复）
+let oldFloorNotedAt = 0;
+function noteOldFloor() {
+  const now = Date.now();
+  if (now - oldFloorNotedAt < 10000) return;
+  oldFloorNotedAt = now;
+  toast('info', 'MVU 在重新处理旧楼层（比如「重演」），存档插件这次没有跟着存档，之前的存档保持不变。详情见控制台日志。');
+}
+
 function start() {
   mount();
   globalThis[INTERCEPTOR] = interceptGeneration;
@@ -822,9 +833,10 @@ function start() {
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
   on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); runtime.open(); clearTimeout(repairTimer); repairer.reset(); });
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
-  on(MVU_COMMAND_PARSED, (variables, commands) => { runtime.onCommandParsed(variables, commands); });
+  on(MVU_COMMAND_PARSED, (variables, commands, text) => { runtime.onCommandParsed(variables, commands, text); });
   on(MVU_UPDATE_ENDED, (variables, before) => {
     const r = runtime.onUpdateEnded(variables, before);
+    if (r && r.skipped) { noteOldFloor(); return; }
     if (!r || !r.stale) return;
     // 更新块是没写完（有头没尾）的，写完回复后补写那边会提醒或者直接补，这里不重复弹
     const cfg = archiveConfig();
