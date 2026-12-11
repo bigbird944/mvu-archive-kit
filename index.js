@@ -146,6 +146,7 @@ const runtime = createRuntime({
   getVisibleFloors: () => ctx().chat.map((m, i) => (m && !m.is_system ? i : -1)).filter(i => i >= 0),
   // 1 = 插在聊天记录里（按深度）；深度 1 = 最后一条消息之前；不参与世界书扫描；0 = 系统身份
   setPrompt: text => { const c = ctx(); if (typeof c.setExtensionPrompt === 'function') c.setExtensionPrompt(EXTENSION_ID, text, 1, 1, false, 0); },
+  notify: toast,
   log(level, message, error) { (level === 'error' ? console.error : console.log)(LOG, message, error || ''); },
 });
 function describeArchiveStatus() {
@@ -249,6 +250,22 @@ function floorFinder() {
     const s = messageSig(item);
     return s && bySig.has(s) ? bySig.get(s) : -1;
   };
+}
+/** MVU 正在做额外模型解析吗：它分析期间把酒馆全局变量 extra_analysis 设成 true（MVU 571f5d6 bundle.js；只读） */
+function isExtraAnalysis() {
+  try {
+    const g = ctx().variables && ctx().variables.global;
+    const v = g && typeof g.get === 'function' ? g.get('extra_analysis') : undefined;
+    return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
+  } catch { return false; }
+}
+/** 额外模型每次带几层聊天（MVU 设置「额外模型解析配置.max_chat_history」）；只读这一项，不碰接口密钥。读不到就返回 0，插件照旧不动 */
+function extraModelHistory() {
+  try {
+    const s = ctx().extensionSettings.mvu_settings;
+    const n = Number(s && s.额外模型解析配置 && s.额外模型解析配置.max_chat_history);
+    return Number.isInteger(n) && n >= 1 ? n : 0;
+  } catch { return 0; }
 }
 async function interceptGeneration(chat, _contextSize, _abort, type) {
   // 后台请求（quiet）本来不截；插件自己补写更新块的那一次要和正常生成一样截，所以换个名字传进去
@@ -823,6 +840,12 @@ function start() {
   // 删楼先攒着、等酒馆删完再对齐：/del N 一条一条删，每删一条发一次这个事件（已知问题 12，1.19.1 power-user.js 的 doMesCut）
   on(t.MESSAGE_DELETED, () => { runtime.onDeletedLater(ctx().chat.length); });
   on(t.MESSAGE_SWIPED, id => { runtime.onSwiped(Number(id)); });
+  // 额外模型那次请求：<记事> 按它实际带的最近几层重算（已知问题 6）。MVU 在额外模型分析期间会把酒馆全局变量 extra_analysis 设成 true
+  on(t.CHAT_COMPLETION_PROMPT_READY, data => {
+    if (!data || data.dryRun || !Array.isArray(data.chat) || !isExtraAnalysis()) return;
+    const n = extraModelHistory();
+    if (n) runtime.onExtraRequest(data.chat, n);
+  });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();
   // 更新检查会让酒馆在服务器上联网查一次，可能要等几秒，所以放在后台，不挡界面

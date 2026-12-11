@@ -155,7 +155,8 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
 
   const lines = [];
   const all = notes.summaries;
-  const sumLine = s => `第 ${s.floor} 层｜${s.text}`;
+  // 删了中间楼层留下的摘要（gone）：楼层号已经挪到它前面最近一个还在的楼层上，直接写「第 N 层」会和真正的第 N 层混在一起，所以标明
+  const sumLine = s => (s.gone ? `第 ${s.floor} 层附近（楼层已删除）｜${s.text}` : `第 ${s.floor} 层｜${s.text}`);
   const digestLine = d => `${str(d.snap.data.名称) || d.key}（${d.key}）${str(d.snap.data.时间范围) ? `｜${d.snap.data.时间范围}` : ''}：${str(d.snap.data.内容)}`;
   const uidList = v => list(v).map(name).join('、');
   const eventBrief = e => {

@@ -301,8 +301,11 @@ await test('自动存档：外壳给了消息标识时，删中间楼层会对�
   for (let f = 1; f <= 6; f++) h.turn(f, [], s => { s.角色.艾莉娅.好感 = 30 + f; });
   eq(Object.keys(h.saved.floorSigs).length, 6, '每一层的标识都记下了');
   h.host.getChatSigs = () => ['m0', 'm1', 'm2', 'm5', 'm6'];
+  const toasts = [];
+  h.host.notify = (level, msg) => toasts.push([level, msg]);
   const r = h.rt.onDeleted(5);
   eq([r.mode, r.deleted, h.rt.gaps().map(g => g.floors), core.getArchived(h.saved, '角色', '艾莉娅').data.好感], ['middle', [3, 4], [[3, 4]], 36], '删了第 3、4 层：对齐，记下缺口，存档不丢');
+  ok(toasts.length === 1 && toasts[0][0] === 'warning' && toasts[0][1].includes('第 3、4 层'), '删中间楼层时弹一条提示，说清是哪几层');
 });
 
 await test('删楼：/del N 一条一条删，等删完再对齐，不误记成删了中间楼层（已知问题 12）', () => {
@@ -2288,6 +2291,42 @@ await test('隐藏楼层：拦截器只留最近几层；记事按实际发送�
   h.config = null;
   chat = f(81).map(msg);
   eq([h.rt.onIntercept(chat, 'normal', at), chat.length], [null, 81], '自动存档关着时完全不碰');
+
+  // 额外模型那次请求（已知问题 6）：只带最近 2 层，<记事> 要按这 2 层重算
+  h.config = on;
+  h.host.getVisibleFloors = () => f(81);
+  h.host.getMessages = () => ['继续。'];
+  h.rt.onIntercept(f(81).map(msg), 'normal', at); // 主请求：隐藏楼层开着，发第 71~80 层，<记事> 里的摘要止于第 70 层
+  const mainNotes = h.prompt;
+  eq(early(mainNotes), evens(52, 70), '（对照）主请求的 <记事> 止于第 70 层');
+  const req = [{ role: 'system', content: `规则\n${mainNotes}\n其他` }, { role: 'user', content: [{ type: 'text', text: `前\n${mainNotes}\n后` }] }, { role: 'user', content: '没有记事的一条' }];
+  const x = h.rt.onExtraRequest(req, 2);
+  eq([x.replaced, x.sent], [2, [79, 80]], '额外模型带最近 2 层（第 79、80 层）：请求里两处 <记事> 都换了');
+  eq(early(req[0].content), evens(60, 78), '换完之后固定放的摘要止于第 78 层：第 72~78 层这段额外模型原来两头看不到的摘要补上了');
+  ok(req[0].content.startsWith('规则\n') && req[0].content.endsWith('\n其他') && req[1].content[0].text.startsWith('前\n') && req[2].content === '没有记事的一条', '只换 <记事> 那一段，前后文字和别的消息不动');
+  eq(h.prompt, mainNotes, '主请求用的提示词（扩展提示词）不被改');
+  eq([h.rt.onExtraRequest(req, 0), h.rt.onExtraRequest(req, 'x'), h.rt.onExtraRequest(null, 2)], [null, null, null], '层数不对、请求不对：什么都不做');
+  h.config = null;
+  eq(h.rt.onExtraRequest([{ role: 'system', content: '<记事>\nx\n</记事>' }], 2), null, '自动存档关着时不碰');
+  const own = x => `<记事>\n下面是插件整理的剧情记录，只用来保持前后一致，不要复述。\n${x}\n</记事>`;
+  const dollar = [{ role: 'system', content: own('旧') }];
+  rt.swapNotesBlock(dollar, own('价钱 $& 和 $1'));
+  eq(dollar[0].content, own('价钱 $& 和 $1'), '记事里有 $ 也原样放进去');
+  const rule = '以 <记事>、<存档资料> 为准。\n中间的规则\n';
+  const mixed = [{ role: 'system', content: `${rule}${own('旧')}\n后面的规则 </记事> 字样` }];
+  rt.swapNotesBlock(mixed, own('新'));
+  eq(mixed[0].content, `${rule}${own('新')}\n后面的规则 </记事> 字样`, '预设规则里字面写到 <记事>、</记事> 的地方不动，只换插件自己放的那一段');
+  eq([rt.swapNotesBlock([{ role: 'system', content: `a${own('b')}c` }], '')], [1], '新记事是空的就把旧的去掉');
+});
+
+await test('记事：删了中间楼层的摘要在提示词里标「楼层已删除」', () => {
+  const store = core.createStore();
+  store.notes = { summaries: [{ id: 'f00001', floor: 1, text: '第一条', uids: [] }, { id: 'f00002', floor: 1, text: '被删楼层的摘要', uids: [], gone: true }, { id: 'f00003', floor: 2, text: '第三条', uids: [] }], marks: [], offset: 1 };
+  const config = core.normalizeConfig(JSON.parse(readPreset('仅记录').adapter)).config;
+  const out = notesMod.buildNotesBlock({ store, config, text: '', sent: [] });
+  ok(out.text.includes('第 1 层附近（楼层已删除）｜被删楼层的摘要'), '被删楼层的摘要标明，不和真正的第 1 层混在一起');
+  ok(out.text.includes('第 1 层｜第一条') && out.text.includes('第 2 层｜第三条'), '没被删的照旧');
+
 });
 
 await test('记事：旧摘要按来源轮流挑——对象、大总结、总结各成一队，先挑涉及更多被提到对象的（贴着编号或文字里写到名字都算）；常驻对象不单独成队（§9.22 问题二）', () => {

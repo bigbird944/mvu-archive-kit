@@ -56,6 +56,21 @@ export function recallBlock(body, mode) {
   return `<存档资料>\n${head}\n${body}\n</存档资料>`;
 }
 
+/** 把请求消息里插件放进去的那段 <记事>…</记事> 换成 text（text 为空就去掉）；消息内容是字符串或「文本块」数组都认。返回换了几处 */
+export function swapNotesBlock(messages, text) {
+  // 只认插件自己生成的那一段（开头有固定的一句）：预设的「前后一致」说明、更新规则里也会写到字面的 <记事>，不能从那里开始换
+  const re = /<记事>\n下面是插件整理的剧情记录[\s\S]*?\n<\/记事>/;
+  const next = String(text || '');
+  let n = 0;
+  const swap = s => { if (typeof s !== 'string' || !re.test(s)) return s; n++; return s.replace(re, () => next); }; // 用函数当替换值：记事里有 $ 时不被当成特殊写法
+  for (const m of messages) {
+    if (!m || typeof m !== 'object') continue;
+    if (typeof m.content === 'string') m.content = swap(m.content);
+    else if (Array.isArray(m.content)) for (const part of m.content) if (part && typeof part.text === 'string') part.text = swap(part.text);
+  }
+  return n;
+}
+
 /**
  * @param host {
  *   getConfig(): object|null   这张卡生效的适配配置（补全过默认值的）；返回 null 表示自动存档关着
@@ -68,7 +83,7 @@ export function recallBlock(body, mode) {
  *   getStat(): object|null     此刻的变量（生成前扫描用）
  *   getMessages(): string[]    最近几条消息的文字，旧的在前
  *   getFloorText(floor): string 可选。某一层消息的原文；用来认出「回复里写了变量更新，但变量没变」
- *   getVisibleFloors(): number[] 可选。聊天里没被隐藏（is_system）的楼层号，旧的在前；推算这次会发哪些楼层用
+ *   getVisibleFloors(): number[] 可选。聊天里没被隐藏（is_system）的楼层号，旧的在前；推算这次会发哪些楼层用，额外模型那次请求也靠它算它带了哪几层
  *   setPrompt(text): void      放进提示词；空字符串表示撤掉
  *   setTimer(fn, ms)/clearTimer(id) 可选。计时用（测试里换成手动的）；不提供就用 setTimeout/clearTimeout
  *   log(level, message, error?): void
@@ -247,6 +262,31 @@ export function createRuntime(host) {
     },
 
     /**
+     * 额外模型那次请求（MVU 的「额外模型解析」）：它只带最近 n 层聊天（MVU 设置里的 max_chat_history），
+     * 而放进提示词的 <记事> 是按主模型的发送范围算的——主模型看得到的楼层，摘要就不再放，结果额外模型两头都看不到（已知问题 6）。
+     * 这里按「它实际带的最近 n 层」重算一遍 <记事>，换掉请求里原来的那一段；主请求不动。
+     * messages = 这次请求的消息数组（会被修改）；n = 额外模型带的聊天层数。没有 <记事>、n 不对、外壳没给可见楼层时什么都不做。
+     */
+    onExtraRequest(messages, n) {
+      return guard('给额外模型重算记事时出错', () => {
+        const config = host.getConfig();
+        if (!config || !Array.isArray(messages) || !Number.isInteger(n) || n < 1 || typeof host.getVisibleFloors !== 'function') return null;
+        const floors = host.getVisibleFloors();
+        if (!Array.isArray(floors)) return null;
+        const sent = floors.slice(-n);
+        const msgs = host.getMessages();
+        const notes = buildNotesBlock({
+          store: getStore(), config, sent,
+          text: core.buildScanText(msgs, config.recall.scanDepth),
+          latest: core.buildScanText(msgs, 1),
+        });
+        const replaced = swapNotesBlock(messages, notes.text);
+        if (replaced) host.log('info', `额外模型那次请求：<记事> 按它实际带的最近 ${n} 层重算（第 ${sent[0]}–${sent[sent.length - 1]} 层），换了 ${replaced} 处`);
+        return { replaced, sent };
+      });
+    },
+
+    /**
      * 删楼事件先攒着，等酒馆删完再对齐（已知问题 12）：酒馆的 /del N、/cut 是一条一条从前往后删的，每删一条发一次「消息已删除」。
      * 删到一半那一刻，后面还没删的楼层看上去像是「中间少了一层」，马上对齐就会误记成删了中间楼层、编号也会错开。
      * 所以每来一次只重新计时，安静 wait 毫秒后才按最后一次的楼层数对齐一次；在那之前插件要用仓库（生成、变量更新、换 swipe、
@@ -275,6 +315,10 @@ export function createRuntime(host) {
         if (staleFloor >= chatLength) staleFloor = -1;
         if (r.mode === 'middle' && r.deleted.length) {
           host.log('warn', `中间楼层被删除：原来的第 ${r.deleted.join('、')} 层${r.summaries.length ? `，对应摘要 ${r.summaries.join('、')} 已标记` : ''}；之后的楼层号已对齐`);
+          // 删的那一刻也弹一条提示（控制台里的状态说明要打开页面才看得到）；宿主没给 notify 就只记日志
+          if (typeof host.notify === 'function') {
+            host.notify('warning', `检测到删除了中间楼层（原来的第 ${r.deleted.join('、')} 层）。${r.summaries.length ? `对应的摘要 ${r.summaries.join('、')} 标为「楼层已删除」，` : ''}之后的楼层号已自动对齐，存档没有丢。可以在存档查看页的「摘要」里看到。`);
+          }
         }
         return { from: chatLength, mode: r.mode, deleted: r.deleted, summaries: r.summaries };
       });
