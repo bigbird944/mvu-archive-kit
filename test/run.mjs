@@ -1395,12 +1395,22 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const entry = await import('../index.js');
     await settle();
     const con = find(`${host.EXTENSION_ID}-console`);
-    ok(con && con.className.includes('inline-drawer'), '控制台放进了酒馆的扩展设置区');
-    const texts = () => all(con).map(n => String(n.textContent)).filter(Boolean);
+    ok(con && con.className.includes('inline-drawer'), '抽屉放进了酒馆的扩展设置区');
+    eq(all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent), ['重新检查', '更新', '刷新页面', '打开控制台'], '抽屉只做入口：版本与更新、打开控制台');
+    ok(all(con).some(n => String(n.textContent).startsWith('当前角色卡「无变量卡」：变量面板开，自动存档开')), '抽屉里一行状态');
+    eq(all(body).filter(n => n.tag === 'dialog').length, 0, '控制台页面要点了才建');
+    all(con).find(n => n.attrs.role === 'button' && n.textContent === '打开控制台').listeners.click();
+    await settle();
+    const pg = all(body).find(n => n.tag === 'dialog' && n.className === 'mvk-con-dialog');
+    ok(pg && pg.open, '点「打开控制台」：弹出控制台页面');
+    const tabsOf = () => all(pg).filter(n => n.attrs.role === 'tab');
+    eq(tabsOf().map(n => [n.textContent, n.attrs['aria-selected']]), [['角色卡', 'true'], ['设置', 'false'], ['存档', 'false'], ['图鉴', 'false'], ['模型接口', 'false']], '五个页签，先显示角色卡');
+    const texts = () => [...all(con), ...all(pg)].map(n => String(n.textContent)).filter(Boolean);
+    const checkOf = text => all(pg).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
     ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「简易」')), '显示当前角色卡和检查结果');
     ok(texts().some(t => t.includes('当前版本 0.4.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
-    const toggle = all(con).find(n => n.tag === 'input');
+    const toggle = checkOf('在回复楼层下面显示变量面板');
     const menu = find(`${host.EXTENSION_ID}-menu`);
     eq([toggle.checked, menu.hidden], [true, false], '用自带预设的卡：面板默认开，菜单入口显示');
     ok(texts().some(t => t.startsWith('默认：') && t.includes('简易')), '说明为什么默认开');
@@ -1414,7 +1424,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     await settle();
     menu.listeners.click();
     await settle();
-    const dlg = all(body).find(n => n.tag === 'dialog' && n.open);
+    const dlg = all(body).find(n => n.tag === 'dialog' && n.open && n.className === 'mvk-dialog');
     ok(dlg && all(dlg).some(n => n.textContent === '变量面板 · 基础'), '点菜单入口：弹出变量面板，用的是这套预设的排版');
     context.chat.push({ mes: '回复', swipe_id: 0, variables: [{ stat_data: { ...JSON.parse(readPreset('简易').initVar), 角色: { 艾莉娅: { 身份: '船长', 好感: 5, 在场: true } } } }] });
     for (const f of handlers.message_received) f();
@@ -1423,9 +1433,9 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.includes('当前变量取自第 1 层')), '控制台也跟着刷新');
     ok(Object.keys(handlers).includes(host.MVU_UPDATE_ENDED), '也监听了 MVU 的「变量更新结束」');
     dlg.close();
-    const buttons = all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent);
-    eq(buttons, ['重新检查', '更新', '刷新页面', '打开变量面板', '打开存档查看页', '补写最后一层', '在这张副本上重装', '撤回', '导出备份', '用备份还原'], '控制台上的按钮');
-    const btn = label => all(con).find(n => n.attrs.role === 'button' && n.textContent === label);
+    const buttons = all(pg).filter(n => n.attrs.role === 'button').map(n => n.textContent);
+    eq(buttons, ['在这张副本上重装', '撤回', '导出备份', '用备份还原', '打开变量面板', '补写最后一层'], '控制台页面上的按钮（存档查看页成了「存档」页签）');
+    const btn = label => all(pg).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
     const mes1 = addMes(1);
@@ -1454,7 +1464,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     inlineOf(mes1).listeners.toggle();
 
     // 第三步：自动存档。这张卡装了「简易」预设，卡里带着适配配置，所以默认开
-    const archiveToggle = all(con).filter(n => n.tag === 'input')[1];
+    const archiveToggle = checkOf('自动存档');
     eq(archiveToggle.checked, true, '有适配配置的卡：自动存档默认开');
     const emit = (name, ...args) => { for (const f of handlers[name] || []) f(...args); };
     const stat0 = { ...JSON.parse(readPreset('简易').initVar), 角色: { 老周: { 身份: '守卫', 好感: 5, 在场: true } } };
@@ -1497,7 +1507,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith(`最近一次（第 ${staleAt} 层）：第 ${staleAt} 层的变量更新块没写完`)), '补写那一块的状态行也写着');
     context.chat.pop();
     // 记事的数量：这张卡有记事，所以出现；改一个数立刻按卡保存
-    const numInputs = all(con).filter(n => n.tag === 'input' && n.type === 'number');
+    const numInputs = all(pg).filter(n => n.tag === 'input' && n.type === 'number');
     eq([numInputs.length, numInputs[0].value, numInputs[0].min], [9, '10', '1'], '隐藏楼层的层数排在记事前面：默认 10 层，至少 1 层');
     ok(set.SETTING_NOTES.hide.note.includes('不会再触发世界书的绿灯条目') && texts().some(t => t.includes('不会再触发世界书的绿灯条目')), '隐藏楼层的说明里写着：旧楼层里的关键词不再触发世界书');
     ok(typeof globalThis.mvuArchiveKit_interceptGeneration === 'function', '生成拦截器挂在 manifest 写的那个名字上');
@@ -1551,10 +1561,42 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq(all(con).filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false]], '说明文字都收起来，点开才看（隐藏楼层、自动补写的说明在记事的数量前面）；备选的预设单独列出');
-    ok(all(con).filter(n => n.tag === 'option').map(n => n.textContent).join('|').startsWith('基础|仅记录|重型（全面）|通用骨架') , '安装列表里只有能装的预设');
+    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['检查结果', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false]], '说明文字都收起来，点开才看（隐藏楼层、自动补写的说明在记事的数量前面）；备选的预设单独列出');
+    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
+
+    // 第 5 步 5a：控制台里选别的卡（这时当前聊天用的是「原卡.png」；假酒馆里几张卡的名字都叫「无变量卡」，按头像文件名认）
+    const pick = all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '看哪张角色卡');
+    const optTexts = () => pick.children.map(n => n.textContent);
+    ok(optTexts()[0].startsWith('当前聊天的卡（「') && optTexts().some(t => t.includes('（无变量卡.png）')) && optTexts().some(t => t.includes('（原卡_1.png）')) && !optTexts().some(t => t.includes('（原卡.png）')), `选卡列表：第一项跟着当前聊天，后面是所有卡：${optTexts().join(' / ')}`);
+    pick.value = '无变量卡.png';
+    pick.listeners.change();
+    await settle();
+    eq(pick.value, '无变量卡.png', '换成别的卡：下拉框停在那张卡');
+    ok(texts().some(t => t.startsWith('正在看「无变量卡」的设置（不是当前聊天用的卡）')) && texts().some(t => t.startsWith('这张卡不是当前聊天用的卡')), '角色卡、设置页签上都写明不是当前聊天的卡');
+    eq([btn('撤回').hidden, btn('补写最后一层').hidden], [false, true], '那张是本插件的副本：可以撤回；补写只对当前聊天，收起来');
+    ok(all(con).some(n => String(n.textContent).startsWith('当前角色卡「')) && !context.extensionSettings[host.EXTENSION_ID].profiles.cards['原卡.png'], '抽屉的状态行还是当前聊天的卡');
+    const promptsBefore = JSON.stringify(context.prompts);
+    const at = checkOf('自动存档');
+    at.checked = true;
+    at.listeners.change();
+    await settle();
+    eq([context.extensionSettings[host.EXTENSION_ID].profiles.cards['无变量卡.png'].config.archive, JSON.stringify(context.prompts)], [true, promptsBefore], '改的设置记在选中的那张卡上，不动当前聊天的提示词');
+    pick.value = '';
+    pick.listeners.change();
+    await settle();
+    eq([pick.value, texts().some(t => t.startsWith('正在看「'))], ['', false], '选回第一项：跟着当前聊天，提示收起');
+    const tab = label => tabsOf().find(n => n.textContent === label);
+    tab('存档').listeners.click();
+    await settle();
+    ok(all(pg).some(n => n.className === 'mvk-root') && texts().some(t => t.startsWith('这里是当前聊天（「') && t.includes('只能看')), '「存档」页签：就是只读的查看页，看当前聊天');
+    eq(all(pg).filter(n => n.className.startsWith('mvk-con-panel')).map(n => !n.hidden), [false, false, true, false, false], '只显示选中的页签');
+    tab('模型接口').listeners.click();
+    ok(texts().some(t => t.includes('自己填的密钥只存在这个浏览器里')), '「模型接口」还是占位，写着定下来的做法');
+    pg.close();
+    eq(pg.open, false, '关掉控制台');
     entry.dispose();
+    ok(pg.removed, '卸载时把控制台页面也收走');
     ok(con.removed && menu.removed && Object.values(handlers).every(l => l.length === 0) && !chatNodes.some(barOf), '卸载时把界面、楼层里的入口条和事件监听都收走');
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
