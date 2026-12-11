@@ -826,6 +826,30 @@ export function syncManual({ store, config, stat, floor }) {
   return out;
 }
 
+/**
+ * 校正写进变量以后记一个节点（§9.28.2c）：玩家确认了模型的校正、插件把它写进最新一层的变量（不新建楼层），
+ * 在那一层给改到的对象各记一个节点，原因 correct（「校正写入」）。和比对补记一样整份对比，没变的不记。
+ * @param targets [{ collection, key }]
+ * @returns {{ changed: { collection, key }[] }}
+ */
+export function recordCorrect({ store, config, stat, floor, targets }) {
+  repairStore(store);
+  const out = { changed: [] };
+  if (!config || !isObj(stat) || !isNonNegInt(floor)) return out;
+  for (const t of Array.isArray(targets) ? targets : []) {
+    const col = config.collections.find(c => c.id === t.collection);
+    if (!col) continue;
+    const items = getPath(stat, col.path);
+    if (!isObj(items) || !(t.key in items)) continue;
+    const snap = latest(store.objects[col.id] && store.objects[col.id][t.key]);
+    if (snap && same(snap.data, items[t.key])) continue;
+    saveSnapshot(store, config, col, t.key, items[t.key], floor, 'correct');
+    out.changed.push({ collection: col.id, key: t.key });
+  }
+  if (out.changed.length) addLog(store, floor, 'info', `校正写入：${out.changed.map(x => `${x.collection}/${x.key}`).join('、')}`);
+  return out;
+}
+
 const latest = latestOf; // 最新的一份：{ floor, reason, data }，data 是仓库里的 head 本身，要改先复制
 
 /**

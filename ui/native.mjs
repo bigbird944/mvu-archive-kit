@@ -1,0 +1,184 @@
+// MVU 变量库管理插件 · 控制台「角色卡」页签里的「原生 MVU 卡」一块（v0.5 第 5 步 5e，插件规格书 §9.25.1、§9.28.1 第 4 条、§9.20 第一条）
+// 原生 MVU 卡（卡自己带 MVU 变量结构，不是本插件装的）要先「适配」插件才存档：
+//   1. 适配配置：告诉插件这张卡的变量里哪些是对象集合（人物、物品……）。可以让模型照变量的结构轮廓写一份（§7，发结构轮廓、不发剧情），
+//      也可以手改 JSON；核对用这段聊天最新的变量，确认了才保存（只存进扩展设置里这张卡的设置，不改卡）。
+//   2. 核心记事三选一：①停用原卡的总结字段（插件找出像摘要、总结的字段和写到它们的世界书条目，列给用户手动改）；
+//      ②只用原卡的变量结构（不推荐：存档、图鉴能用，没有核心记事，调用不稳定）；③用智能助手改结构（还没做）。
+//      选择存在扩展设置的 native[头像文件名].choice。选②时适配配置里不带记事（notes）。
+// 这里不碰酒馆：数据和保存都经 deps（index.js）走。所有内容用 textContent 写。
+import { buildAdapterMessages, parseAdapterReply, validateConfig, extractJson } from '../core/assistant.mjs';
+import { guessNoteFields } from '../core/cardkit.mjs';
+
+export const NATIVE_CHOICES = Object.freeze({
+  disable: { label: '① 停用原卡的总结字段', note: '插件按字段名找出原卡里像摘要、总结的字段，以及世界书里写到它们的条目，列在下面，由你手动改、删（改世界书里的更新规则）。插件的核心记事要等③做好后才能装进原生卡（原卡的变量结构会丢掉它不认识的字段）；不懂怎么改的，建议等③。' },
+  structure: { label: '② 只用原卡的变量结构（不推荐）', note: '存档和图鉴能用，但没有核心记事（摘要、总结、大总结、未了结），提到旧事时调用不稳定。' },
+  assistant: { label: '③ 用智能助手改成适配的结构（还没做）', note: '备份原卡的变量脚本并停用，复制一份后由智能助手改。会花模型接口的额度。还没做。', disabled: true },
+});
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** 给人看的一份适配配置摘要：几个集合、各叫什么、在哪 */
+export function describeConfig(cfg) {
+  if (!isObj(cfg) || !Array.isArray(cfg.collections)) return '还没有适配配置：插件不会给这张卡存档。';
+  if (!cfg.collections.length) return '适配配置里没有任何对象集合：插件不会存任何东西。';
+  return `适配配置里有 ${cfg.collections.length} 个对象集合：${cfg.collections.map(c => `${c.label || c.id}（${c.path}）`).join('、')}${cfg.notes ? `；记事在「${cfg.notes.path}」` : '；没有记事'}。`;
+}
+
+/** 写到某个字段的世界书条目：开着的排前面，最多列 6 条，多的只说总数（大卡一个字段能被几十条写到，全列出来没法看） */
+export const MENTION_SHOW = 6;
+export function mentionText(list) {
+  if (!Array.isArray(list) || !list.length) return '，世界书里没有条目写到它';
+  const sorted = [...list.filter(m => m.enabled), ...list.filter(m => !m.enabled)];
+  const off = list.filter(m => !m.enabled).length;
+  const names = sorted.slice(0, MENTION_SHOW).map(m => `${m.name}${m.enabled ? '' : '（停用中）'}`).join('、');
+  const more = list.length > MENTION_SHOW ? ` 等，共 ${list.length} 条${off ? `（${off} 条停用中）` : ''}` : '';
+  return `，世界书里写到它的条目：${names}${more}`;
+}
+
+/** 选②时去掉适配配置里的记事；别的选择原样 */
+export function applyChoice(config, choice) {
+  if (!isObj(config)) return config;
+  const out = JSON.parse(JSON.stringify(config));
+  if (choice === 'structure') delete out.notes;
+  return out;
+}
+
+/**
+ * @param deps {
+ *   el, button, help, toast, confirm(lines): Promise<boolean>,
+ *   askModel({ system, prompt }): Promise<string>, modelLabel(): string,
+ *   getChoice(cardId): string, setChoice(cardId, choice): void,
+ *   saveConfig(cardId, config, cardName): { ok, errors },
+ * }
+ * @returns {{ node, render(v): void }}  v = { cardId, card, native: bool, current: bool, stat, config, entries }
+ */
+export function createNativeBlock(deps) {
+  const { el, button, help } = deps;
+  const node = el('div', 'mvk-con-sec mvk-con-native');
+  node.append(el('div', 'mvk-con-h', '原生 MVU 卡：适配'));
+  const cfgLine = el('div', 'mvk-con-line');
+  const why = el('div', 'mvk-con-note');
+  const row = el('div', 'mvk-con-row');
+  const result = el('div', 'mvk-con-result');
+  result.setAttribute('aria-live', 'polite');
+  const editor = el('textarea', 'text_pole mvk-con-json');
+  editor.rows = 12;
+  editor.setAttribute('aria-label', '适配配置（JSON）');
+  const editRow = el('div', 'mvk-con-row');
+  const editBox = el('div', 'mvk-con-editbox');
+  editBox.append(editor, editRow);
+  const choiceBox = el('div', 'mvk-con-native-choice');
+  const fieldsBox = el('div', 'mvk-con-list');
+  let v = null;
+  let busy = false;
+
+  const show = (title, lines) => result.replaceChildren(el('div', 'mvk-con-h', title), ...lines.map(t => el('div', 'mvk-con-line', `· ${t}`)));
+  const openEditor = (cfg, title) => {
+    editor.value = JSON.stringify(cfg, null, 2);
+    editBox.hidden = false;
+    if (title) show(title, []);
+  };
+  const checkEditor = () => {
+    let raw;
+    try { raw = JSON.parse(editor.value); } catch (e) { return { ok: false, errors: [`不是合法的 JSON：${e.message}`], warnings: [] }; }
+    return validateConfig(raw, v && v.stat ? v.stat : {});
+  };
+  const askBtn = button('让模型写适配配置', async () => {
+    if (!v || busy) return;
+    if (!v.stat) { deps.toast('error', '这段聊天里还没有变量：先用这张卡聊一层，让变量出来再写。'); return; }
+    const yes = await deps.confirm([
+      `让模型（${deps.modelLabel()}）照这张卡的变量结构写一份适配配置？`,
+      '只发变量的结构轮廓（键名、类型、很短的文字片段），不发聊天记录。会花这个接口的额度。',
+      '回来的结果放进下面的编辑框，你看过、核对过再保存。',
+    ]);
+    if (!yes) return;
+    busy = true; askBtn.textContent = '正在问模型…';
+    const msgs = buildAdapterMessages({ cardName: v.card ? v.card.name : '', statData: v.stat });
+    let reply = '';
+    let error = '';
+    try { reply = String(await deps.askModel({ system: msgs[0].content, prompt: msgs[1].content }) || ''); } catch (e) { error = e && e.message ? e.message : String(e); }
+    busy = false; askBtn.textContent = '让模型写适配配置';
+    const pre = el('pre', 'mvk-con-pre', error ? `（没问成：${error}）` : reply || '（模型什么都没回）');
+    if (error) { result.replaceChildren(el('div', 'mvk-con-h', '没问成'), el('div', 'mvk-con-line', error)); return; }
+    const parsed = parseAdapterReply(reply, v.stat);
+    const raw = extractJson(reply);
+    if (isObj(raw)) openEditor(applyChoice(raw, deps.getChoice(v.cardId)));
+    result.replaceChildren(el('div', 'mvk-con-h', parsed.ok ? '模型写好了，核对通过（还没保存）' : '模型写的有问题（还没保存）'),
+      ...parsed.errors.map(t => el('div', 'mvk-con-line', `· 错误：${t}`)), ...parsed.warnings.map(t => el('div', 'mvk-con-line', `· 提醒：${t}`)),
+      el('div', 'mvk-con-note', '模型的原话：'), pre);
+  });
+  const editBtn = button('手动改适配配置', () => {
+    if (!v) return;
+    openEditor(v.config || { name: v.card ? v.card.name : '', collections: [] }, '改下面的 JSON，点「核对」再「保存」。格式见说明。');
+  });
+  row.append(askBtn, editBtn);
+  editRow.append(
+    button('核对', () => {
+      const r = checkEditor();
+      show(r.ok ? '核对通过（还没保存）' : '有错误，不能保存', [...r.errors.map(t => `错误：${t}`), ...r.warnings.map(t => `提醒：${t}`)]);
+    }),
+    button('保存', async () => {
+      if (!v) return;
+      const r = checkEditor();
+      if (!r.ok) { show('有错误，不能保存', r.errors.map(t => `错误：${t}`)); return; }
+      const choice = deps.getChoice(v.cardId);
+      let raw;
+      try { raw = applyChoice(JSON.parse(editor.value), choice); } catch { return; }
+      if (!(await deps.confirm([`把这份适配配置存成「${v.card ? v.card.name : ''}」的设置？`, '只存进扩展设置里这张卡的设置，不改卡。之后在「卡设置」里打开自动存档。']))) return;
+      const s = deps.saveConfig(v.cardId, raw, v.card ? v.card.name : '');
+      if (!s.ok) { show('没能保存', s.errors); return; }
+      editBox.hidden = true;
+      show('保存好了', [...r.warnings.map(t => `提醒：${t}`), '到「卡设置」里打开自动存档，新的变量更新开始存档。']);
+      deps.toast('success', '适配配置保存好了。');
+    }),
+    button('取消', () => { editBox.hidden = true; result.replaceChildren(); }));
+  editBox.hidden = true;
+
+  node.append(cfgLine, why, row, editBox, result, el('div', 'mvk-con-h2', '核心记事：三选一'), choiceBox, fieldsBox, help([
+    '插件要靠三样东西保证聊了上千楼也能回溯：对象的编号、「在场／活跃」开关、核心记事（摘要、总结、大总结、未了结）。原生卡自己有变量结构，插件不改原卡，所以要先写适配配置，再选核心记事怎么办。',
+    '适配配置是一段 JSON：collections 里每一项是一组同类对象（以名字或编号做键），写清 path（在变量里的路径）、nameField（名字字段，键就是名字时留空）、presence（表示离场的字段和取值，没有写 null）。让模型写的时候只发变量的结构轮廓。',
+    '原生卡的 Zod 结构默认会丢掉它不认识的字段，直接往变量里加核心记事会被丢掉，所以核心记事要等③智能助手改结构时一起装；现在①只帮你找出要改的字段和世界书条目。',
+  ]));
+
+  function renderChoice() {
+    const cur = deps.getChoice(v.cardId);
+    choiceBox.replaceChildren();
+    for (const [id, c] of Object.entries(NATIVE_CHOICES)) {
+      const label = el('label', 'checkbox_label mvk-con-check');
+      const input = el('input');
+      input.type = 'radio';
+      input.name = 'mvk-native-choice';
+      input.value = id;
+      input.checked = cur === id;
+      input.disabled = !!c.disabled;
+      input.addEventListener('change', () => { if (input.checked) { deps.setChoice(v.cardId, id); render(v); } });
+      label.append(input, el('span', '', c.label));
+      choiceBox.append(label, el('div', 'mvk-con-note', c.note));
+    }
+    if (!cur) choiceBox.prepend(el('div', 'mvk-con-line', '还没选：先选一项（选②的话，存适配配置时会去掉记事）。'));
+  }
+  function renderFields() {
+    fieldsBox.replaceChildren();
+    const choice = deps.getChoice(v.cardId);
+    if (choice !== 'disable') { fieldsBox.hidden = true; return; }
+    fieldsBox.hidden = false;
+    if (!v.stat) { fieldsBox.append(el('div', 'mvk-con-line', '这段聊天里还没有变量（或这张卡不是当前聊天的卡），找不了字段：用这张卡聊一层后再看。')); return; }
+    const found = guessNoteFields(v.stat, v.entries || []);
+    if (!found.length) { fieldsBox.append(el('div', 'mvk-con-line', '按字段名没找到像摘要、总结、大总结、未了结的字段。')); return; }
+    fieldsBox.append(el('div', 'mvk-con-line', `按字段名找到 ${found.length} 个像核心记事的字段（只是猜的，请自己确认）：`));
+    for (const f of found) fieldsBox.append(el('div', 'mvk-con-line', `· ${f.path}：像「${f.label}」${mentionText(f.mentionedIn)}`));
+    fieldsBox.append(el('div', 'mvk-con-note', '要停用的话：在酒馆的世界书里改、删这些条目里写到这些字段的更新规则；变量结构里的字段要改卡的脚本。插件不替你改原卡。'));
+  }
+  function render(next) {
+    v = next;
+    node.hidden = !v || !v.native;
+    if (node.hidden) return;
+    cfgLine.textContent = describeConfig(v.config);
+    why.textContent = v.current ? '' : '这张卡不是当前聊天用的卡：让模型写配置、找字段要用这段聊天的变量，先切到用它的聊天。';
+    why.hidden = !why.textContent;
+    askBtn.hidden = !v.current;
+    renderChoice();
+    renderFields();
+  }
+  return { node, render };
+}

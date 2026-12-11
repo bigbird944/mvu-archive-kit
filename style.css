@@ -24,6 +24,9 @@
 .mvk-console .mvk-con-select { width: 100%; margin: 4px 0; }
 .mvk-console .mvk-con-result { margin: 6px 0; }
 .mvk-console .mvk-con-result:empty { display: none; }
+/* 原生 MVU 卡的适配（5e）：JSON 编辑框、模型原话 */
+.mvk-console .mvk-con-json { width: 100%; box-sizing: border-box; font-family: var(--monoFontFamily, monospace); font-size: .85em; resize: vertical; }
+.mvk-console .mvk-con-pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; max-height: 280px; overflow-y: auto; padding: 6px 8px; border: 1px solid var(--SmartThemeBorderColor, #8884); border-radius: 4px; }
 .mvk-confirm { text-align: left; }
 .mvk-confirm p { margin: 6px 0; overflow-wrap: anywhere; }
 
@@ -62,7 +65,7 @@
 .mvk-con-page .mvk-con-whose { margin: 0 4px 6px; } /* 要写得比 .mvk-console .mvk-con-note（margin: 4px 0）具体，否则手机上贴着屏幕左边 */
 .mvk-con-page .mvk-con-sec:first-child, .mvk-con-page [hidden] + .mvk-con-sec { border-top: 0; padding-top: 0; }
 .mvk-con-page .mvk-con-pick > span { white-space: nowrap; }
-.mvk-con-page .mvk-con-pick > select { flex: 1; width: auto; min-width: 0; }
+.mvk-con-page .mvk-con-pick > select, .mvk-con-page .mvk-con-pick > input { flex: 1; width: auto; min-width: 0; }
 .mvk-con-page .mvk-con-other { margin: 0 0 10px; padding: 6px 10px; font-size: .88em; border-left: 3px solid var(--SmartThemeQuoteColor, #e1a35a);
   background: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 6%, transparent); }
 @media (max-width: 640px) {
@@ -143,7 +146,7 @@
 .mvk-dex .mvk-dex-top { padding: 8px 10px; border: 1px solid var(--mvk-line); border-radius: 5px; background: var(--mvk-raise); }
 .mvk-dex .mvk-dex-top-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
 .mvk-dex .mvk-dex-top-head > .mvk-dex-key { font-weight: 600; }
-.mvk-dex .mvk-dex-diff { white-space: normal; overflow-wrap: anywhere; }
+.mvk-dex .mvk-dex-diff { white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%; } /* 在 flex 行里，不写 min-width: 0 长文字不会折行，手机上会撑出框外 */
 /* 和原样的备份不一样的字段（机械比对）：强调色的小标记 */
 .mvk-dex .mvk-dex-changed { color: var(--mvk-accent); border-color: var(--mvk-accent); }
 .mvk-dex .mvk-dex-hint { margin-top: 6px; font-size: .9em; }
@@ -162,9 +165,16 @@
 .mvk-dex .mvk-dex-issues-h { margin: 0 0 4px; font-weight: 600; }
 .mvk-dex .mvk-dex-warn { color: var(--mvk-dim); }
 .mvk-dex .mvk-dex-evo { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; padding: 8px 10px; border: 1px solid var(--mvk-line); border-radius: 4px; background: var(--mvk-raise); max-height: 360px; overflow-y: auto; }
+/* 让模型校正（5d）：一块单独的区域；改之前、改之后左右对照，窄了上下排 */
+.mvk-dex .mvk-dex-fix { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--mvk-line); }
+.mvk-dex .mvk-dex-cmds { font-family: var(--monoFontFamily, monospace); font-size: .85em; }
+.mvk-dex .mvk-dex-cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mvk-dex .mvk-dex-cmp-col { min-width: 0; }
+.mvk-dex .mvk-dex-cmp-col > .mvk-detail-meta { margin: 4px 0; }
 @container (max-width: 560px) {
   .mvk-dex .mvk-dex-line, .mvk-dex .mvk-dex-tpl { flex-wrap: wrap; }
   .mvk-dex .mvk-dex-kv { flex-wrap: wrap; }
   .mvk-dex .mvk-dex-kv > .mvk-dex-key { max-width: none; }
   .mvk-dex .mvk-dex-tools { width: 100%; }
+  .mvk-dex .mvk-dex-cmp { grid-template-columns: 1fr; }
 }

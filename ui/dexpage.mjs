@@ -12,7 +12,11 @@ import {
   restoreNamed, restoreCardNamed, cardNamedChanges,
 } from '../core/dex.mjs';
 import { buildEvolution, formatEvolution, evolveTrigger } from '../core/evolve.mjs';
-import { getPath, latestOf } from '../core/core.mjs';
+import { getPath, latestOf, splitPath } from '../core/core.mjs';
+import {
+  buildTemplateAsk, parseTemplateReply, buildCorrectAsk, extractCommandBlock, parseCommands, applyCommands, checkCorrection,
+  commandsUnder, commandsText, CORRECT_MODES, ASK_WARN_TOKENS,
+} from '../core/modelask.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -237,7 +241,7 @@ const splitWords = s => String(s || '').split(/[,，、\n]/).map(x => x.trim()).
  * @returns {{ update(): void, open(id): boolean, destroy(): void }}
  */
 export function mountDexPage(container, host) {
-  const state = { selected: null, query: '', picks: new Set(), draft: null, dirty: false, evo: null, issues: [] };
+  const state = { selected: null, query: '', picks: new Set(), draft: null, dirty: false, evo: null, issues: [], fix: null, asking: false };
   let data = host.load();
   let list = buildDexList(data);
 
@@ -253,8 +257,9 @@ export function mountDexPage(container, host) {
   search.addEventListener('input', () => { state.query = search.value; renderList(); });
   const tools = el('div', 'mvk-dex-tools');
   const makeBtn = btn('把勾选的做成模板', () => startDraft());
+  const modelMakeBtn = btn('让模型做成模板', () => startModelDraft());
   const exportBtn = btn('导出成世界书条目', () => doExport());
-  tools.append(makeBtn, exportBtn);
+  tools.append(makeBtn, modelMakeBtn, exportBtn);
   head.append(title, search, tools);
   const note = el('p', 'mvk-note mvk-dex-state');
   const body = el('div', 'mvk-body');
@@ -325,11 +330,14 @@ export function mountDexPage(container, host) {
   function renderTools() {
     makeBtn.hidden = state.picks.size === 0;
     makeBtn.textContent = `把勾选的 ${state.picks.size} 条做成模板`;
+    modelMakeBtn.hidden = state.picks.size === 0 || typeof host.askModel !== 'function';
+    modelMakeBtn.disabled = state.asking;
+    modelMakeBtn.textContent = state.asking ? '正在问模型…' : `让模型把这 ${state.picks.size} 条做成模板`;
     exportBtn.hidden = list.total === 0;
   }
 
   function select(id) {
-    state.selected = id; state.draft = null; state.dirty = false; state.evo = null; state.issues = [];
+    state.selected = id; state.draft = null; state.dirty = false; state.evo = null; state.issues = []; state.fix = null;
     renderList(); renderDetail();
     detail.focus({ preventScroll: true });
   }
@@ -510,7 +518,10 @@ export function mountDexPage(container, host) {
       btn(state.evo === n.key ? '收起演变史' : '看演变史', () => { state.evo = state.evo === n.key ? null : n.key; renderDetail(); }),
       btn('写进输入框', () => { host.toInput(evolveTrigger(n.key, n.name)); host.notify('info', '已把演变史的触发词写进输入框：发出去时插件会把它的演变史放进提示词。'); }),
       btn('去存档里看', () => host.openArchive(n.key)));
+    const fixCtx = { id: it.id, kind: 'named', collection: n.collection, key: n.key, name: n.name, data: n.data, template: n.template, schema: schemaOf(n.collection, n.key) };
+    if (typeof host.askModel === 'function') actions.append(fixToggle(fixCtx));
     detail.append(...[box, form.node, actions].filter(Boolean));
+    if (state.fix && state.fix.id === it.id) detail.append(fixPanel(fixCtx));
     if (state.evo === n.key) {
       const evo = buildEvolution({ store: data.store, config: data.config, key: n.key, collection: n.collection });
       const pre = el('pre', 'mvk-dex-evo', evo ? formatEvolution(evo, data.config).text : '存档里没有这个对象，拼不出演变史。');
@@ -544,10 +555,186 @@ export function mountDexPage(container, host) {
         });
       }));
     }
+    const fixCtx = { id: it.id, kind: 'cardNamed', collection: it.collection, key: it.name, name: it.name, data: e.data, template: e.template || '', schema: schemaOf(it.collection, '') };
+    if (typeof host.askModel === 'function') actions.append(fixToggle(fixCtx));
     detail.append(...[box, form.node, actions].filter(Boolean));
+    if (state.fix && state.fix.id === it.id) detail.append(fixPanel(fixCtx));
   }
 
-  // ───────── 模板化：勾几条具名 → 草稿 → 存成模板 ─────────
+  // ───────── 校正（§9.28.2c）：选对象 → 一句话说哪里不对 → 模型回 MVU 更新指令 → 在副本上预览 → 玩家确认才写 ─────────
+  function fixToggle(fc) {
+    const open = state.fix && state.fix.id === fc.id;
+    return btn(open ? '收起校正' : '让模型校正', () => {
+      state.fix = open ? null : { id: fc.id, target: 'dex', mode: 'fix', note: '', template: fc.template || '', reply: '', error: '', commands: '', check: null, live: null, busy: false };
+      renderDetail();
+    });
+  }
+  const colPath = collection => {
+    const col = data.config && data.config.collections ? data.config.collections.find(c => c.id === collection) : null;
+    return col ? splitPath(col.path) : [collection];
+  };
+  let fixSlot = null;
+  function fixPanel(fc) {
+    fixSlot = el('section', 'mvk-dex-fix');
+    fixSlot.setAttribute('aria-label', '让模型校正');
+    drawFix(fc);
+    return fixSlot;
+  }
+  function drawFix(fc) {
+    const f = state.fix;
+    if (!fixSlot || !f) return;
+    fixSlot.replaceChildren(el('h3', 'mvk-group-title', `让模型校正「${fc.name}」`));
+    const live = fc.kind === 'named' && typeof host.liveTarget === 'function' ? host.liveTarget(fc.collection, fc.key) : { reason: '这张卡通用的具名只能改图鉴里这条' };
+    if (f.target === 'live' && !Number.isInteger(live.floor)) f.target = 'dex';
+    const line = (label, input) => { const l = el('label', 'mvk-dex-line'); l.append(el('span', 'mvk-dex-key', label), input); return l; };
+    const select = (pairs, value, aria, onPick) => {
+      const s = el('select', 'text_pole mvk-dex-input');
+      s.setAttribute('aria-label', aria);
+      for (const [v, t] of pairs) { const o = el('option', '', t); o.value = v; s.append(o); }
+      s.value = value;
+      s.addEventListener('change', () => onPick(s.value));
+      return s;
+    };
+    const targets = [['dex', '图鉴里这条（不动变量）']];
+    if (Number.isInteger(live.floor)) targets.push(['live', `最新一层变量里的它（第 ${live.floor} 层，不新建楼层）`]);
+    const tSel = select(targets, f.target, '改哪里', v => { f.target = v; f.check = null; f.live = null; drawFix(fc); });
+    const tplPairs = [['', '（不参考模板）'], ...Object.entries(list.templates).filter(([, t]) => !t.collection || t.collection === fc.collection).map(([id, t]) => [id, `${t.name}（${id}）`])];
+    const tplSel = select(tplPairs, f.template && list.templates[f.template] ? f.template : '', '参考哪个模板', v => { f.template = v; });
+    const mSel = select(Object.entries(CORRECT_MODES), f.mode, '校正还是重新生成', v => { f.mode = v; });
+    const noteIn = el('textarea', 'text_pole mvk-dex-input');
+    noteIn.rows = 2; noteIn.value = f.note; noteIn.placeholder = '哪里不对（可以不写），例如「年龄写成了 200，应该是 20 多岁」'; noteIn.setAttribute('aria-label', '哪里不对');
+    noteIn.addEventListener('input', () => { f.note = noteIn.value; });
+    const meta = el('div', 'mvk-dex-meta');
+    meta.append(line('改哪里', tSel), line('参考模板', tplSel), line('力度', mSel), line('哪里不对', noteIn));
+    fixSlot.append(meta);
+    if (!Number.isInteger(live.floor) && fc.kind === 'named') fixSlot.append(el('p', 'mvk-note', `不能写进变量：${live.reason}。`));
+    fixSlot.append(el('p', 'mvk-note', `「校正」只改不合理的字段；「重新生成」照模板把整条重写一遍（编号不变）。会花 ${typeof host.modelLabel === 'function' ? host.modelLabel() : '模型接口'} 的额度；模型回的东西原样给你看，确认之前什么都不写。`));
+    const ask = btn(f.busy ? '正在问模型…' : '发给模型', () => askFix(fc), 'mvk-dex-btn mvk-dex-primary');
+    ask.disabled = f.busy;
+    const row = el('div', 'mvk-dex-actions');
+    row.append(ask);
+    fixSlot.append(row);
+    if (f.error) { const e = el('div', 'mvk-dex-issues'); e.setAttribute('role', 'alert'); e.append(el('div', 'mvk-dex-issue mvk-dex-error', f.error)); fixSlot.append(e); }
+    if (f.reply || f.asked) {
+      fixSlot.append(el('h3', 'mvk-group-title', '模型的原话'), el('pre', 'mvk-dex-evo', f.reply || '（模型什么都没回）'));
+    }
+    if (f.asked) {
+      const cmdIn = el('textarea', 'text_pole mvk-dex-input mvk-dex-cmds');
+      cmdIn.rows = Math.min(12, Math.max(3, f.commands.split('\n').length + 1));
+      cmdIn.value = f.commands;
+      cmdIn.setAttribute('aria-label', '更新指令（可以改）');
+      cmdIn.addEventListener('input', () => { f.commands = cmdIn.value; f.check = null; f.live = null; });
+      const prow = el('div', 'mvk-dex-actions');
+      prow.append(btn('预览', () => previewFix(fc)));
+      fixSlot.append(el('h3', 'mvk-group-title', '更新指令（可以改，改完再点预览）'), cmdIn, prow);
+    }
+    if (f.check) {
+      const c = f.check;
+      const errs = c.issues.filter(i => i.level === 'error');
+      const box = el('div', 'mvk-dex-issues');
+      box.append(el('p', 'mvk-dex-issues-h', c.changed.length ? `会改这几项：${c.changed.join('、')}` : '执行完什么都没变。'));
+      for (const i of c.issues) box.append(el('div', `mvk-dex-issue mvk-dex-${i.level}`, `${i.where}：${i.message}`));
+      if (errs.length) box.append(el('p', 'mvk-dex-issues-h', '有要改的问题：改上面的指令后再预览。'));
+      const cmp = el('div', 'mvk-dex-cmp');
+      for (const [label, v] of [['改之前', c.before], ['改之后', c.after]]) {
+        const col = el('div', 'mvk-dex-cmp-col');
+        col.append(el('p', 'mvk-detail-meta', label), el('pre', 'mvk-dex-evo', JSON.stringify(v, null, 2)));
+        cmp.append(col);
+      }
+      const crow = el('div', 'mvk-dex-actions');
+      const ok = btn(f.target === 'live' ? `写进第 ${f.live ? f.live.floor : ''} 层的变量` : '存进图鉴', () => commitFix(fc), 'mvk-dex-btn mvk-dex-primary');
+      ok.disabled = !!errs.length || !c.changed.length || f.busy;
+      crow.append(ok);
+      fixSlot.append(box, cmp, crow);
+    }
+  }
+  async function askFix(fc) {
+    const f = state.fix;
+    const tpl = f.template && list.templates[f.template] ? list.templates[f.template] : null;
+    const req = buildCorrectAsk({ path: [...colPath(fc.collection), fc.key], name: fc.name, data: fc.data, template: tpl, note: f.note, mode: f.mode });
+    if (req.over && !(await host.confirm([`这次要发的内容估算有 ${req.tokens} token，超过了 ${ASK_WARN_TOKENS}（只提醒，不截断）。`, '还要发吗？']))) return;
+    f.busy = true; f.error = ''; drawFix(fc);
+    try {
+      f.reply = String(await host.askModel({ system: req.system, prompt: req.prompt }) || '');
+      f.commands = extractCommandBlock(f.reply);
+    } catch (e) { f.error = `没问成：${e && e.message ? e.message : e}`; f.reply = ''; f.commands = ''; }
+    f.asked = true; f.busy = false; f.check = null; f.live = null;
+    drawFix(fc);
+  }
+  async function previewFix(fc) {
+    const f = state.fix;
+    const objPath = [...colPath(fc.collection), fc.key];
+    const cmds = parseCommands(f.commands);
+    const run = commandsUnder(cmds, objPath);
+    f.error = '';
+    try {
+      if (f.target === 'live') {
+        const p = await host.previewLive(commandsText(run));
+        f.live = p;
+        f.check = checkCorrection({ objPath, cmds, rootBefore: p.rootBefore, rootAfter: p.rootAfter, schema: fc.schema });
+      } else {
+        const root = {};
+        let cur = root;
+        objPath.slice(0, -1).forEach(s => { cur = (cur[s] = {}); });
+        cur[fc.key] = clone(fc.data);
+        const idx = cmds.map((c, i) => (run.includes(c) ? i : -1)).filter(i => i >= 0);
+        const r = applyCommands(root, run);
+        f.check = checkCorrection({ objPath, cmds, rootBefore: root, rootAfter: r.result, errors: r.errors.map(e => ({ ...e, index: idx[e.index] })), schema: fc.schema });
+      }
+    } catch (e) { f.error = `预览没成功：${e && e.message ? e.message : e}`; f.check = null; }
+    drawFix(fc);
+  }
+  async function commitFix(fc) {
+    const f = state.fix;
+    if (!f || !f.check) return;
+    if (f.target === 'live') {
+      const yes = await host.confirm([`把校正写进第 ${f.live.floor} 层的变量？`, `会改「${fc.name}」的 ${f.check.changed.join('、')}。不新建楼层；存档在这一层记一个「校正写入」。`]);
+      if (!yes) return;
+      f.busy = true; drawFix(fc);
+      try { await host.commitLive(f.live, [{ collection: fc.collection, key: fc.key }]); } catch (e) { f.busy = false; f.error = `没写进去：${e && e.message ? e.message : e}`; drawFix(fc); return; }
+      state.fix = null;
+      data = host.load(); list = buildDexList(data);
+      renderList(); renderDetail();
+      host.notify('success', '校正写进变量了（图鉴这条不变，存档记了「校正写入」）。');
+      return;
+    }
+    const after = f.check.after;
+    const r = commit((store, config, card) => (fc.kind === 'named'
+      ? editNamed({ store, config, collection: fc.collection, key: fc.key, data: after, schema: fc.schema })
+      : { ...editCardNamed({ card, collection: fc.collection, name: fc.key, data: after, schema: fc.schema }), cardChanged: true }), '校正存进图鉴了（变量不动）。');
+    if (r && r.ok !== false) { state.fix = null; renderDetail(); }
+  }
+
+  // ───────── 模板化：勾几条具名 → 草稿 → 存成模板（手动；或者让模型先写一份草稿，§9.28.2a） ─────────
+  async function startModelDraft() {
+    if (state.asking) return;
+    const items = [...state.picks].map(find).filter(x => x && x.kind === 'named').map(x => ({ collection: x.collection, key: x.key }));
+    const base = templatizeDraft({ store: data.store, config: data.config, items });
+    if (!base.ok) { host.notify('error', base.reason); return; }
+    const col = data.config && data.config.collections ? data.config.collections.find(c => c.id === base.draft.collection) : null;
+    const first = getNamed(data.store, data.config, base.draft.collection, base.draft.from[0]);
+    const entries = [{ key: first.key, name: first.name, data: first.data }, ...base.others];
+    const req = buildTemplateAsk({ collection: base.draft.collection, label: col && col.label ? col.label : '', entries });
+    const yes = await host.confirm([
+      `把勾选的 ${entries.length} 条具名发给模型（${typeof host.modelLabel === 'function' ? host.modelLabel() : '模型接口'}），让它写一份模板草稿？`,
+      `只发这几条的内容和字段名、类型，不发聊天记录。估算 ${req.tokens} token${req.over ? `，超过了 ${ASK_WARN_TOKENS}（只提醒，不截断）` : ''}。`,
+      '回来的草稿放进编辑框，你看过、改过再保存；不会自动保存。',
+    ]);
+    if (!yes) return;
+    state.asking = true; renderTools();
+    let reply = '';
+    let error = '';
+    try { reply = String(await host.askModel({ system: req.system, prompt: req.prompt }) || ''); } catch (e) { error = e && e.message ? e.message : String(e); }
+    state.asking = false;
+    const parsed = error ? { ok: false, reason: `没问成：${error}`, notes: [] } : parseTemplateReply(reply, first.data);
+    const draft = parsed.ok
+      ? { ...base.draft, name: parsed.draft.name, keywords: parsed.draft.keywords, data: parsed.draft.data, hints: parsed.draft.hints }
+      : base.draft; // 模型没给能用的：先放手动的草稿（第一条做底），原话照样给玩家看
+    state.draft = { ...draft, others: base.others, original: clone(first.data), model: { reply, error, notes: parsed.notes || [], reason: parsed.ok ? '' : parsed.reason } };
+    state.selected = null; state.issues = []; state.dirty = false;
+    renderList(); renderDetail();
+    detail.focus({ preventScroll: true });
+  }
   function startDraft() {
     const items = [...state.picks].map(find).filter(x => x && x.kind === 'named').map(x => ({ collection: x.collection, key: x.key }));
     const r = templatizeDraft({ store: data.store, config: data.config, items });
@@ -559,12 +746,22 @@ export function mountDexPage(container, host) {
   }
   function renderDraft() {
     const d = state.draft;
-    detail.append(bar(), headBox('做成模板', `集合：${d.collection} · 用 ${d.from.join('、')} 做底`),
-      el('p', 'mvk-note', '下面是第一条的内容，改成这一类对象的典型值（名字这类个人的内容留空或写通用的），每一项写上填写建议。别的几条放在最下面对照。'));
+    detail.append(bar(), headBox(d.model ? '做成模板（模型写的草稿）' : '做成模板', `集合：${d.collection} · 用 ${d.from.join('、')} 做底`),
+      el('p', 'mvk-note', d.model
+        ? '下面是模型写的草稿：典型值、填写建议都可以改。核对只标出问题，存之前你自己看一遍。模型的原话在最下面。'
+        : '下面是第一条的内容，改成这一类对象的典型值（名字这类个人的内容留空或写通用的），每一项写上填写建议。别的几条放在最下面对照。'));
+    if (d.model && (d.model.reason || d.model.notes.length)) {
+      const warn = el('div', 'mvk-dex-issues');
+      warn.setAttribute('role', 'alert');
+      if (d.model.reason) warn.append(el('p', 'mvk-dex-issues-h', `${d.model.reason}。下面先放第一条的内容，可以手动改。`));
+      if (d.model.notes.length) warn.append(el('p', 'mvk-dex-issues-h', '模型的草稿里这些地方要看一下：'));
+      for (const t of d.model.notes) warn.append(el('div', 'mvk-dex-issue mvk-dex-warn', t));
+      detail.append(warn);
+    }
     const nameIn = el('input', 'text_pole mvk-dex-input');
     nameIn.type = 'text'; nameIn.value = d.name || ''; nameIn.placeholder = '如「守卫」'; nameIn.setAttribute('aria-label', '模板名字');
     const kwIn = el('input', 'text_pole mvk-dex-input');
-    kwIn.type = 'text'; kwIn.placeholder = '关键词，用顿号或逗号隔开（新对象的名字、身份里有这些词时参考它）'; kwIn.setAttribute('aria-label', '关键词');
+    kwIn.type = 'text'; kwIn.value = Array.isArray(d.keywords) ? d.keywords.join('、') : ''; kwIn.placeholder = '关键词，用顿号或逗号隔开（新对象的名字、身份里有这些词时参考它）'; kwIn.setAttribute('aria-label', '关键词');
     const scopeSel = el('select', 'text_pole mvk-dex-input');
     scopeSel.setAttribute('aria-label', '存到哪');
     for (const [v, t] of [['chat', '这段聊天'], ['card', '这张卡通用（换了聊天也在）']]) { const o = el('option', '', t); o.value = v; scopeSel.append(o); }
@@ -588,6 +785,7 @@ export function mountDexPage(container, host) {
       detail.append(el('h3', 'mvk-group-title', `对照 · ${d.others.length} 条`));
       for (const o of d.others) detail.append(el('p', 'mvk-detail-meta', `${o.name}（${o.key}）`), el('pre', 'mvk-dex-evo', JSON.stringify(o.data, null, 2)));
     }
+    if (d.model) detail.append(el('h3', 'mvk-group-title', '模型的原话'), el('pre', 'mvk-dex-evo', d.model.error ? `（没问成：${d.model.error}）` : d.model.reply || '（模型什么都没回）'));
   }
 
   // ───────── 导出成世界书条目（只下载） ─────────
@@ -613,7 +811,7 @@ export function mountDexPage(container, host) {
       list = buildDexList(data);
       for (const id of [...state.picks]) if (!find(id)) state.picks.delete(id);
       renderList();
-      if (!state.dirty && !state.draft) renderDetail();
+      if (!state.dirty && !state.draft && !state.fix) renderDetail();
     },
     /** 从外面打开某一条：模板编号（dex00001）、具名「集合/编号」或只给编号 */
     open(id) {

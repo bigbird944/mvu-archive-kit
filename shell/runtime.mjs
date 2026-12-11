@@ -545,6 +545,22 @@ export function createRuntime(host) {
       });
     },
 
+    /**
+     * 校正写进了最新一层的变量（§9.28.2c）：外壳已经用 MVU 写好变量（那次执行的事件外壳自己挡掉了，不会走 onUpdateEnded），
+     * 这里给改到的对象在那一层记「校正写入」节点，再存仓库。stat = 写进去的 stat_data；floor = 写到哪一层。
+     */
+    correct({ stat, floor, targets }) {
+      return guard('记校正时出错', () => {
+        const config = host.getConfig();
+        if (!config || !isObj(stat) || !Number.isInteger(floor) || floor < 0) return null;
+        const s = getStore();
+        const r = core.recordCorrect({ store: s, config, stat, floor, targets });
+        host.writeStore(s);
+        if (r.changed.length) host.log('info', `第 ${floor} 层：校正写入 ${r.changed.map(c => `${c.collection}/${c.key}`).join('、')}`);
+        return r;
+      });
+    },
+
     /** 这张卡通用的图鉴（给控制台、图鉴页面用；改了以后调 saveCardDex） */
     cardDex() { return guard('读取图鉴时出错', getCard); },
     saveCardDex() { return guard('保存图鉴时出错', saveCard); },

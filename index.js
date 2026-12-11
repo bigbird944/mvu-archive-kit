@@ -15,6 +15,9 @@
 //      和 mvu_archive_kit_open 事件（酒馆助手脚本的按钮里 eventEmit 它）。
 //  10. （5c）资料库单独一个窗口：变量面板、存档（只读）、图鉴（能改）、备份（只读），只看当前聊天。控制台只管设置和卡，
 //      分「这张卡」（角色卡、卡设置）、「通用」（默认设置、模型接口）两组。抽屉两个按钮；魔法棒两项；悬浮球点开弹两个子入口。
+//  11. （5d）模型接口：插件自己调用模型的几处（单独写大总结、图鉴的模板化和校正、写适配配置）用控制台「模型接口」页签选的那个
+//      （酒馆当前连着的、酒馆保存的连接配置、自己填写；自己填的密钥只进浏览器的 localStorage）。逻辑在 shell/model.mjs。
+//      校正写进最新一层时用 MVU 执行指令，那次执行发的事件插件自己挡掉（quietParse），另记「校正写入」节点。
 // 还没做什么：AI 助手界面（所以卡自己带 MVU 变量的卡还没法自动写出适配配置）、适配配置的编辑界面。
 // 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
 //       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
@@ -37,6 +40,8 @@ import { createInlineBars } from './ui/inline.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry } from './shell/cardio.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
 import { MVU_PRESETS } from './core/mvupreset.mjs';
+import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
+import { createNativeBlock } from './ui/native.mjs';
 
 const BASE = new URL('.', import.meta.url);
 const LOG = '[存档插件]';
@@ -158,6 +163,21 @@ function archiveConfig() {
   cfgCache = { id: ch.avatar, config };
   return config;
 }
+// ───────── 5d：模型接口（shell/model.mjs）。设置存在扩展设置的 model 里（不含密钥），密钥只在 localStorage ─────────
+const modelCaller = createModelCaller({
+  ctx,
+  getSettings: () => { profiles(); return ctx().extensionSettings[EXTENSION_ID].model; },
+  storage: globalThis.localStorage,
+});
+function saveModelSettings(patchObj) {
+  profiles();
+  const own = ctx().extensionSettings[EXTENSION_ID];
+  own.model = storableModelSettings({ ...modelCaller.settings(), ...patchObj });
+  saveSettings();
+}
+// 插件自己让 MVU 执行指令（校正的预览）时，MVU 照样发「指令解析完」「变量更新结束」事件；这段时间里自动存档不接这些事件（§9.28.2d）
+let quietParse = 0;
+
 const runtime = createRuntime({
   getConfig: archiveConfig,
   readStore: () => readStore(ctx().chatMetadata),
@@ -188,8 +208,8 @@ const runtime = createRuntime({
   },
   writeCardDex: () => saveSettings(),
   getFloorText: floor => { const m = ctx().chat[floor]; return m && typeof m.mes === 'string' ? m.mes : ''; },
-  // 单独写大总结（§9.28.10）：用酒馆当前连着的模型发一次请求，不带聊天记录、不生成楼层（1.19.1 public/script.js 的 generateRaw）
-  generateRaw: ({ system, prompt }) => ctx().generateRaw({ systemPrompt: system, prompt }),
+  // 单独写大总结（§9.28.10）：发一次请求，不带聊天记录、不生成楼层。5d 起用「模型接口」页签选的那个（默认还是酒馆当前连着的，generateRaw）
+  generateRaw: ({ system, prompt }) => modelCaller.call({ system, prompt }),
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
   // 没被隐藏的楼层（别的隐藏脚本、/hide 会把旧楼层标成 is_system，酒馆不发它们）：推算这次会发哪些楼层用
   getVisibleFloors: () => ctx().chat.map((m, i) => (m && !m.is_system ? i : -1)).filter(i => i >= 0),
@@ -488,7 +508,54 @@ const dexHost = {
   confirm: lines => confirmBox(lines),
   notify: (level, text) => toast(level, text),
   openArchive(key) { openLibrary('archive', { archive: key }); },
+  // 5d：调用模型（模板化、校正）。返回模型回复的原文；失败时抛错，页面把错误原样给玩家看
+  askModel: ask => modelCaller.call(ask),
+  modelLabel: () => modelCaller.describe(),
+  /** 校正能不能写进最新一层的变量：要有 MVU、开着自动存档、这个对象在最新一层的变量里。能就返回 { floor }，不能返回 { reason } */
+  liveTarget(collection, key) {
+    const M = globalThis.Mvu;
+    if (!M || typeof M.parseMessage !== 'function' || typeof M.replaceMvuData !== 'function' || typeof M.getMvuData !== 'function') return { reason: '没有 MVU（或这一版 MVU 没有需要的接口）' };
+    const cfg = archiveConfig();
+    if (!cfg) return { reason: '这张卡没开自动存档' };
+    const col = cfg.collections.find(c => c.id === collection);
+    const latest = latestStatData(ctx().chat);
+    if (!col || !latest) return { reason: '这段聊天里还没有变量' };
+    const items = getPathOf(latest.data, col.path);
+    if (!items || typeof items !== 'object' || !(key in items)) return { reason: `它现在不在最新一层的变量里（第 ${latest.floor} 层），只能改图鉴里这条` };
+    return { floor: latest.floor, path: col.path };
+  },
+  /** 在最新一层变量的副本上用 MVU 执行指令（不写回）。返回 { floor, chatLength, rootBefore, rootAfter, vars } */
+  async previewLive(text) {
+    const M = globalThis.Mvu;
+    const latest = latestStatData(ctx().chat);
+    if (!latest) throw new Error('这段聊天里还没有变量');
+    const old = M.getMvuData({ type: 'message', message_id: latest.floor });
+    if (!old || !old.stat_data) throw new Error(`读不到第 ${latest.floor} 层的变量`);
+    const before = JSON.parse(JSON.stringify(old));
+    quietParse++;
+    let vars;
+    try { vars = await M.parseMessage(['<UpdateVariable>', text, '</UpdateVariable>'].join('\n'), old); } finally { quietParse--; }
+    if (!vars || !vars.stat_data) throw new Error('MVU 没有返回变量');
+    return { floor: latest.floor, chatLength: ctx().chat.length, rootBefore: before.stat_data, rootAfter: vars.stat_data, vars };
+  },
+  /** 把预览过的结果写进那一层（不新建楼层），再记「校正写入」节点 */
+  async commitLive(preview, targets) {
+    const M = globalThis.Mvu;
+    const latest = latestStatData(ctx().chat);
+    if (!latest || latest.floor !== preview.floor || ctx().chat.length !== preview.chatLength) throw new Error('预览之后聊天变了（有了新楼层或删了楼层），请重新预览');
+    await M.replaceMvuData(preview.vars, { type: 'message', message_id: preview.floor });
+    try { await ctx().saveChat(); } catch (e) { console.debug(LOG, e); }
+    runtime.correct({ stat: preview.vars.stat_data, floor: preview.floor, targets });
+    scheduleRefresh();
+    return true;
+  },
 };
+/** 按配置里的路径取值（点分隔） */
+function getPathOf(root, path) {
+  let cur = root;
+  for (const seg of String(path || '').split(/[./]/).filter(Boolean)) { if (!cur || typeof cur !== 'object') return undefined; cur = cur[seg]; }
+  return cur;
+}
 async function renderDexPage() {
   runtime.flushDeleted();
   runtime.syncManual();
@@ -738,10 +805,20 @@ function buildPage() {
   const pane = (...nodes) => { const box = el('div', 'mvk-con-pane'); box.append(...nodes.filter(Boolean)); return box; };
   ui.noCardNote = el('div', 'mvk-con-line', '还没有选中角色卡：先在上面选一张卡；要改所有卡共用的默认，到「通用 · 默认设置」。');
   ui.settingsBlock = pane(ui.otherNote, ui.noCardNote, ui.layerBox, show);
-  ui.slots = { card: pane(card, presets), settings: pane(), defaults: pane() };
-  const model = pane(section('模型接口'),
-    el('div', 'mvk-con-line', '还没做（第 5 步的 5d）。现在插件单独写大总结时，用的是酒馆当前连着的模型。'),
-    el('div', 'mvk-con-note', '定下来的做法：默认直接用酒馆里保存的连接配置（Connection Profiles），选一个就行；也可以选「自己填写」，填接口地址、模型和密钥。自己填的密钥只存在这个浏览器里，不写进扩展设置，也不写进角色卡和日志。'));
+  // 5e：原生 MVU 卡的适配（适配配置、核心记事三选一），只在选中的是原生卡时出现（ui/native.mjs）
+  ui.native = createNativeBlock({
+    el, button, help, toast, confirm: lines => confirmBox(lines),
+    askModel: a => modelCaller.call(a), modelLabel: () => modelCaller.describe(),
+    getChoice: id => { profiles(); const n = ctx().extensionSettings[EXTENSION_ID].native; return n && n[id] && typeof n[id].choice === 'string' ? n[id].choice : ''; },
+    setChoice: (id, choice) => { profiles(); const own = ctx().extensionSettings[EXTENSION_ID]; (own.native ||= {})[id] = { ...(own.native[id] || {}), choice }; saveSettings(); },
+    saveConfig(id, config, cardName) {
+      const res = settings.saveProfile(profiles(), id, { config, cardName, now: new Date().toISOString() });
+      if (res.ok) { saveSettings(); cfgCache = null; refreshAll(); }
+      return res;
+    },
+  });
+  ui.slots = { card: pane(card, ui.native.node, presets), settings: pane(), defaults: pane() };
+  const model = pane(buildModelSection());
   return [
     { id: 'card', group: 'card', label: '角色卡', panel: ui.slots.card },
     { id: 'settings', group: 'card', label: '卡设置', panel: ui.slots.settings },
@@ -759,7 +836,112 @@ function openConsole(tab) {
   }
   consolePage.open(tab);
 }
+/** 「通用 · 模型接口」页签（5d）：选用哪个模型；自己填写的密钥只进这个浏览器 */
+function buildModelSection() {
+  const sec = section('模型接口');
+  ui.modelNow = el('div', 'mvk-con-line');
+  const modeLine = el('label', 'mvk-con-num mvk-con-pick');
+  ui.modelMode = el('select', 'text_pole mvk-con-select');
+  ui.modelMode.setAttribute('aria-label', '用哪个模型');
+  for (const [v, t] of Object.entries(MODES)) { const o = el('option', '', t); o.value = v; ui.modelMode.append(o); }
+  ui.modelMode.addEventListener('change', () => { saveModelSettings({ mode: ui.modelMode.value }); renderModel(); });
+  modeLine.append(el('span', '', '用哪个'), ui.modelMode);
+  // 连接配置
+  ui.modelProfileBox = el('div', 'mvk-con-hide');
+  const pLine = el('label', 'mvk-con-num mvk-con-pick');
+  ui.modelProfile = el('select', 'text_pole mvk-con-select');
+  ui.modelProfile.setAttribute('aria-label', '选一个连接配置');
+  ui.modelProfile.addEventListener('change', () => { saveModelSettings({ profileId: ui.modelProfile.value }); renderModel(); });
+  pLine.append(el('span', '', '连接配置'), ui.modelProfile);
+  ui.modelProfileNote = el('div', 'mvk-con-note');
+  ui.modelProfileBox.append(pLine, ui.modelProfileNote);
+  // 自己填写
+  ui.modelCustomBox = el('div', 'mvk-con-hide');
+  const field = (label, type, key, placeholder) => {
+    const line = el('label', 'mvk-con-num mvk-con-pick');
+    const input = el('input', 'text_pole');
+    input.type = type;
+    input.placeholder = placeholder;
+    input.setAttribute('aria-label', label);
+    if (key) input.addEventListener('change', () => { saveModelSettings({ [key]: input.value }); renderModel(); });
+    line.append(el('span', '', label), input);
+    ui.modelCustomBox.append(line);
+    return input;
+  };
+  ui.modelUrl = field('接口地址', 'text', 'url', '形如 https://example.com/v1');
+  ui.modelName = field('模型', 'text', 'model', '模型名称');
+  ui.modelKey = field('密钥', 'password', '', '');
+  ui.modelKey.autocomplete = 'off';
+  const keyRow = el('div', 'mvk-con-row');
+  keyRow.append(
+    button('存密钥', () => {
+      if (!ui.modelKey.value) { toast('error', '先在上面填密钥。'); return; }
+      if (!modelCaller.setKey(ui.modelKey.value)) { toast('error', '没能存进浏览器（浏览器不让存）。'); return; }
+      ui.modelKey.value = '';
+      toast('success', '密钥存进这个浏览器了（没写进扩展设置、角色卡和日志）。');
+      renderModel();
+    }),
+    button('清掉密钥', () => { modelCaller.setKey(''); ui.modelKey.value = ''; renderModel(); }));
+  ui.modelKeyNote = el('div', 'mvk-con-note');
+  ui.modelCustomBox.append(keyRow, ui.modelKeyNote);
+  // 最多回复多少
+  const maxLine = el('label', 'mvk-con-num');
+  ui.modelMax = el('input', 'text_pole');
+  ui.modelMax.type = 'number'; ui.modelMax.min = '16'; ui.modelMax.step = '1';
+  ui.modelMax.addEventListener('change', () => {
+    const n = Number(ui.modelMax.value);
+    if (!Number.isInteger(n) || n < 16) { toast('error', '请填不小于 16 的整数。'); renderModel(); return; }
+    saveModelSettings({ maxTokens: n });
+  });
+  maxLine.append(el('span', '', '最多回复多少 token'), ui.modelMax);
+  ui.modelMaxLine = maxLine;
+  // 试一下
+  ui.modelTry = el('div', 'mvk-con-result');
+  ui.modelTry.setAttribute('aria-live', 'polite');
+  const tryRow = el('div', 'mvk-con-row');
+  tryRow.append(button('试一下', async () => {
+    ui.modelTry.replaceChildren(el('div', 'mvk-con-line', `正在问 ${modelCaller.describe()}…`));
+    try {
+      const reply = await modelCaller.call({ system: '这是一次连接测试。只回复「通了」两个字。', prompt: '测试' });
+      ui.modelTry.replaceChildren(el('div', 'mvk-con-h', '通了'), el('div', 'mvk-con-line', `模型回复：${String(reply).slice(0, 200)}`));
+    } catch (e) {
+      ui.modelTry.replaceChildren(el('div', 'mvk-con-h', '没通'), el('div', 'mvk-con-line', e && e.message ? e.message : String(e)));
+    }
+  }));
+  sec.append(ui.modelNow, modeLine, ui.modelProfileBox, ui.modelCustomBox, maxLine, tryRow, ui.modelTry, help([
+    '用在这几处：未了结了结后单独写大总结；图鉴里「让模型做成模板」「让模型校正」；原生 MVU 卡「让模型写适配配置」。每次都会花这个接口的额度。',
+    '「酒馆当前连着的模型」就是你聊天用的那个，不用另外设置。「连接配置」用酒馆里存好的一套（在酒馆顶部的连接页里存）。「自己填写」是浏览器直接发请求，有的接口不允许网页直接访问，连不上时改用连接配置。',
+    '自己填的密钥只存在这个浏览器里（换浏览器、清浏览器数据就没了），不写进扩展设置，也不写进角色卡、存档、导出和日志。',
+  ]));
+  return sec;
+}
+function renderModel() {
+  if (!ui.modelMode) return;
+  const s = modelCaller.settings();
+  ui.modelNow.textContent = `现在用：${modelCaller.describe()}`;
+  if (globalThis.document.activeElement !== ui.modelMode) ui.modelMode.value = s.mode;
+  ui.modelProfileBox.hidden = s.mode !== 'profile';
+  ui.modelCustomBox.hidden = s.mode !== 'custom';
+  ui.modelMaxLine.hidden = s.mode === 'current';
+  if (globalThis.document.activeElement !== ui.modelMax) ui.modelMax.value = String(s.maxTokens);
+  if (s.mode === 'profile') {
+    const av = modelCaller.profiles();
+    const none = el('option', '', av.list.length ? '（选一个）' : '（没有能用的连接配置）');
+    none.value = '';
+    ui.modelProfile.replaceChildren(none, ...av.list.map(p => { const o = el('option', '', `${p.name}${p.model ? `（${p.model}）` : ''}`); o.value = p.id; return o; }));
+    ui.modelProfile.value = av.list.some(p => p.id === s.profileId) ? s.profileId : '';
+    ui.modelProfileNote.textContent = !av.ok ? `读不到连接配置：${av.reason}` : av.list.length ? '只列出能用的（对话补全、文本补全两类）。' : '酒馆里还没有存连接配置：先在酒馆顶部的连接页里存一个。';
+  }
+  if (s.mode === 'custom') {
+    if (globalThis.document.activeElement !== ui.modelUrl) ui.modelUrl.value = s.url;
+    if (globalThis.document.activeElement !== ui.modelName) ui.modelName.value = s.model;
+    const has = modelCaller.hasKey();
+    ui.modelKey.placeholder = has ? '已经存了一个（不显示）；要换就填新的再点「存密钥」' : '没存密钥；不需要密钥的接口可以不填';
+    ui.modelKeyNote.textContent = has ? '这个浏览器里存着密钥。' : '这个浏览器里没有存密钥。';
+  }
+}
 function onConsoleTab(id) {
+  if (id === 'model') renderModel();
   if (id === 'card' || id === 'settings') ui.slots[id].prepend(ui.pickBox);
   if (id === 'settings' || id === 'defaults') ui.slots[id].append(ui.settingsBlock);
   renderConsole();
@@ -846,6 +1028,11 @@ function renderConsole() {
   // 安装这一块：按这张卡的情况决定哪些按钮出现
   const ours = !!(v.inspection && v.inspection.installed);
   const bare = v.bare;
+  ui.native.render({
+    cardId: v.cardId, card: v.card, native: !!(v.cardId && bare && bare.hasMvu && !ours), current: v.current,
+    stat: v.current ? state.stat : null, config: v.profile ? settings.effectiveConfig(v.profile) : null,
+    entries: v.card && v.card.data && v.card.data.character_book && Array.isArray(v.card.data.character_book.entries) ? v.card.data.character_book.entries : [],
+  });
   const canInstall = !!v.cardId && !!bare && !bare.hasMvu && !busy;
   const preset = MVU_PRESETS[ui.presetSelect.value];
   ui.installBtn.textContent = ours ? '在这张副本上重装' : '复制一份并安装';
@@ -866,7 +1053,7 @@ function renderConsole() {
   if (busy) ui.installWhy.textContent = '正在处理，请稍等…';
   else if (!v.cardId) ui.installWhy.textContent = '选中一张角色卡后才能安装。';
   else if (ours) ui.installWhy.textContent = `这是本插件的副本${v.inspection.installed.mvuPreset ? `，现在装的是「${presetLabel(v.inspection.installed.mvuPreset)}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
-  else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。';
+  else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。要让插件给它存档，先在上面「原生 MVU 卡：适配」里写适配配置。';
   else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。会先复制一份，原卡不动。';
 }
 /** 选卡的下拉框：第一项跟着当前聊天，后面是酒馆里所有的角色卡（按名字排） */
@@ -1279,8 +1466,9 @@ function start() {
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
   on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); runtime.open(); clearTimeout(repairTimer); repairer.reset(); });
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
-  on(MVU_COMMAND_PARSED, (variables, commands, text) => { runtime.onCommandParsed(variables, commands, text); });
+  on(MVU_COMMAND_PARSED, (variables, commands, text) => { if (quietParse) return; runtime.onCommandParsed(variables, commands, text); });
   on(MVU_UPDATE_ENDED, (variables, before) => {
+    if (quietParse) return; // 插件自己让 MVU 执行校正指令（预览）：不存档
     const r = runtime.onUpdateEnded(variables, before);
     if (r && r.skipped) { noteOldFloor(); return; }
     if (!r || !r.stale) return;

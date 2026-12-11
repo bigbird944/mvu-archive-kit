@@ -25,6 +25,9 @@ import * as repairShell from '../shell/repair.mjs';
 import * as dex from '../core/dex.mjs';
 import * as evolve from '../core/evolve.mjs';
 import * as dexPage from '../ui/dexpage.mjs';
+import * as ask from '../core/modelask.mjs';
+import * as modelShell from '../shell/model.mjs';
+import * as native from '../ui/native.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -1508,8 +1511,11 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.includes('当前变量取自第 1 层')), '控制台也跟着刷新');
     ok(Object.keys(handlers).includes(host.MVU_UPDATE_ENDED), '也监听了 MVU 的「变量更新结束」');
     dlg.close();
-    const buttons = all(pg).filter(n => n.attrs.role === 'button').map(n => n.textContent);
-    eq(buttons, ['在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层'], '控制台页面上的按钮（存档、图鉴挪去资料库了）');
+    const nativeBox = all(pg).find(n => String(n.className).includes('mvk-con-native'));
+    ok(nativeBox && nativeBox.hidden, '不是原生 MVU 卡：「原生 MVU 卡：适配」那一块藏着');
+    const inNative = new Set(all(nativeBox));
+    const buttons = all(pg).filter(n => n.attrs.role === 'button' && !inNative.has(n)).map(n => n.textContent);
+    eq(buttons, ['在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '存密钥', '清掉密钥', '试一下'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下）');
     const btn = label => all(pg).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
@@ -1585,7 +1591,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith(`最近一次（第 ${staleAt} 层）：第 ${staleAt} 层的变量更新块没写完`)), '补写那一块的状态行也写着');
     context.chat.pop();
     // 记事的数量：这张卡有记事，所以出现；改一个数立刻按卡保存
-    const numInputs = all(pg).filter(n => n.tag === 'input' && n.type === 'number');
+    const numInputs = all(pg).filter(n => n.tag === 'input' && n.type === 'number' && n.min !== '16'); // 模型接口页签的「最多回复多少 token」（至少 16）不算
     eq([numInputs.length, numInputs[0].value, numInputs[0].min], [9, '10', '1'], '隐藏楼层的层数排在记事前面：默认 10 层，至少 1 层');
     ok(set.SETTING_NOTES.hide.note.includes('不会再触发世界书的绿灯条目') && texts().some(t => t.includes('不会再触发世界书的绿灯条目')), '隐藏楼层的说明里写着：旧楼层里的关键词不再触发世界书');
     ok(typeof globalThis.mvuArchiveKit_interceptGeneration === 'function', '生成拦截器挂在 manifest 写的那个名字上');
@@ -1706,7 +1712,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false]], '说明文字都收起来，点开才看（隐藏楼层、自动补写的说明在记事的数量前面）；备选的预设单独列出');
+    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；备选的预设单独列出');
     ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 
@@ -3663,6 +3669,266 @@ await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核�
   } finally {
     globalThis.document = savedDoc;
   }
+});
+
+await test('5d 模型接口：三种来源（酒馆当前的、连接配置、自己填写）；密钥只在浏览器存储里，存设置时去掉，报错里换成 ***', async () => {
+  const calls = [];
+  let saved = { mode: 'current' };
+  const store = new Map();
+  const storage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+  const fakeCtx = {
+    generateRaw: async o => { calls.push(['raw', o]); return '当前的回复'; },
+    ConnectionManagerRequestService: {
+      getSupportedProfiles: () => [{ id: 'p1', name: '便宜的', api: 'openai', model: 'm-small' }],
+      sendRequest: async (id, messages, max, opts) => { calls.push(['profile', id, messages, max, opts.stream]); return { content: '配置的回复', reasoning: '' }; },
+    },
+  };
+  const fetchImpl = async (url, init) => {
+    calls.push(['fetch', url, init.headers.Authorization, JSON.parse(init.body).model]);
+    return { ok: false, status: 401, text: async () => 'bad key sk-SECRET-123 rejected' };
+  };
+  const mc = modelShell.createModelCaller({ ctx: () => fakeCtx, getSettings: () => saved, storage, fetchImpl });
+  eq(await mc.call({ system: '系统', prompt: '问' }), '当前的回复', '默认：酒馆当前连着的模型');
+  eq(calls[0], ['raw', { systemPrompt: '系统', prompt: '问' }], '用 generateRaw，系统提示词和问题分开传');
+  saved = { mode: 'profile', profileId: '' };
+  let err = '';
+  try { await mc.call({ prompt: 'x' }); } catch (e) { err = e.message; }
+  ok(err.includes('还没选连接配置'), '连接配置没选时说清楚');
+  saved = { mode: 'profile', profileId: 'p1', maxTokens: 900 };
+  eq(await mc.call({ system: 's', prompt: 'q' }), '配置的回复', '连接配置：取回复的 content');
+  eq(calls[1], ['profile', 'p1', [{ role: 'system', content: 's' }, { role: 'user', content: 'q' }], 900, false], '按选的配置、带系统消息、不用流式、用设的最大长度');
+  eq(mc.describe(), '连接配置「便宜的」（m-small）', '界面上写用的是哪个');
+  saved = { mode: 'custom', url: 'https://x.example/v1', model: 'm1' };
+  eq(mc.setKey('sk-SECRET-123'), true, '密钥存进浏览器存储');
+  err = '';
+  try { await mc.call({ prompt: 'q' }); } catch (e) { err = e.message; }
+  eq(calls[2], ['fetch', 'https://x.example/v1/chat/completions', 'Bearer sk-SECRET-123', 'm1'], '自己填写：密钥只用在请求头里');
+  ok(err.includes('401') && !err.includes('sk-SECRET-123') && err.includes('***'), '报错里的密钥换成 ***');
+  const stored = modelShell.storableModelSettings({ ...saved, apiKey: 'sk-SECRET-123', key: 'x' });
+  ok(!JSON.stringify(stored).includes('sk-SECRET'), '要存进扩展设置的那份不带密钥');
+  eq(Object.keys(stored), ['mode', 'profileId', 'url', 'model', 'maxTokens'], '只存这几项');
+  eq(modelShell.normalizeModelSettings({ mode: '乱写', maxTokens: 3 }).mode, 'current', '坏的设置换成默认');
+  mc.setKey('');
+  eq(mc.hasKey(), false, '清掉密钥');
+  const broken = modelShell.createModelCaller({ ctx: () => ({ ConnectionManagerRequestService: { getSupportedProfiles() { throw new Error('Connection Manager is not available'); } } }), getSettings: () => ({ mode: 'profile' }), storage });
+  eq(broken.profiles(), { ok: false, reason: 'Connection Manager is not available', list: [] }, '连接配置扩展停用时不报错、说明原因');
+});
+
+await test('5d 校正：认 MVU 指令（单引号、三个参数、列表、删、加）；在副本上执行；核对标出路径不对、没效果、类型不对', () => {
+  const text = [
+    '我改了两处。',
+    '<UpdateVariable>',
+    "_.set('人.char00001.等级', 6);//等级偏低",
+    '_.set("人.char00001.身份", "城门守卫", "守卫队长");//升职',
+    "_.set('人.char00001.技能', ['盘查', '剑术']);",
+    "_.add('人.char00001.等级', 1);",
+    "_.set('人.char00002.等级', 9);//别人",
+    "_.set('人.char00001.名', '约翰');",
+    "_.set('人.char00001.在场', '是');",
+    "_.set('人.char00001.等级', ",
+    '</UpdateVariable>',
+  ].join('\n');
+  const block = ask.extractCommandBlock(text);
+  ok(block.startsWith("_.set('人.char00001.等级'") && !block.includes('我改了'), '只取指令块里面的');
+  const cmds = ask.parseCommands(block);
+  eq(cmds.map(c => c.op), ['set', 'set', 'set', 'add', 'set', 'set', 'set', 'set'], '认出 8 条（最后一条没写完）');
+  eq([cmds[0].path, cmds[0].args, cmds[0].reason], [['人', 'char00001', '等级'], [6], '等级偏低'], '路径、值、原因');
+  eq(cmds[1].args, ['城门守卫', '守卫队长'], '三个参数的写法');
+  eq(cmds[2].args[0], ['盘查', '剑术'], '单引号的列表也认');
+  ok(cmds[7].error, '没写完的标出错');
+  const objPath = ['人', 'char00001'];
+  const root = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true } } };
+  const run = ask.commandsUnder(cmds, objPath);
+  eq(run.length, 6, '不在这个对象下面的、出错的不执行');
+  const r = ask.applyCommands(root, run);
+  eq(root.人.char00001.等级, 5, '原来那份不动（在副本上执行）');
+  eq(r.result.人.char00001, { 名: '约翰', 身份: '守卫队长', 等级: 7, 技能: ['盘查', '剑术'], 在场: '是' }, '执行结果');
+  const c = ask.checkCorrection({ objPath, cmds, rootBefore: root, rootAfter: r.result, errors: r.errors });
+  eq(c.changed, ['身份', '等级', '技能', '在场'], '改了哪几项');
+  const msg = c.issues.map(i => `${i.level}|${i.message}`);
+  ok(msg.some(m => m.startsWith('error|路径不在这个对象')), '别的对象的指令标出来');
+  ok(msg.some(m => m === 'warn|没有效果：新值和原来一样'), '没效果的标出来');
+  ok(msg.some(m => m.startsWith('error|类型不能改')), '类型不对的标出来（是／否写成了文字）');
+  ok(c.issues.some(i => i.level === 'error' && i.message === '括号没有闭合') === false && cmds[7].error === '括号没有闭合', '没闭合的那条单独标');
+  const empty = ask.checkCorrection({ objPath, cmds: [], rootBefore: root, rootAfter: root });
+  eq([empty.changed, empty.issues[0].message], [[], '没有认出任何指令（模型可能觉得不用改，或者格式不对）'], '什么都没认出也给玩家看');
+  const bad = ask.applyCommands(root, ask.parseCommands("_.set('人.char00009.等级', 1); _.add('人.char00001.名', 1); _.delete('人.char00001.技能', '剑术');"));
+  eq(bad.errors.map(e => e.message), ['路径不对：人.char00009 不存在', '_.add 只能给数字加减', '列表里没有要删的这一项'], '执行时的错误');
+  eq(ask.joinPath(['人', 'a.b', 'x']), '人["a.b"].x', '路径段里有点时用方括号拼回去');
+});
+
+await test('5d 调用模型的模板化、校正：请求里只有选中的对象和字段类型；回的草稿按第一条的字段整理，问题列出来不偷偷改', () => {
+  const entries = [{ key: 'char00001', name: '约翰', data: { 名: '约翰', 等级: 5, 技能: ['盘查'], 在场: true } }, { key: 'char00002', name: '杰克', data: { 名: '杰克', 等级: 3, 技能: [], 在场: true } }];
+  const req = ask.buildTemplateAsk({ collection: '人', label: '人物', entries });
+  ok(req.prompt.includes('- 等级：数字') && req.prompt.includes('共 2 条') && req.prompt.includes('杰克（char00002）'), '请求里有字段类型和每一条');
+  ok(req.system.includes('归纳共通的部分') && req.system.includes('填写建议') && req.system.includes('不要留空'), '要求：去个人化、写建议、归纳、别留空');
+  eq(req.over, false, '不长不提醒');
+  eq(ask.buildTemplateAsk({ collection: '人', entries: [{ key: 'a', name: 'a', data: { 文: 'x'.repeat(130000) } }] }).over, true, '超过 3 万 token 提醒（不截断）');
+  const reply = '好的\n```json\n{"name":"守卫","keywords":["守卫","卫兵"],"data":{"名":"","等级":"3-6","技能":["盘查"],"外号":"x"},"hints":{"名":"西式名","等级":"3–6"}}\n```';
+  const p = ask.parseTemplateReply(reply, entries[0].data);
+  eq(p.draft.data, { 名: '', 等级: '3-6', 技能: ['盘查'], 在场: true }, '按第一条的字段整理：漏了的用第一条补，多的丢掉，类型不对的照原样放');
+  eq([p.draft.name, p.draft.keywords, p.draft.hints.技能], ['守卫', ['守卫', '卫兵'], ''], '名字、关键词、建议');
+  ok(p.notes.some(t => t.includes('漏了字段「在场」')) && p.notes.some(t => t.includes('多写了字段「外号」')) && p.notes.some(t => t.startsWith('「等级」的类型不对')) && p.notes.some(t => t.includes('没有填写建议：技能、在场')), '问题都列出来');
+  eq(ask.parseTemplateReply('我不知道', entries[0].data).ok, false, '回的不是 JSON：不能用，原话交给页面显示');
+  const c = ask.buildCorrectAsk({ path: ['人', 'char00001'], name: '约翰', data: entries[0].data, template: { name: '守卫', data: { 等级: 4 }, hints: { 等级: '3–6' } }, note: '等级太低', mode: 'regen' });
+  ok(c.system.includes("_.set('人.char00001.某个字段'") && c.system.includes('重新生成') && c.prompt.includes('- 等级：3–6') && c.prompt.includes('玩家说哪里不对：等级太低'), '校正请求：路径、力度、模板建议、玩家的话');
+  ok(ask.buildCorrectAsk({ path: ['人', 'x'], data: {}, mode: 'fix' }).system.includes('只改明显不合理'), '「校正」只改不合理的');
+});
+
+await test('5d 校正写进最新一层后记「校正写入」节点；没变的不记', () => {
+  const config = dexCfg();
+  const store = core.createStore();
+  const s = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: [], 在场: true } }, 地: {} };
+  core.onUpdateEnded({ store, config, before: { 人: {}, 地: {} }, after: s, floor: 4 });
+  const fixed = clone(s);
+  fixed.人.char00001.等级 = 6;
+  const r = core.recordCorrect({ store, config, stat: fixed, floor: 4, targets: [{ collection: '人', key: 'char00001' }, { collection: '人', key: 'char00009' }] });
+  eq(r.changed, [{ collection: '人', key: 'char00001' }], '只记变了的、在变量里的');
+  const now = core.getArchived(store, '人', 'char00001');
+  eq([now.reason, now.data.等级, now.floor], ['correct', 6, 4], '原因是校正、记在那一层');
+  eq(core.recordCorrect({ store, config, stat: fixed, floor: 4, targets: [{ collection: '人', key: 'char00001' }] }).changed, [], '再记一次：没变不记');
+  eq(view.REASON_LABELS ? view.REASON_LABELS.correct : '校正写入', '校正写入', '查看页上写「校正写入」');
+});
+
+await test('5d 图鉴页：让模型做成模板（草稿进编辑框、原话给看、确认才存）；让模型校正（预览改前改后、确认才存进图鉴）', async () => {
+  const all = n => [n, ...n.children.flatMap(all)];
+  const mk = tag => {
+    const n = { tag, className: '', textContent: '', children: [], attrs: {}, listeners: {}, hidden: false, value: '', style: {}, disabled: false, checked: false,
+      append(...c) { n.children.push(...c.filter(x => x !== undefined && x !== null)); },
+      replaceChildren(...c) { n.children = c.filter(x => x !== undefined && x !== null); },
+      remove() { n.removed = true; }, focus() {},
+      setAttribute(k, v) { n.attrs[k] = String(v); }, getAttribute(k) { return n.attrs[k]; },
+      addEventListener(type, fn) { (n.listeners[type] ||= []).push(fn); },
+      fire(type) { for (const fn of n.listeners[type] || []) fn({}); },
+      classList: { toggle(c, on) { const s = new Set(n.className.split(' ').filter(Boolean)); if (on ?? !s.has(c)) s.add(c); else s.delete(c); n.className = [...s].join(' '); }, add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); }, contains(c) { return n.className.split(' ').includes(c); } } };
+    return n;
+  };
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const savedDoc = globalThis.document;
+  globalThis.document = { createElement: mk };
+  try {
+    const config = dexCfg();
+    const store = core.createStore();
+    const s = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true }, char00002: { 名: '杰克', 身份: '城门守卫', 等级: 3, 技能: [], 在场: true } }, 地: {} };
+    core.onUpdateEnded({ store, config, before: { 人: {}, 地: {} }, after: s, floor: 2 });
+    dex.dexOnUpdate({ store, config, stat: s, floor: 2 });
+    const card = { templates: {}, named: {} };
+    const asked = [];
+    const replies = [
+      '```json\n{"name":"巡夜人","keywords":["巡夜"],"data":{"名":"","身份":"巡夜人","等级":4,"技能":["巡逻"],"在场":true},"hints":{"名":"西式名","身份":"写职务","等级":"3–6","技能":"1–2 个","在场":"新登场写 true"}}\n```',
+      "等级偏低。\n<UpdateVariable>\n_.set('人.char00001.等级', 6);//守卫队长该高一点\n_.set('人.char00002.等级', 9);\n</UpdateVariable>",
+    ];
+    const notes = [];
+    const hostApi = {
+      load: () => ({ store, config, card, backup: null, schema: null, stat: s, active: true }),
+      edit(fn) { return fn(store, config, card) || {}; },
+      toInput() {}, exportEntries() {}, openArchive() {},
+      confirm: async () => true,
+      notify: (level, text) => notes.push(level + '：' + text),
+      askModel: async a => { asked.push(a); return replies.shift(); },
+      modelLabel: () => '测试模型',
+    };
+    const box = mk('div');
+    const page = dexPage.mountDexPage(box, hostApi);
+    const texts = () => all(box).map(n => String(n.textContent)).filter(Boolean);
+    const btnOf = label => all(box).find(n => n.tag === 'button' && n.textContent === label && !n.hidden);
+    for (const cb of all(box).filter(n => n.className === 'mvk-dex-pick')) { cb.checked = true; cb.fire('change'); }
+    btnOf('让模型把这 2 条做成模板').fire('click');
+    await tick(); await tick();
+    eq(asked.length, 1, '问了一次模型');
+    ok(asked[0].prompt.includes('约翰（char00001）') && asked[0].prompt.includes('杰克（char00002）') && !asked[0].prompt.includes('聊天'), '发的是勾选的两条');
+    ok(texts().includes('做成模板（模型写的草稿）') && all(box).some(n => n.tag === 'pre' && String(n.textContent).includes('"巡夜人"')), '草稿进编辑框，模型的原话放在下面');
+    eq(all(box).find(n => n.attrs['aria-label'] === '模板名字').value, '巡夜人', '模型起的名字填好了');
+    eq(Object.keys(store.dex).length, 0, '没确认之前不存');
+    btnOf('存成模板').fire('click');
+    const tid = Object.keys(store.dex)[0];
+    eq([store.dex[tid].name, store.dex[tid].data.等级, store.dex[tid].hints.等级, store.named.人.char00001.template], ['巡夜人', 4, '3–6', tid], '确认后存成模板，两条具名改成参考它');
+
+    page.open('char00001');
+    btnOf('让模型校正').fire('click');
+    ok(texts().some(t => t.startsWith('让模型校正「约翰」')) && !texts().some(t => t.startsWith('最新一层变量里的它')), '外壳没给「写进变量」时只能改图鉴里这条');
+    all(box).find(n => n.attrs['aria-label'] === '哪里不对').value = '等级太低';
+    all(box).find(n => n.attrs['aria-label'] === '哪里不对').fire('input');
+    btnOf('发给模型').fire('click');
+    await tick(); await tick();
+    ok(asked[1].prompt.includes('玩家说哪里不对：等级太低') && asked[1].prompt.includes(`参考模板「巡夜人」`), '校正请求带上玩家的话和参考模板');
+    const cmdBox = all(box).find(n => n.attrs['aria-label'] === '更新指令（可以改）');
+    ok(cmdBox.value.startsWith("_.set('人.char00001.等级', 6)"), '指令放进可以改的框里');
+    btnOf('预览').fire('click');
+    await tick();
+    ok(texts().includes('会改这几项：等级') && texts().some(t => t.includes('路径不在这个对象')), '预览：会改哪几项；别的对象的指令标出来');
+    ok(!store.named.人.char00001.edited, '预览不存');
+    btnOf('存进图鉴').fire('click');
+    eq([store.named.人.char00001.edited.等级, core.getArchived(store, '人', 'char00001').data.等级], [6, 5], '确认后存进图鉴；存档、变量不动');
+    ok(notes.some(t => t.startsWith('success：校正存进图鉴了')), '提示存好了');
+    page.destroy();
+  } finally {
+    globalThis.document = savedDoc;
+  }
+});
+
+await test('5e 原生 MVU 卡：三选一（③还不能选）；让模型写适配配置（只发结构轮廓、原话给看、核对过才存，选②时去掉记事）；①列出像记事的字段和写到它的世界书条目', async () => {
+  const all = n => [n, ...n.children.flatMap(all)];
+  const mk = tag => {
+    const n = { tag, className: '', textContent: '', children: [], attrs: {}, listeners: {}, hidden: false, value: '', disabled: false, checked: false,
+      append(...c) { n.children.push(...c.filter(x => x !== undefined && x !== null)); },
+      prepend(...c) { n.children.unshift(...c.filter(x => x !== undefined && x !== null)); },
+      replaceChildren(...c) { n.children = c.filter(x => x !== undefined && x !== null); },
+      setAttribute(k, v) { n.attrs[k] = String(v); },
+      addEventListener(type, fn) { (n.listeners[type] ||= []).push(fn); },
+      fire(type) { for (const fn of n.listeners[type] || []) fn({}); } };
+    return n;
+  };
+  const el = (tag, cls, txt) => { const n = mk(tag); if (cls) n.className = cls; if (txt !== undefined && txt !== null) n.textContent = String(txt); return n; };
+  const button = (label, fn) => { const b = el('div', 'menu_button', label); b.setAttribute('role', 'button'); b.addEventListener('click', fn); return b; };
+  const help = parts => { const d = el('details'); d.append(el('summary', '', '说明'), ...parts.map(p => (typeof p === 'string' ? el('div', '', p) : p))); return d; };
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const choices = {};
+  const saved = [];
+  const asked = [];
+  const stat = { 角色: { 艾莉娅: { 身份: '船长', 好感: 5, 在场: true }, 卡尔: { 身份: '水手', 好感: 1, 在场: false } }, 剧情: { 近期事件: ['开船'], 伏笔: {} } };
+  const reply = '我觉得角色是集合。\n```json\n{"name":"原生卡","collections":[{"id":"角色","path":"角色","label":"角色","nameField":"","presence":{"field":"在场","absentValues":[false]},"matchKey":true}],"notes":{"path":"记事"}}\n```';
+  const block = native.createNativeBlock({
+    el, button, help, toast: () => {}, confirm: async () => true,
+    askModel: async a => { asked.push(a); return reply; }, modelLabel: () => '测试模型',
+    getChoice: id => choices[id] || '', setChoice: (id, c) => { choices[id] = c; },
+    saveConfig: (id, config) => { saved.push({ id, config }); return { ok: true, errors: [] }; },
+  });
+  const texts = () => all(block.node).map(n => String(n.textContent)).filter(Boolean);
+  const btnOf = label => all(block.node).find(n => n.attrs.role === 'button' && n.textContent === label);
+  const entries = [{ comment: '更新规则', content: '每轮往 近期事件 里加一条', enabled: true }, { comment: '无关', content: '天气', enabled: true }];
+  const v = { cardId: '原生.png', card: { name: '原生卡' }, native: true, current: true, stat, config: null, entries };
+  block.render({ ...v, native: false });
+  eq(block.node.hidden, true, '不是原生卡时藏着');
+  block.render(v);
+  ok(!block.node.hidden && texts().includes('还没有适配配置：插件不会给这张卡存档。'), '原生卡：写明还没适配');
+  const radios = all(block.node).filter(n => n.tag === 'input' && n.type === 'radio');
+  eq(radios.map(r => [r.value, r.disabled]), [['disable', false], ['structure', false], ['assistant', true]], '三选一，③还不能选');
+  radios[0].checked = true; radios[0].fire('change');
+  eq(choices['原生.png'], 'disable', '选择存下来');
+  ok(texts().some(t => t.startsWith('· 剧情.近期事件：像「摘要」，世界书里写到它的条目：更新规则')) && texts().some(t => t.startsWith('· 剧情.伏笔：像「未了结」，世界书里没有条目写到它')), '①：列出像记事的字段和写到它的条目');
+  const radios2 = all(block.node).filter(n => n.tag === 'input' && n.type === 'radio');
+  radios2[1].checked = true; radios2[1].fire('change');
+  btnOf('让模型写适配配置').fire('click');
+  await tick(); await tick();
+  ok(asked[0].prompt.includes('变量库结构轮廓') && !asked[0].prompt.includes('开船") && false'), '发的是结构轮廓');
+  ok(texts().includes('模型写好了，核对通过（还没保存）') && all(block.node).some(n => n.className === 'mvk-con-pre' && n.textContent.includes('我觉得角色是集合')), '核对结果和模型的原话都给看');
+  const editor = all(block.node).find(n => n.attrs['aria-label'] === '适配配置（JSON）');
+  ok(!JSON.parse(editor.value).notes, '选②：编辑框里的配置去掉了记事');
+  eq(saved.length, 0, '没点保存之前不存');
+  editor.value = '{坏的'; btnOf('核对').fire('click');
+  ok(texts().some(t => t.startsWith('· 错误：不是合法的 JSON')), '手改坏了：核对指出来');
+  btnOf('保存').fire('click');
+  await tick();
+  eq(saved.length, 0, '有错误不存');
+  editor.value = reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1);
+  btnOf('保存').fire('click');
+  await tick(); await tick();
+  eq([saved.length, saved[0].config.collections[0].path, 'notes' in saved[0].config], [1, '角色', false], '核对通过才存；选②存的时候也去掉记事');
+  eq(native.describeConfig({ collections: [{ id: 'a', label: '角色', path: '角色' }], notes: { path: '记事' } }), '适配配置里有 1 个对象集合：角色（角色）；记事在「记事」。', '给人看的配置摘要');
+  const many = Array.from({ length: 9 }, (_, i) => ({ name: `条目${i}`, enabled: i % 3 !== 0 }));
+  eq(native.mentionText(many), '，世界书里写到它的条目：条目1、条目2、条目4、条目5、条目7、条目8 等，共 9 条（3 条停用中）', '写到字段的条目多了只列 6 条（开着的在前），说总数');
+  eq([native.mentionText([]), native.mentionText([{ name: 'A', enabled: false }])], ['，世界书里没有条目写到它', '，世界书里写到它的条目：A（停用中）'], '没有、少的时候照常列');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);
