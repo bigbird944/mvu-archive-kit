@@ -32,8 +32,9 @@ const UNPINNED_ZOD = /https:\/\/(?:testingcf|cdn)\.jsdelivr\.net\/gh\/StageDog\/
 
 // 加载 MVU 本体和结构适配器时按顺序试的 jsDelivr 镜像（同一个固定提交，内容一样）。
 // 前一个加载报错才换下一个；不设超时：超时后再换源，原来那个晚到了也会执行，MVU 就跑了两份。
-// testingcf 放第一个：它是 v0.4 实机一直在用的源；cdn.jsdelivr.net 是 UP v1.2.5 用的主源，在这里当备用。
-export const CDN_HOSTS = Object.freeze(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net']);
+// testingcf 放第一个：它是 v0.4 实机一直在用的源；cdn.jsdelivr.net 是 UP v1.2.5 用的主源，在这里当备用；
+// gcore 是第三个（驾驶员 12-11 定）：12-11 实测驾驶员的网络连 cdn 时好时坏（一次 25 秒后失败），gcore 连得上。
+export const CDN_HOSTS = Object.freeze(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net', 'gcore.jsdelivr.net']);
 /** 把一个固定版本的地址换成各个镜像的地址，顺序同 CDN_HOSTS */
 export const mirrorsOf = url => CDN_HOSTS.map(h => url.replace(/^https:\/\/[^/]+/, `https://${h}`));
 /** 生成「按顺序试几个镜像、返回模块」的一段代码（表达式，要在模块里用，酒馆助手的脚本就是模块） */

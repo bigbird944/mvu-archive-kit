@@ -182,6 +182,25 @@ export function createRuntime(host) {
     return { floor: f, old: true };
   };
   const skipOld = floor => host.log('warn', `MVU 在重新处理第 ${floor} 层（不是最新一层，多半是 MVU 的「重演」或恢复旧楼层变量），插件这次不存档、不读回、不换编号，免得把之后的存档回退掉`);
+  /**
+   * 跳过旧楼层时清空投递口（摘要列表、标了 inbox 的集合，比如总结、大总结），不写仓库。
+   * MVU「重演」在同一份变量上逐层重跑：旧楼层写进投递口的东西第一次处理时已经收进仓库了，不清掉就会一路带到最后一层，
+   * 在那里被当成新写的再收一次（12-11 实机：第 100、102 层的摘要在第 104 层又存了一遍）。
+   */
+  const clearInbox = stat => {
+    const config = host.getConfig();
+    if (!config || !isObj(stat)) return;
+    const nc = config.notes;
+    if (nc) {
+      const box = core.getPath(stat, nc.path);
+      if (isObj(box) && Array.isArray(box[nc.summary])) box[nc.summary] = [];
+    }
+    for (const col of config.collections || []) {
+      if (!col.inbox) continue;
+      const items = core.getPath(stat, col.path);
+      if (isObj(items)) for (const k of Object.keys(items)) delete items[k];
+    }
+  };
 
   return (api = {
     /**
@@ -219,10 +238,13 @@ export function createRuntime(host) {
      */
     onUpdateEnded(variables, before) {
       flushDeleted();
-      // 前面「指令解析完」认出 MVU 在重跑旧楼层：跳过。其余情形认出来的都是最后一层，这里照旧取最后一层
+      // 前面「指令解析完」认出 MVU 在重跑旧楼层：不存档，只清空投递口。其余情形认出来的都是最后一层，这里照旧取最后一层
       const at = processing;
       processing = null;
-      if (at && at.old) return { skipped: true, floor: at.floor };
+      if (at && at.old) {
+        guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
+        return { skipped: true, floor: at.floor };
+      }
       const res = guard('存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;

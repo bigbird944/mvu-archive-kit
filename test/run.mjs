@@ -912,7 +912,7 @@ await test('MVU 预设：组装出的组件带记号、条目位置正确、正�
 await test('MVU 预设：MVU 本体和结构适配器主源失败时换备用镜像', async () => {
   const built = mvu.buildMvuComponents('简易', readPreset('简易'));
   const [schema, runtime] = built.components.scripts.map(s => s.content);
-  eq(mvu.mirrorsOf(mvu.PINNED.mvuBundle).map(u => new URL(u).host), ['testingcf.jsdelivr.net', 'cdn.jsdelivr.net'], '先 testingcf，再 cdn');
+  eq(mvu.mirrorsOf(mvu.PINNED.mvuBundle).map(u => new URL(u).host), ['testingcf.jsdelivr.net', 'cdn.jsdelivr.net', 'gcore.jsdelivr.net'], '先 testingcf，再 cdn，最后 gcore');
   for (const [code, url, what] of [[runtime, mvu.PINNED.mvuBundle, 'MVU 本体'], [schema, mvu.PINNED.mvuZod, '结构适配器']]) {
     ok(!/^\s*import\s/m.test(code), `${what}：没有静态 import（静态 import 失败就没法换源）`);
     for (const u of mvu.mirrorsOf(url)) ok(code.includes(JSON.stringify(u)), `${what}：带着 ${new URL(u).host} 的固定版本地址`);
@@ -933,7 +933,8 @@ await test('MVU 预设：MVU 本体和结构适配器主源失败时换备用镜
   };
   eq((await run([])).tried, ['testingcf.jsdelivr.net'], '主源能用：只加载一次');
   eq((await run(['testingcf.jsdelivr.net'])).tried, ['testingcf.jsdelivr.net', 'cdn.jsdelivr.net'], '主源失败：换备用镜像');
-  const all = await run(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net']);
+  eq((await run(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net'])).tried, ['testingcf.jsdelivr.net', 'cdn.jsdelivr.net', 'gcore.jsdelivr.net'], '前两个都失败：换第三个');
+  const all = await run(['testingcf.jsdelivr.net', 'cdn.jsdelivr.net', 'gcore.jsdelivr.net']);
   ok(all.err && all.toasts.length === 1 && all.toasts[0].includes('所有地址都加载失败'), '都失败：弹一次提示并报错');
 });
 
@@ -1652,6 +1653,33 @@ await test('认楼层：按 MVU 带来的文字找是哪一层；重跑旧楼层
   h.rt.onCommandParsed({ stat_data: clone(h.stat) }, [], '第1层');
   h.rt.onUpdateEnded({ stat_data: clone(h.stat) }, { stat_data: clone(h.stat) });
   eq(h.rt.onUpdateEnded({ stat_data: clone(h.stat) }, { stat_data: clone(h.stat) }).floor, 4, '认出来的楼层只用一次');
+});
+
+await test('认楼层：MVU「重演」时旧楼层写的摘要、总结不会被带到最后一层再存一遍（12-11 实机发现）', () => {
+  const h = fakeHost(simpleConfig(), simpleStat());
+  const texts = ['开场', '第1层', '第2层', '第3层', '第4层'];
+  h.host.findFloorByText = t => texts.lastIndexOf(t);
+  const step = (text, base, mutate) => {
+    const before = { stat_data: clone(base) };
+    const vars = { stat_data: clone(base) };
+    h.rt.onCommandParsed(vars, [], text);
+    mutate(vars.stat_data);
+    h.rt.onUpdateEnded(vars, before);
+    return vars.stat_data;
+  };
+  const say = (s, text) => { s.记事.摘要 = [...(s.记事.摘要 || []), text]; }; // 模型的更新指令是往摘要列表里追加
+  const after = [h.stat];
+  for (let f = 1; f <= 4; f++) { h.floor = f; after[f] = step(`第${f}层`, after[f - 1], s => say(s, `第${f}层的摘要`)); }
+  const sums = () => h.saved.notes.summaries.map(s => `${s.floor}:${s.text}`);
+  const first = sums();
+  eq(first, ['1:第1层的摘要', '2:第2层的摘要', '3:第3层的摘要', '4:第4层的摘要'], '第一次处理：每层一条');
+  // MVU「重演」：从第 1 层的变量开始，在同一份变量上逐层重跑第 2～4 层；最后一层是 4
+  h.floor = 4;
+  let work = clone(after[1]);
+  for (let f = 2; f <= 4; f++) work = step(`第${f}层`, work, s => { say(s, `第${f}层的摘要`); s.记事.总结 = { ...s.记事.总结, [`新#${f}`]: { 名称: `第${f}层的总结` } }; });
+  eq(sums(), first, '第 2、3 层跳过；第 4 层照常重存，只有它自己的那条，没有第 2、3 层的');
+  eq([work.记事.摘要, Object.keys(work.记事.总结)], [[], []], '最后一层的变量里投递口是空的（第 2、3 层写的总结也没带过来）');
+  ok(!Object.keys(h.saved.objects.总结 || {}).some(k => /第[23]层/.test(JSON.stringify(h.saved.objects.总结[k]))), '第 2、3 层的总结没有在第 4 层再存一遍');
 });
 
 await test('自动存档：每轮全量存；离场的在用户发出消息时移出；剧情提到 → 放进提示词；指令一写 → 数据原样回来', () => {
