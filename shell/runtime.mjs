@@ -265,7 +265,7 @@ export function createRuntime(host) {
         const stat = isObj(variables) ? variables.stat_data : null;
         if (!config || !isObj(stat)) return null;
         // 先把临时键换成编号，再找要读回的（换完的新编号在变量和仓库里都没有，不会被误当成读回）
-        const ids = assignUids({ config, stat, store: getStore(), commands });
+        const ids = assignUids({ config, stat, store: getStore(), commands, floor: processing ? processing.floor : undefined });
         last.assigned = ids.assigned.length;
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);

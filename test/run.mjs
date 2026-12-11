@@ -2862,6 +2862,31 @@ await test('图鉴：同一层重新处理（重新生成、换 swipe）时，�
   eq([r2.restored, r2.created.map(c => c.key), dex.getNamed(store, config, '人', 'char00001').source, store.namedStash], [undefined, ['char00001'], 'first', {}], '这次登场的换了人（同编号不同名）：不接，照常新建；没接回的暂存丢掉');
 });
 
+await test('自动编号：同一层再处理一次变量时，新对象拿回同一个编号（不跳号）；之前楼层的对象照常算', () => {
+  const config = dexCfg();
+  const h = fakeHost(config, { 人: { char00003: { 名: '老王', 身份: '商贩', 等级: 1, 技能: [], 在场: true } } });
+  const add = name => [{ type: 'insert', args: ['["人"]', '"新#1"', JSON.stringify({ 名: name, 身份: '城门守卫', 等级: 3, 技能: [], 在场: true })], reason: 'json_patch' }];
+  const run = (floor, name) => {
+    const before = clone(h.stat);
+    h.floor = floor;
+    h.user = false;
+    const vars = { stat_data: clone(before) };
+    const cmds = add(name);
+    h.rt.onCommandParsed(vars, cmds);
+    const [, key, value] = cmds[0].args;
+    vars.stat_data.人[JSON.parse(key)] = JSON.parse(value);
+    h.rt.onUpdateEnded(vars, { stat_data: before });
+    return { key: JSON.parse(key), stat: vars.stat_data };
+  };
+  const first = run(2, '周武');
+  eq(first.key, 'char00004', '第一次：接着用过的最大号');
+  eq(run(2, '周武').key, 'char00004', '同一层再处理一次：还是 char00004（原来会跳到 char00005）');
+  eq(run(2, '钱六').key, 'char00004', '同一层换了一个人（换 swipe）：也用这个号，上一次的记录处理完会被撤掉');
+  eq(Object.keys(h.saved.objects.人).sort(), ['char00003', 'char00004'], '仓库里只有一个 char00004');
+  h.stat = first.stat;
+  eq(run(4, '孙七').key, 'char00005', '下一层：char00004 是更早楼层的，照常算进去');
+});
+
 await test('图鉴：变量结构是一段文字（MVU 的「随便写」标记）时当没有结构', () => {
   const config = dexCfg();
   eq(dex.schemaFor('没有用别管这个', config, '人', 'char00001'), null, '文字：没有结构');

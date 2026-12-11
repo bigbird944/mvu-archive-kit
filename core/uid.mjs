@@ -31,8 +31,12 @@ export function commandTarget(c) {
   return base;
 }
 
-/** 已经用过的最大序号：变量里各编号集合的键、仓库里存过的键、元信息.序号 */
-function usedMax(config, stat, store, prefix) {
+/**
+ * 已经用过的最大序号：变量里各编号集合的键、仓库里存过的键、元信息.序号。
+ * floor = 这次在处理的楼层：仓库里「第一次出现在这一层或更晚」的对象不算——处理完这一层时它们会先被撤掉再重记
+ * （同一层再处理一次变量时，上一次发的号还在仓库里，算进去就会跳号；12-11 实机 char00010 → char00011）。
+ */
+function usedMax(config, stat, store, prefix, floor) {
   let max = 0;
   const see = key => {
     const m = typeof key === 'string' && key.startsWith(prefix) ? /^(\d+)$/.exec(key.slice(prefix.length)) : null;
@@ -43,7 +47,8 @@ function usedMax(config, stat, store, prefix) {
     const items = getPath(stat, col.path);
     if (isObj(items)) Object.keys(items).forEach(see);
   }
-  for (const objects of Object.values((store && store.objects) || {})) if (isObj(objects)) Object.keys(objects).forEach(see);
+  const redo = (colId, key) => Number.isInteger(floor) && store && isObj(store.seen) && isObj(store.seen[colId]) && Number.isInteger(store.seen[colId][key]) && store.seen[colId][key] >= floor;
+  for (const [colId, objects] of Object.entries((store && store.objects) || {})) if (isObj(objects)) Object.keys(objects).forEach(k => { if (!redo(colId, k)) see(k); });
   const counter = getPath(stat, '元信息.序号');
   if (isObj(counter) && Number.isInteger(counter[prefix])) max = Math.max(max, counter[prefix]);
   return max;
@@ -54,7 +59,7 @@ function usedMax(config, stat, store, prefix) {
  * @returns {{ assigned: { temp, uid, collection }[], dangling: string[] }}
  *   dangling = 出现了、但没有任何一条指令在编号集合里新建它的临时键（原样留着，由外壳记日志）
  */
-export function assignUids({ config, stat, store, commands }) {
+export function assignUids({ config, stat, store, commands, floor }) {
   const out = { assigned: [], dangling: [] };
   const cols = (config && Array.isArray(config.collections) ? config.collections : []).filter(c => c.uid);
   if (!cols.length || !Array.isArray(commands) || !commands.length) return out;
@@ -90,7 +95,7 @@ export function assignUids({ config, stat, store, commands }) {
     const { col, type } = found.get(temp);
     const prefix = (col.uid.by && col.uid.by.map[type]) || col.uid.prefix;
     if (!prefix) continue;
-    if (next[prefix] === undefined) next[prefix] = usedMax(config, stat, store, prefix);
+    if (next[prefix] === undefined) next[prefix] = usedMax(config, stat, store, prefix, floor);
     next[prefix] += 1;
     const uid = `${prefix}${pad(next[prefix])}`;
     map.set(temp, uid);
