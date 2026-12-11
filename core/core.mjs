@@ -2,7 +2,7 @@
 // 纯逻辑：不碰 SillyTavern、不碰网络、不调用模型。外壳负责监听事件、读写变量、保存仓库。
 // 规格见 插件规格书.md。所有函数处理的 before / after / variables 都是 stat_data 本身。
 
-import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry, remapEntry } from './history.mjs';
+import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry, remapEntry, same } from './history.mjs';
 export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 
@@ -159,9 +159,21 @@ export function normalizeConfig(raw) {
       else if (!presence) errors.push(`${at}.stubFields 需要同时设置 presence（没有离场判断就不会移出）`);
       else stubFields = Array.from(new Set([presence.field, ...c.stubFields]));
     }
+    // 图鉴（规格书 §9.28）：dexNamed = 这个集合的对象第一次出现时建具名图鉴（默认：有自动编号、不是投递口的集合）；
+    // dexMatch = 拿哪几个字段去和模板的名字比（默认名称字段）；commonField = 「常见对象」栏（地点、情报这类，填模板编号或名字）
+    const nameField = str(c.nameField, `${at}.nameField`, false);
+    let dexMatch = nameField ? [nameField] : [];
+    if (c.dexMatch !== undefined && c.dexMatch !== null) {
+      if (!Array.isArray(c.dexMatch) || c.dexMatch.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.dexMatch 应为字段名数组`);
+      else dexMatch = c.dexMatch.slice();
+    }
+    if (c.dexNamed !== undefined && typeof c.dexNamed !== 'boolean') errors.push(`${at}.dexNamed 应为 true 或 false`);
     return {
       id, path, label: str(c.label, `${at}.label`, false) || id,
-      nameField: str(c.nameField, `${at}.nameField`, false),
+      dexNamed: typeof c.dexNamed === 'boolean' ? c.dexNamed : (!!uidRule && c.inbox !== true),
+      dexMatch,
+      commonField: str(c.commonField, `${at}.commonField`, false),
+      nameField,
       aliasField: aliasFields[0] || '',
       aliasFields,
       stubFields,
@@ -213,8 +225,66 @@ export function normalizeConfig(raw) {
     hide: normalizeHide(raw.hide, errors),
     // 变量更新块写坏了自动补写（§9.24 第一条）：默认关；thinkTags = 用户另加的思维链标签
     repair: normalizeRepair(raw.repair, errors),
+    dex: normalizeDex(raw.dex, errors, collections),
   };
   return { config: errors.length ? null : config, errors };
+}
+
+/** 图鉴（规格书 §9.28）的默认值 */
+export const DEX_DEFAULTS = Object.freeze({
+  scope: 'chat',      // 新建的具名、模板存在哪：chat = 随聊天（默认）；card = 这张卡通用（存进扩展设置）
+  limit: 5,           // 一次最多放几条具名、几条模板（各算各的）；只限条数，不截断内容
+  warnTokens: 30000,  // 图鉴这一段估算超过这么多 token 只提醒
+});
+const DEX_ID = /^dex\d{5}$/;
+function normalizeDex(raw, errors, collections) {
+  if (raw !== undefined && raw !== null && !isObj(raw)) errors.push('dex 必须是对象');
+  const d = isObj(raw) ? raw : {};
+  const pick = (v, allowed, def, label) => {
+    if (v === undefined) return def;
+    if (!allowed.includes(v)) { errors.push(`${label} 只能是 ${allowed.join(' / ')}`); return def; }
+    return v;
+  };
+  const num = (v, def, label) => {
+    if (v === undefined) return def;
+    if (!isNonNegInt(v)) { errors.push(`${label} 应为非负整数`); return def; }
+    return v;
+  };
+  let herePaths = [];
+  if (d.herePaths !== undefined) {
+    if (!Array.isArray(d.herePaths) || d.herePaths.some(p => typeof p !== 'string' || !p)) errors.push('dex.herePaths 应为变量路径数组');
+    else herePaths = d.herePaths.slice();
+  }
+  // 卡作者预置的模板：{ dex00001: { name, keywords[], collection, data, hints } }
+  const templates = {};
+  if (d.templates !== undefined) {
+    if (!isObj(d.templates)) errors.push('dex.templates 必须是对象（编号 → 模板）');
+    else {
+      const ids = new Set(collections.map(c => c.id));
+      for (const [id, t] of Object.entries(d.templates)) {
+        const at = `dex.templates.${id}`;
+        if (!DEX_ID.test(id)) { errors.push(`${at}：模板编号要写成 dex 加 5 位数字（如 dex00001）`); continue; }
+        if (!isObj(t) || typeof t.name !== 'string' || !t.name) { errors.push(`${at} 要有 name（模板名字）`); continue; }
+        if (t.collection !== undefined && !ids.has(t.collection)) errors.push(`${at}.collection「${t.collection}」不是已有的集合`);
+        if (t.data !== undefined && !isObj(t.data)) errors.push(`${at}.data 应为对象`);
+        if (t.hints !== undefined && (!isObj(t.hints) || Object.values(t.hints).some(v => typeof v !== 'string'))) errors.push(`${at}.hints 应为 { 字段名: 填写建议 }`);
+        if (t.keywords !== undefined && (!Array.isArray(t.keywords) || t.keywords.some(k => typeof k !== 'string'))) errors.push(`${at}.keywords 应为文字数组`);
+        templates[id] = {
+          name: t.name, keywords: Array.isArray(t.keywords) ? t.keywords.filter(Boolean) : [],
+          collection: typeof t.collection === 'string' ? t.collection : '',
+          data: isObj(t.data) ? clone(t.data) : {}, hints: isObj(t.hints) ? clone(t.hints) : {}, source: 'preset',
+        };
+      }
+    }
+  }
+  return {
+    enabled: d.enabled !== false,
+    scope: pick(d.scope, ['chat', 'card'], DEX_DEFAULTS.scope, 'dex.scope'),
+    limit: num(d.limit, DEX_DEFAULTS.limit, 'dex.limit'),
+    warnTokens: Math.max(1, num(d.warnTokens, DEX_DEFAULTS.warnTokens, 'dex.warnTokens')),
+    herePaths,
+    templates,
+  };
 }
 
 /** 隐藏楼层（规格书 §9.21）：生成时只把最近 keep 层聊天记录发给模型；keepGreeting = 开场白（第 0 层）一直发。不改聊天文件 */
@@ -295,7 +365,8 @@ export function repairStore(store) {
   if (!isObj(s.tracking)) s.tracking = {};
   if (!Array.isArray(s.backups)) s.backups = [];
   if (!Array.isArray(s.log)) s.log = [];
-  if (!isObj(s.dex)) s.dex = {}; // 图鉴条目：{ name, keywords[], collection, floor, data }；生成逻辑在第二版
+  if (!isObj(s.dex)) s.dex = {}; // 这段聊天的模板图鉴：{ dex00001: { name, keywords[], collection, data, hints, source, from[] } }（规格书 §9.28）
+  if (!isObj(s.named)) s.named = {}; // 具名图鉴的记录：{ 集合id: { 键: { floor, template, refreshed, edited } } }；内容默认就是存档的第一个节点（core/dex.mjs）
   if (!isObj(s.stubs)) s.stubs = {}; // 留桩：{ 集合id: { 键: 留桩时的楼层 } }
   if (!isObj(s.seen)) s.seen = {};   // { 集合id: { 键: 第一次见到它的楼层 } }
   if (!isObj(s.floorSigs)) s.floorSigs = {}; // { 楼层: 那一层消息的标识 }：删了中间楼层时靠它认出删的是哪几层（reconcileFloors）
@@ -333,6 +404,15 @@ export function rollback(store, floor) {
   }
   for (const [id, entry] of Object.entries(store.dex)) {
     if (isObj(entry) && Number.isInteger(entry.floor) && entry.floor >= floor) delete store.dex[id];
+  }
+  // 具名：对象第一次出现的那一层被撤销，具名跟着没了；手动刷新的那一次在撤销范围里，就只撤刷新（玩家改过的内容不跟楼层走，留着）
+  for (const [colId, t] of Object.entries(store.named)) {
+    if (!isObj(t)) { delete store.named[colId]; continue; }
+    for (const [key, m] of Object.entries(t)) {
+      if (!isObj(m) || (isNonNegInt(m.floor) && m.floor >= floor)) { delete t[key]; continue; }
+      if (isObj(m.refreshed) && isNonNegInt(m.refreshed.floor) && m.refreshed.floor >= floor) m.refreshed = null;
+    }
+    if (!Object.keys(t).length) delete store.named[colId];
   }
   for (const [colId, t] of Object.entries(store.seen)) {
     for (const [key, since] of Object.entries(t)) if (since >= floor) delete t[key];
@@ -421,6 +501,11 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   store.backups = dedupeByFloor(store.backups.map(b => ({ ...b, floor: map(b.floor) })));
   for (const l of store.log) if (isObj(l) && isNonNegInt(l.floor)) l.floor = map(l.floor);
   for (const e of Object.values(store.dex)) if (isObj(e) && isNonNegInt(e.floor)) e.floor = map(e.floor);
+  for (const t of Object.values(store.named)) if (isObj(t)) for (const m of Object.values(t)) {
+    if (!isObj(m)) continue;
+    if (isNonNegInt(m.floor)) m.floor = map(m.floor);
+    if (isObj(m.refreshed) && isNonNegInt(m.refreshed.floor)) m.refreshed.floor = map(m.refreshed.floor);
+  }
 
   const goneSummaries = [];
   if (isObj(store.notes)) {
@@ -669,6 +754,48 @@ export function applyMerges(variables, merge) {
     n++;
   }
   return n;
+}
+
+/** 存档里「还在变量里」的那几种原因：最新节点是这几种的对象，按理此刻应该在变量里 */
+const LIVE_REASONS = new Set(['live', 'manual', 'correct']);
+
+/**
+ * 比对补记（规格书 §9.28.7）：玩家手动改了变量（酒馆助手的变量管理器、别的脚本写变量都不发事件），插件在固定的时机拿
+ * 最新一层变量里每个对象和存档里它的最新状态比，不一样就当成手动改的，在这一层记一个节点（原因 manual）。
+ * - 只在每轮全量存档（config.mirror）开着时做：关着时存档本来就不跟变量走，比了也全是「不一样」。
+ * - 变量里有、存档里没有：手动新加的，整份存下。
+ * - 存档说它还在变量里（最新节点是 live/manual/correct），变量里却没有、也不是桩：手动删掉的，照常当成离开变量（removed）。
+ * - 桩、投递口不比（桩本来就和存档不一样；投递口等下一次变量更新时照常收走）。
+ * 和 MVU 刚做完的那一轮不会撞：变量更新结束时插件已经把变量整份记进存档，两边一样，比不出差别。
+ * @param floor  stat 是哪一层的变量（最新一层有变量的楼层）
+ * @returns {{ changed: { collection, key, reason }[] }}
+ */
+export function syncManual({ store, config, stat, floor }) {
+  repairStore(store);
+  const out = { changed: [] };
+  if (!config || !config.mirror || !isObj(stat) || !isNonNegInt(floor)) return out;
+  for (const col of config.collections) {
+    if (col.inbox) continue;
+    const items = getPath(stat, col.path);
+    const live = isObj(items) ? items : {};
+    for (const [key, item] of Object.entries(live)) {
+      if (isStub(store, col, key)) continue;
+      const snap = latest(store.objects[col.id] && store.objects[col.id][key]);
+      if (snap && same(snap.data, item)) continue;
+      saveSnapshot(store, config, col, key, item, floor, 'manual');
+      out.changed.push({ collection: col.id, key, reason: 'manual' });
+    }
+    for (const [key, entry] of Object.entries(store.objects[col.id] || {})) {
+      if (key in live || isStub(store, col, key)) continue;
+      const snap = latest(entry);
+      if (!snap || !LIVE_REASONS.has(snap.reason)) continue;
+      saveSnapshot(store, config, col, key, clone(snap.data), floor, 'removed');
+      if (store.tracking[col.id]) delete store.tracking[col.id][key];
+      out.changed.push({ collection: col.id, key, reason: 'removed' });
+    }
+  }
+  if (out.changed.length) addLog(store, floor, 'info', `比对补记：玩家手动改了 ${out.changed.length} 个对象：` + out.changed.map(x => `${x.collection}/${x.key}`).join('、'));
+  return out;
 }
 
 const latest = latestOf; // 最新的一份：{ floor, reason, data }，data 是仓库里的 head 本身，要改先复制

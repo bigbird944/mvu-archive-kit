@@ -30,6 +30,8 @@ function summariesOf(store) {
 
 export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
+  manual: '玩家手动改的（比对补记）',
+  correct: '校正写入',
   absent: '离场时存档',
   overflow: '超出保留数量后存档',
   live: '在变量里时的变化',

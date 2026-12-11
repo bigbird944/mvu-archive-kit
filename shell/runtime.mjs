@@ -18,6 +18,7 @@ import * as core from '../core/core.mjs';
 import { assignUids, commandTarget } from '../core/uid.mjs';
 import { collectNotes, buildNotesBlock, notesStatus } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
+import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, DEX_HEAD } from '../core/dex.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -71,6 +72,34 @@ export function swapNotesBlock(messages, text) {
   return n;
 }
 
+/** 插件那段 <图鉴>…</图鉴>（开头是固定的一句） */
+const DEX_BLOCK = new RegExp(`<图鉴>\\n${DEX_HEAD}[\\s\\S]*?\\n</图鉴>`);
+/** 插件的 <记事> 或 <存档资料> 段：请求里还没有 <图鉴> 时接在它们后面 */
+const DEX_ANCHOR = /<记事>\n下面是插件整理的剧情记录[\s\S]*?\n<\/记事>|<存档资料>\n[\s\S]*?\n<\/存档资料>/;
+
+/**
+ * 把请求消息里插件放进去的那段 <图鉴> 换成 text（text 为空就去掉）。请求里还没有这一段时：接在插件的 <记事> 或 <存档资料> 后面；
+ * 都没有就插一条系统消息到最后一条之前。消息内容是字符串或「文本块」数组都认。返回动了几处。
+ */
+export function swapDexBlock(messages, text) {
+  const next = String(text || '');
+  const each = fn => {
+    for (const m of messages) {
+      if (!m || typeof m !== 'object') continue;
+      if (typeof m.content === 'string') { const r = fn(m.content); if (r !== null) { m.content = r; return true; } }
+      else if (Array.isArray(m.content)) {
+        for (const part of m.content) if (part && typeof part.text === 'string') { const r = fn(part.text); if (r !== null) { part.text = r; return true; } }
+      }
+    }
+    return false;
+  };
+  if (each(c => (DEX_BLOCK.test(c) ? c.replace(DEX_BLOCK, () => next) : null))) return 1;
+  if (!next) return 0;
+  if (each(c => { const m = DEX_ANCHOR.exec(c); return m ? `${c.slice(0, m.index + m[0].length)}\n\n${next}${c.slice(m.index + m[0].length)}` : null; })) return 1;
+  messages.splice(Math.max(0, messages.length - 1), 0, { role: 'system', content: next });
+  return 1;
+}
+
 /**
  * @param host {
  *   getConfig(): object|null   这张卡生效的适配配置（补全过默认值的）；返回 null 表示自动存档关着
@@ -82,6 +111,9 @@ export function swapNotesBlock(messages, text) {
  *   getFloorSig(floor): string 可选。某一层消息的标识（发送时间）；记下来，删了中间楼层时靠它认出删的是哪几层
  *   getChatSigs(): string[]    可选。现在每一层消息的标识（下标就是楼层号）；不提供就照旧按剩下的楼层数回退
  *   getStat(): object|null     此刻的变量（生成前扫描用）
+ *   getLatestStat(): { floor, data }|null 可选。最新一层有变量的楼层和它的变量；比对补记（玩家手动改了变量，§9.28.7）用，不提供就不比
+ *   readCardDex(): object      可选。这张卡通用的图鉴 { templates, named }（存在扩展设置里）；不提供就只有随聊天的图鉴
+ *   writeCardDex(card): void   可选。把这张卡通用的图鉴存回去
  *   getMessages(): string[]    最近几条消息的文字，旧的在前
  *   getFloorText(floor): string 可选。某一层消息的原文；用来认出「回复里写了变量更新，但变量没变」
  *   getVisibleFloors(): number[] 可选。聊天里没被隐藏（is_system）的楼层号，旧的在前；推算这次会发哪些楼层用，额外模型那次请求也靠它算它带了哪几层
@@ -101,6 +133,12 @@ export function createRuntime(host) {
   // MVU 这一次是不是在重跑旧楼层：「指令解析完」时按它带来的那段文字认出来，「变量更新结束」时用掉。两个事件在 MVU 的同一次更新里先后发出
   // （MagVarUpdate@571f5d6 bundle.js：同一个函数里先 COMMAND_PARSED 后 VARIABLE_UPDATE_ENDED）。{ floor, old }；没有就是 null
   let processing = null;
+  let card = null; // 这张卡通用的图鉴（换卡、换聊天时重新读）
+  const getCard = () => {
+    if (!card) card = repairCardDex(typeof host.readCardDex === 'function' ? host.readCardDex() : {});
+    return card;
+  };
+  const saveCard = () => { if (card && typeof host.writeCardDex === 'function') host.writeCardDex(card); };
   const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
   const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
   const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
@@ -163,10 +201,14 @@ export function createRuntime(host) {
     const variables = isObj(stat) ? stat : (host.getStat() || {});
     const items = text && !off ? core.recall({ store: getStore(), config, variables, text }) : [];
     const notes = buildNotesBlock({ store: getStore(), config, text, latest, sent: Array.isArray(sent) ? sent : predictSent(config) });
-    const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text].filter(Boolean).join('\n\n');
+    const dex = config.dex && config.dex.enabled
+      ? formatDex(pickDex({ store: getStore(), config, card: getCard(), variables, text }), config)
+      : { text: '', tokens: 0, over: false };
+    if (dex.over) host.log('warn', `这一轮放进提示词的图鉴估算有 ${dex.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
+    const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text, dex.text].filter(Boolean).join('\n\n');
     last.recalled = items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
-    return { recalled: items.length, text: block, notes };
+    return { recalled: items.length, text: block, notes, dex };
   };
 
   /**
@@ -262,6 +304,10 @@ export function createRuntime(host) {
         if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
         const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
         const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig });
+        // 这一层第一次出现的对象建具名图鉴（在移出之前看：变量里还是完整的样子）
+        const dx = dexOnUpdate({ store: s, config, stat, floor, card: getCard() });
+        if (dx.cardChanged) saveCard();
+        if (dx.created.length) host.log('info', `第 ${floor} 层：新建具名图鉴 ${dx.created.map(c => `${c.collection}/${c.key}${c.template ? `（参考 ${c.template}）` : ''}`).join('，')}`);
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
@@ -282,6 +328,7 @@ export function createRuntime(host) {
      */
     onGenerate(stat) {
       flushDeleted();
+      api.syncManual();
       return guard('准备存档资料时出错', () => buildPrompt(stat));
     },
 
@@ -331,7 +378,19 @@ export function createRuntime(host) {
         });
         const replaced = swapNotesBlock(messages, notes.text);
         if (replaced) host.log('info', `额外模型那次请求：<记事> 按它实际带的最近 ${n} 层重算（第 ${sent[0]}–${sent[sent.length - 1]} 层），换了 ${replaced} 处`);
-        return { replaced, sent };
+        // 图鉴：生成前挑的那些 + 这轮回复里写到名字的模板（§9.28.3 模板的第二个时机：额外模型写变量时能照着模板）
+        let dexSwapped = 0;
+        if (config.dex && config.dex.enabled) {
+          const picked = pickDex({ store: getStore(), config, card: getCard(), variables: host.getStat() || {}, text: core.buildScanText(msgs, config.recall.scanDepth) });
+          const found = templatesInText({ store: getStore(), config, card: getCard(), text: core.buildScanText(msgs, 1) });
+          const have = new Set(picked.templates.map(t => t.id));
+          const more = found.templates.filter(t => !have.has(t.id));
+          picked.templates.push(...more);
+          picked.templatesTotal += more.length;
+          dexSwapped = swapDexBlock(messages, formatDex(picked, config).text);
+          if (more.length) host.log('info', `额外模型那次请求：按这轮回复的文字多放了 ${more.length} 个模板：${more.map(t => t.name).join('、')}`);
+        }
+        return { replaced, sent, dexSwapped };
       });
     },
 
@@ -389,6 +448,7 @@ export function createRuntime(host) {
     /** 换了聊天或换了卡：手里的仓库作废，下次用时重新读；提示词里的存档资料撤掉 */
     reload() {
       store = null;
+      card = null;
       Object.assign(last, blank());
       touched = [];
       staleFloor = -1;
@@ -404,7 +464,32 @@ export function createRuntime(host) {
      * 打开了一段聊天（换聊天之后，在 reload 之后调）：马上读一次仓库，仓库比聊天多出来的那段（分支、检查点抄过来的）当场回退掉。
      * 不等到下一次生成才读，这样查看页、控制台一打开看到的就是对齐以后的。自动存档关着时不碰仓库。
      */
-    open() { return guard('读取存档时出错', () => { if (!host.getConfig()) return null; getStore(); return aligned; }); },
+    open() { return guard('读取存档时出错', () => { if (!host.getConfig()) return null; getStore(); api.syncManual(); return aligned; }); },
+
+    /**
+     * 比对补记（规格书 §9.28.7）：玩家手动改了变量（不经过 MVU 的更新，没有事件），拿最新一层变量和存档比，不一样的记一个「手动」节点。
+     * 外壳在生成前、打开聊天、打开查看页／控制台时调（以后接 UP 的 vars-changed）。MVU 正在处理一轮更新（指令解析完、还没结束）时不比。
+     */
+    syncManual() {
+      return guard('比对补记时出错', () => {
+        const config = host.getConfig();
+        if (!config || processing || typeof host.getLatestStat !== 'function') return null;
+        const now = host.getLatestStat();
+        if (!now || !isObj(now.data) || !Number.isInteger(now.floor) || now.floor < 0) return null;
+        const s = getStore();
+        const r = core.syncManual({ store: s, config, stat: now.data, floor: now.floor });
+        if (!r.changed.length) return { changed: [], floor: now.floor };
+        const dx = dexOnUpdate({ store: s, config, stat: now.data, floor: now.floor, card: getCard() });
+        if (dx.cardChanged) saveCard();
+        host.writeStore(s);
+        host.log('info', `比对补记：第 ${now.floor} 层有 ${r.changed.length} 个对象是手动改的，已记进存档：${r.changed.map(c => `${c.collection}/${c.key}`).join('、')}`);
+        return { changed: r.changed, floor: now.floor };
+      });
+    },
+
+    /** 这张卡通用的图鉴（给控制台、图鉴页面用；改了以后调 saveCardDex） */
+    cardDex() { return guard('读取图鉴时出错', getCard); },
+    saveCardDex() { return guard('保存图鉴时出错', saveCard); },
 
     /** 记事现在各有多少条（没有记事的卡返回 null） */
     notes() { flushDeleted(); return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },

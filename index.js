@@ -142,6 +142,18 @@ const runtime = createRuntime({
   getFloorSig: floor => messageSig(ctx().chat[floor]),
   getChatSigs: () => ctx().chat.map(messageSig),
   getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
+  // 比对补记（§9.28.7）：最新一层有变量的楼层和它的变量
+  getLatestStat: () => latestStatData(ctx().chat),
+  // 这张卡通用的图鉴（§9.28.1 第 2 条）：存在扩展设置里，按头像文件名分卡（和按卡保存的设置同一个标识）
+  readCardDex: () => {
+    const c = ctx();
+    const ch = c.characterId !== undefined && c.characterId !== null && Array.isArray(c.characters) ? c.characters[Number(c.characterId)] : null;
+    if (!ch || !ch.avatar) return {};
+    profiles(); // 确保设置对象在
+    const all = (c.extensionSettings[EXTENSION_ID].dex ||= {});
+    return (all[ch.avatar] ||= {});
+  },
+  writeCardDex: () => saveSettings(),
   getFloorText: floor => { const m = ctx().chat[floor]; return m && typeof m.mes === 'string' ? m.mes : ''; },
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
   // 没被隐藏的楼层（别的隐藏脚本、/hide 会把旧楼层标成 is_system，酒馆不发它们）：推算这次会发哪些楼层用
@@ -321,9 +333,13 @@ async function refreshStatusDialog() {
 }
 async function openViewer() {
   runtime.flushDeleted();
+  runtime.syncManual(); // 玩家手动改过变量的话，先补记进存档再看（§9.28.7）
   await refreshState();
   const config = settings.effectiveConfig(state.profile) || normalizeConfig({ collections: [] }).config;
-  openViewerDialog({ store: readStore(ctx().chatMetadata), config, activeKeys: activeKeysOf(state.stat || {}, config) });
+  // 图鉴页签：这段聊天的模板在仓库里；卡作者预置的、这张卡通用的一起列出来（只读）
+  const card = runtime.cardDex() || {};
+  const presetDex = { ...((config.dex && config.dex.templates) || {}), ...(card.templates || {}) };
+  openViewerDialog({ store: readStore(ctx().chatMetadata), config, presetDex, activeKeys: activeKeysOf(state.stat || {}, config) });
 }
 
 // ───────── 控制台 ─────────

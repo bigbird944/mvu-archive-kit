@@ -22,6 +22,7 @@ import * as uid from '../core/uid.mjs';
 import * as notesMod from '../core/notes.mjs';
 import * as repairCore from '../core/repair.mjs';
 import * as repairShell from '../shell/repair.mjs';
+import * as dex from '../core/dex.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -2732,6 +2733,228 @@ await test('自写的三套结构真跑一遍（本机有 Zod 时；Zod 3 没有
     const c = H.parse({ 角色: { char00001: { 名称: '老周', 活跃: '否', 好感度: 500, 资源: { 生命: 30 } } }, 据点: { base00001: { 状态: '乱写' } } });
     eq([c.角色.char00001.活跃, c.角色.char00001.好感度, c.角色.char00001.资源.生命, c.角色.char00001.立场, c.据点.base00001.状态], [false, 100, { 当前: 30, 上限: 30 }, '中立', '使用中'], '重型：写歪的值被拉回来');
   } finally { if (!had) delete proto.prefault; }
+});
+
+// ───────── v0.5：图鉴核心（规格书 §9.28） ─────────
+const dexRaw = () => ({
+  collections: [
+    { id: '人', path: '人', nameField: '名', aliasField: '别名', uidPrefix: 'char', dexMatch: ['名', '身份'], presence: { field: '在场', absentValues: [false] } },
+    { id: '地', path: '地', nameField: '名', uidPrefix: 'loc', commonField: '常见' },
+    { id: '总结', path: '记事.总结', inbox: true, uidPrefix: 'dig' },
+  ],
+  dex: {
+    herePaths: ['主角.所在'],
+    templates: {
+      dex00003: { name: '守卫', collection: '人', data: { 名: '无名', 身份: '守卫', 等级: 3, 技能: ['巡逻'] }, hints: { 名: '西式名，名＋姓' } },
+      dex00004: { name: '城门守卫', keywords: ['门卫'], collection: '人', data: { 名: '无名', 身份: '城门守卫', 等级: 4, 技能: ['盘查'] } },
+      dex00005: { name: '商贩', collection: '人', data: { 名: '无名', 身份: '商贩', 等级: 1, 技能: [] } },
+    },
+  },
+});
+const dexCfg = () => core.normalizeConfig(dexRaw()).config;
+
+await test('图鉴：配置默认值；有编号、不是投递口的集合建具名；预置模板的写法要对', () => {
+  const c = dexCfg();
+  eq([c.dex.enabled, c.dex.scope, c.dex.limit, c.dex.warnTokens], [true, 'chat', 5, 30000], '默认：开、随聊天、各 5 条、3 万 token 提醒');
+  eq(c.collections.map(x => x.dexNamed), [true, true, false], '投递口（总结）不建具名');
+  eq([c.collections[0].dexMatch, c.collections[1].dexMatch, c.collections[1].commonField], [['名', '身份'], ['名'], '常见'], '比模板用的字段：写了用写的，没写用名称字段');
+  eq(core.normalizeConfig({ collections: [{ id: '人', path: '人' }] }).config.collections[0].dexNamed, false, '没有自动编号的集合默认不建');
+  const bad = core.normalizeConfig({ collections: [{ id: '人', path: '人' }], dex: { scope: 'all', templates: { t1: { name: 'x' }, dex00001: { collection: '人' }, dex00002: { name: '甲', collection: '鬼', hints: { a: 1 } } } } }).errors;
+  ok(bad.some(e => e.includes('dex.scope')) && bad.some(e => e.includes('dex 加 5 位数字')) && bad.some(e => e.includes('要有 name')) && bad.some(e => e.includes('不是已有的集合')) && bad.some(e => e.includes('hints')), '范围写错、编号格式、缺名字、集合不存在、建议不是文字都报出来');
+});
+
+await test('图鉴：对象第一次出现时建具名，记参考的模板（最具体的）；内容就是存档的第一个节点', () => {
+  const config = dexCfg();
+  const store = core.createStore();
+  const stat1 = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查', '剑术'], 在场: true } }, 地: {} };
+  core.onUpdateEnded({ store, config, before: { 人: {}, 地: {} }, after: stat1, floor: 2 });
+  const r1 = dex.dexOnUpdate({ store, config, stat: stat1, floor: 2 });
+  eq(r1.created, [{ collection: '人', key: 'char00001', template: 'dex00004' }], '「城门守卫」比「守卫」具体，用它');
+  const col = config.collections[0];
+  const item = { 名: '约翰', 身份: '城门守卫' };
+  eq(dex.matchTemplate({ col, item, templates: { dex00001: { name: '城门守卫' }, dex00002: { name: '守卫' } } }), 'dex00001', '具体的排在前面也选它（不看先后）');
+  eq(dex.matchTemplate({ col, item, templates: { dex00001: { name: '守卫', collection: '地' } } }), '', '别的集合的模板不比');
+  const stat2 = clone(stat1);
+  stat2.人.char00001.等级 = 9;
+  stat2.人.char00002 = { 名: '老王', 身份: '卖菜的', 等级: 1, 技能: [], 在场: true };
+  core.onUpdateEnded({ store, config, before: stat1, after: stat2, floor: 3 });
+  const r2 = dex.dexOnUpdate({ store, config, stat: stat2, floor: 3 });
+  eq(r2.created, [{ collection: '人', key: 'char00002', template: '' }], '已经有具名的不重建；比不中模板就空着');
+  const n = dex.getNamed(store, config, '人', 'char00001');
+  eq([n.name, n.data.等级, n.source, n.floor, n.template], ['约翰', 5, 'first', 2, 'dex00004'], '具名是第一次登场时的样子（等级 5，不是后来的 9）');
+  eq(dex.listNamed(store, config).map(x => x.key), ['char00001', 'char00002'], '列出这段聊天的全部具名');
+  core.rollback(store, 3);
+  eq(dex.listNamed(store, config).map(x => x.key), ['char00001'], '第 3 层被撤销：在那一层第一次出现的具名跟着没了');
+});
+
+await test('图鉴：手动刷新只能一次；改具名另存一份，存档不动；删中间楼层时楼层号跟着对齐', () => {
+  const config = dexCfg();
+  const store = core.createStore();
+  const s1 = { 人: { char00001: { 名: '约翰', 身份: '守卫', 等级: 1, 技能: [], 在场: true } } };
+  core.onUpdateEnded({ store, config, before: { 人: {} }, after: s1, floor: 1 });
+  dex.dexOnUpdate({ store, config, stat: s1, floor: 1 });
+  const fresh = { 名: '约翰', 身份: '守卫', 等级: 2, 技能: ['巡逻'], 在场: true };
+  eq(dex.refreshNamed({ store, config, collection: '人', key: 'char00001', data: fresh, floor: 4 }).ok, true, '第一次刷新可以');
+  eq(dex.refreshNamed({ store, config, collection: '人', key: 'char00001', data: fresh, floor: 5 }).reason, '已经手动刷新过一次了', '第二次不行');
+  eq([dex.getNamed(store, config, '人', 'char00001').source, dex.getNamed(store, config, '人', 'char00001').data.等级], ['refreshed', 2], '用刷新时的样子');
+  const bad = dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: '很高' } });
+  eq([bad.ok, bad.issues[0].path], [false, '等级'], '数字字段填文字：不让存');
+  const good = dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 技能: ['巡逻', '格斗'] } });
+  eq([good.ok, dex.getNamed(store, config, '人', 'char00001').source, core.getArchived(store, '人', 'char00001').data.技能], [true, 'edited', []], '改过的另存一份，存档原样');
+  store.floorSigs = { 1: 'm1', 2: 'm2', 3: 'm3', 4: 'm4' };
+  core.reconcileFloors(store, ['m0', 'm1', 'm3', 'm4'], 4, config);
+  eq([store.named.人.char00001.floor, store.named.人.char00001.refreshed.floor], [1, 3], '删了第 2 层：刷新的楼层号 4 → 3');
+  core.rollback(store, 3);
+  eq([store.named.人.char00001.refreshed, !!store.named.人.char00001.edited], [null, true], '撤销到刷新之前：只撤刷新，玩家改的内容留着');
+});
+
+await test('图鉴：能改什么、不能改什么（§9.28.2b）', () => {
+  const o = { 名: '约翰', 等级: 3, 在场: true, 技能: ['巡逻'], 关系: { char00002: '朋友' }, 属性: { 力量: 5 }, 备注: null };
+  const paths = e => dex.checkDexEdit({ original: o, edited: e }).filter(i => i.level === 'error').map(i => i.path);
+  eq(paths({ ...o, 名: '杰克', 等级: 4, 技能: ['巡逻', '格斗'], 关系: { char00002: '朋友', char00003: '仇人' }, 备注: '随便写' }), [], '改值、列表加项、对象加键（同类型）、原来是空的填什么都行');
+  eq(paths({ ...o, 等级: '三' }), ['等级'], '类型不能改');
+  eq(paths({ ...o, 等级: Number.NaN }), ['等级'], '不是有限的数也不行');
+  const { 在场, ...noField } = o;
+  eq(paths(noField), ['在场'], '集合规定的字段不能删');
+  eq(paths({ ...o, 新字段: 1 }), ['新字段'], '也不能加');
+  eq(paths({ ...o, 技能: ['巡逻', 3] }), ['技能.1'], '列表新加的项要和原有的同一类型');
+  eq(paths({ ...o, 关系: { char00002: '朋友', char00003: 7 } }), ['关系.char00003'], '对象新加的键也是');
+  const schema = { type: 'object', properties: {
+    技能: { type: 'array', extensible: false, elementType: { type: 'string' } },
+    属性: { type: 'object', extensible: false, properties: { 力量: { type: 'number', required: true } } },
+    关系: { type: 'object', extensible: true, properties: {} } } };
+  const withSchema = e => dex.checkDexEdit({ original: o, edited: e, schema }).filter(i => i.level === 'error').map(i => i.path);
+  eq(withSchema({ ...o, 技能: ['巡逻', '格斗'], 属性: { 力量: 5, 敏捷: 1 } }), ['技能', '属性.敏捷'], '卡的变量结构标了不能扩展：列表不能加项、对象不能加键');
+  eq(withSchema({ ...o, 属性: {} }), ['属性.力量'], '必需的键不能删');
+  eq(withSchema({ ...o, 关系: {} }), [], '可以扩展的对象里删掉加多的键可以');
+  const warns = dex.checkDexEdit({ original: o, edited: { ...o, 名: '', 技能: [] }, mode: 'template' }).filter(i => i.level === 'warn').map(i => i.path);
+  eq(warns, ['名', '技能'], '模板留空只提醒');
+  eq(dex.checkDexEdit({ original: o, edited: 'x' })[0].level, 'error', '不是对象');
+});
+
+await test('图鉴：模板化（手动草稿、几条一起、保存、建议没写只提醒、发编号接着预置的往下排）', () => {
+  const config = dexCfg();
+  const store = core.createStore();
+  const s = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true }, char00002: { 名: '杰克', 身份: '城门守卫', 等级: 3, 技能: [], 在场: true } }, 地: { loc00001: { 名: '北门' } } };
+  core.onUpdateEnded({ store, config, before: { 人: {}, 地: {} }, after: s, floor: 1 });
+  dex.dexOnUpdate({ store, config, stat: s, floor: 1 });
+  const d = dex.templatizeDraft({ store, config, items: [{ collection: '人', key: 'char00001' }, { collection: '人', key: 'char00002' }], name: '北门守卫' });
+  eq([d.ok, d.draft.data.名, Object.keys(d.draft.hints), d.others.map(x => x.name), d.draft.from], [true, '约翰', ['名', '身份', '等级', '技能', '在场'], ['杰克'], ['char00001', 'char00002']], '拿第一条当草稿，其余并排对照，每个字段一栏建议');
+  eq(dex.templatizeDraft({ store, config, items: [{ collection: '人', key: 'char00001' }, { collection: '地', key: 'loc00001' }] }).ok, false, '不同集合不能一起');
+  const draft = { ...d.draft, data: { ...d.draft.data, 名: '无名' }, hints: { 名: '西式名' } };
+  const { 在场, ...short } = draft.data;
+  eq(dex.saveTemplate({ store, config, draft: { ...draft, data: short }, original: d.draft.data }).ok, false, '少了字段：不让存');
+  const saved = dex.saveTemplate({ store, config, draft, original: d.draft.data });
+  eq([saved.ok, saved.id, saved.issues.filter(i => i.level === 'warn').length], [true, 'dex00006', 4], '预置用到 dex00005，新的是 dex00006；四个字段没写建议只提醒');
+  eq([store.dex.dex00006.name, store.dex.dex00006.hints, store.named.人.char00001.template, store.named.人.char00002.template], ['北门守卫', { 名: '西式名' }, 'dex00006', 'dex00006'], '存进这段聊天；参与的具名改成参考新模板');
+  const card = dex.repairCardDex(null);
+  const toCard = dex.saveTemplate({ store, config, card, draft: { ...draft, name: '守门人', from: [] }, original: d.draft.data, scope: 'card' });
+  eq([toCard.id, Object.keys(card.templates)], ['dex00007', ['dex00007']], '存进「这张卡通用」');
+  eq(Object.keys(dex.allTemplates({ store, config, card })).sort(), ['dex00003', 'dex00004', 'dex00005', 'dex00006', 'dex00007'], '合在一起看');
+});
+
+await test('图鉴：放进提示词（跨聊天的具名按名字、模板跟着「常见对象」栏）', () => {
+  const config = core.normalizeConfig({ ...dexRaw(), dex: { ...dexRaw().dex, scope: 'card', limit: 1 } }).config;
+  const card = dex.repairCardDex({});
+  const a = core.createStore();
+  const sa = { 人: { char00009: { 名: '约翰', 别名: ['老约'], 身份: '城门守卫', 等级: 5, 技能: [], 在场: true } } };
+  core.onUpdateEnded({ store: a, config, before: { 人: {} }, after: sa, floor: 1 });
+  eq(dex.dexOnUpdate({ store: a, config, stat: sa, floor: 1, card }).cardChanged, true, '「这张卡通用」：复制一份到卡里');
+  eq(Object.keys(card.named.人), ['约翰'], '按名字存');
+  const b = core.createStore();
+  const sb = { 人: { char00001: { 名: '约翰', 身份: '铁匠', 等级: 1, 技能: [], 在场: true } } };
+  core.onUpdateEnded({ store: b, config, before: { 人: {} }, after: sb, floor: 1 });
+  eq(dex.dexOnUpdate({ store: b, config, stat: sb, floor: 1, card }).cardChanged, false, '别的聊天里同名的不覆盖（卡里存的是更早登场时的样子）');
+  const fresh = core.createStore();
+  const p1 = dex.pickDex({ store: fresh, config, card, variables: { 人: {} }, text: '老约朝你走来' });
+  eq([p1.named.map(n => n.name), p1.named[0].data.身份], [['约翰'], '城门守卫'], '新聊天里提到别名：放具名');
+  eq(dex.pickDex({ store: b, config, card, variables: sb, text: '约翰在打铁' }).named, [], '这段聊天里已经有叫约翰的：不放（用存档）');
+  const vars = { 主角: { 所在: 'loc00001' }, 地: { loc00001: { 名: '北门', 常见: ['dex00003', '城门守卫'] }, loc00002: { 名: '集市', 常见: '商贩' } } };
+  const p2 = dex.pickDex({ store: fresh, config, card, variables: vars, text: '走着' });
+  eq([p2.templates.map(t => t.id), p2.templatesTotal], [['dex00003'], 2], '当前所在的地点：它列的模板（编号、名字都认）；只放 1 条，记总数');
+  const p3 = dex.pickDex({ store: fresh, config: dexCfg(), card, variables: vars, text: '我们去集市吧' });
+  eq(p3.templates.map(t => t.id), ['dex00003', 'dex00004', 'dex00005'], '提到的地点也带出它的模板');
+  const f = dex.formatDex({ ...p2, named: p1.named, namedTotal: 1 }, config);
+  ok(f.text.startsWith('<图鉴>\n' + dex.DEX_HEAD) && f.text.includes('【模板】守卫（dex00003）') && f.text.includes('- 名：西式名，名＋姓') && f.text.includes('模板还有 1 个没放，共 2 个') && f.text.includes('【具名】约翰'), '排成 <图鉴> 段：典型值、填写建议、没放的数量、具名');
+  eq(dex.formatDex({ named: [], templates: [] }, config).text, '', '没东西就是空的');
+  const huge = dex.formatDex({ templates: [{ id: 'dex00001', name: '大', data: { 说明: '字'.repeat(40000) } }] }, config);
+  eq([huge.over, huge.text.includes('字'.repeat(40000))], [true, true], '超过 3 万 token 只标出来，内容不截断');
+  eq(dex.pickDex({ store: fresh, config: core.normalizeConfig({ ...dexRaw(), dex: { enabled: false } }).config, card, variables: vars, text: '老约' }), { named: [], templates: [], namedTotal: 0, templatesTotal: 0 }, '关掉就什么都不放');
+});
+
+await test('图鉴：额外模型那次请求按回复找模板名；<图鉴> 段换掉或接上', () => {
+  const config = dexCfg();
+  const t = dex.templatesInText({ store: core.createStore(), config, text: '一个门卫拦住了你，旁边还有个守卫' });
+  eq(t.templates.map(x => x.id), ['dex00003', 'dex00004'], '名字、关键词都找（会误中，只当参考）');
+  const block = dex.formatDex({ templates: [{ id: 'dex00003', name: '守卫', data: {} }] }, config).text;
+  const m1 = [{ role: 'system', content: '<记事>\n下面是插件整理的剧情记录\n…\n</记事>' }, { role: 'user', content: '你好' }];
+  eq(rt.swapDexBlock(m1, block), 1, '没有 <图鉴> 时接在 <记事> 后面');
+  ok(m1[0].content.endsWith(block) && m1.length === 2, '接上了');
+  eq(rt.swapDexBlock(m1, block.replace('守卫', '城门守卫')), 1, '有了就换');
+  ok(m1[0].content.includes('城门守卫') && (m1[0].content.match(/<图鉴>/g) || []).length === 1, '只有一段');
+  const m2 = [{ role: 'system', content: '设定' }, { role: 'user', content: '你好' }];
+  rt.swapDexBlock(m2, block);
+  eq([m2.length, m2[1].content], [3, block], '都没有：插一条系统消息到最后一条之前');
+  eq(rt.swapDexBlock([{ role: 'user', content: 'x' }], ''), 0, '没有要放的也没有旧的：不动');
+});
+
+await test('比对补记：手动改、手动加、手动删都记下；MVU 刚处理完的不算；桩不比；关了全量存档不比（§9.28.7）', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '人', path: '人', presence: { field: '在场', absentValues: [false] }, stubFields: ['名'] }, { id: '总结', path: '总结', inbox: true }] }).config;
+  const store = core.createStore();
+  const s1 = { 人: { a: { 名: '甲', 好感: 1, 在场: true }, b: { 名: '乙', 好感: 2, 在场: true } }, 总结: {} };
+  core.onUpdateEnded({ store, config, before: { 人: {}, 总结: {} }, after: s1, floor: 1 });
+  eq(core.syncManual({ store, config, stat: s1, floor: 1 }).changed, [], 'MVU 刚处理完：两边一样，没有要补的');
+  const s2 = clone(s1);
+  s2.人.a.好感 = 99;
+  delete s2.人.b;
+  s2.人.c = { 名: '丙', 在场: true };
+  s2.总结.x = { 内容: '手写的总结' };
+  const r = core.syncManual({ store, config, stat: s2, floor: 1 });
+  eq(r.changed.map(c => `${c.key}:${c.reason}`).sort(), ['a:manual', 'b:removed', 'c:manual'], '改、加、删各记一个；投递口不碰');
+  eq([core.getArchived(store, '人', 'a').data.好感, core.getArchived(store, '人', 'b').reason, core.getTimeline(store, '人', 'a').map(n => n.reason)], [99, 'removed', ['manual']], '同一层的节点换成手动改的样子');
+  eq(core.syncManual({ store, config, stat: s2, floor: 1 }).changed, [], '再比一次没有新的');
+  store.stubs = { 人: { a: 1 } };
+  eq(core.syncManual({ store, config, stat: { ...s2, 人: { ...s2.人, a: { 名: '甲' } } }, floor: 1 }).changed, [], '桩和存档本来就不一样：不比');
+  const off = core.normalizeConfig({ collections: [{ id: '人', path: '人' }], mirror: false }).config;
+  eq(core.syncManual({ store: core.createStore(), config: off, stat: s2, floor: 1 }).changed, [], '关了全量存档：不比');
+});
+
+await test('自动存档 + 图鉴：新对象建具名；手动改变量在生成前补记；MVU 处理到一半不比；<图鉴> 放进提示词', () => {
+  const config = core.normalizeConfig({ ...dexRaw(), dex: { ...dexRaw().dex, scope: 'card' } }).config;
+  const h = fakeHost(config, { 人: {}, 地: {}, 记事: { 总结: {} } });
+  let cardSaved = 0;
+  const cardStore = {};
+  h.host.readCardDex = () => cardStore;
+  h.host.writeCardDex = () => { cardSaved++; };
+  h.host.getLatestStat = () => ({ floor: h.floor, data: clone(h.stat) });
+  h.rt = rt.createRuntime(h.host);
+  h.turn(1, [], s => { s.人.char00001 = { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: [], 在场: true }; });
+  eq([h.saved.named.人.char00001.template, cardSaved, Object.keys(cardStore.named.人)], ['dex00004', 1, ['约翰']], '建了具名，复制进卡里并保存');
+  ok(h.logs.some(l => l.includes('新建具名图鉴 人/char00001（参考 dex00004）')), '日志里写了');
+  h.stat.人.char00001.等级 = 50; // 玩家在变量管理器里改了
+  h.messages = ['随便聊聊'];
+  h.rt.onGenerate();
+  eq([core.getArchived(h.saved, '人', 'char00001').data.等级, core.getArchived(h.saved, '人', 'char00001').reason], [50, 'manual'], '生成前补记成「手动」');
+  h.stat.人.char00001.等级 = 60;
+  h.rt.onCommandParsed({ stat_data: clone(h.stat) }, [], '');
+  eq(h.rt.syncManual(), null, 'MVU 指令解析完、还没结束：不比');
+  h.rt.onUpdateEnded({ stat_data: clone(h.stat) }, { stat_data: clone(h.stat) });
+  h.rt.reload();
+  const other = fakeHost(config, { 人: {}, 地: {}, 记事: { 总结: {} } });
+  other.host.readCardDex = () => cardStore;
+  other.rt = rt.createRuntime(other.host);
+  other.messages = ['城门口站着约翰'];
+  other.rt.onGenerate();
+  ok(other.prompt && other.prompt.includes('<图鉴>') && other.prompt.includes('【具名】约翰') && other.prompt.includes('"等级":5'), '另一段聊天提到约翰：放进他第一次登场时的样子');
+});
+
+await test('图鉴：导出成世界书条目，能转成独立世界书的格式', () => {
+  const config = dexCfg();
+  const entries = dex.exportWorldEntries({ templates: config.dex.templates, named: [{ collection: '人', name: '约翰', aliases: ['老约'], data: { 等级: 5 }, template: 'dex00004' }] });
+  eq(entries.map(e => e.keys), [['守卫'], ['城门守卫', '门卫'], ['商贩'], ['约翰', '老约']], '关键词 = 名字 + 关键词／别名');
+  ok(entries[0].content.includes('填写建议') && entries[3].content.includes('参考模板：dex00004') && entries.every(e => !e.constant), '内容带建议、模板；按关键词触发，不常驻');
+  const w = cardio.toWorldEntry(entries[3], 7);
+  eq([w.uid, w.key, w.comment, w.disable, w.constant], [7, ['约翰', '老约'], '图鉴·具名：约翰', false, false], '转成独立世界书的条目');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);
