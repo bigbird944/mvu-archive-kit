@@ -10,8 +10,9 @@
 //   8. （第 5 步 5a）控制台搬进一个弹窗页面（ui/console.mjs）：角色卡、设置、存档、图鉴、模型接口五个页签；
 //      「角色卡」里可以选任何一张卡来检查、安装、改设置；「存档」就是只读的查看页；图鉴编辑、模型接口还是占位。
 //      扩展页里的抽屉只留入口：版本与更新、一行状态、「打开控制台」。
-//   9. 打开控制台的另外三个入口：魔法棒菜单一组（MVU 控制台、变量面板、存档）；/mvk 斜杠命令（能写进快速回复 QR 的按钮）
-//      和 mvu_archive_kit_open 事件（酒馆助手脚本的按钮里 eventEmit 它）；能拖、松手贴边、平时缩进去一半的悬浮球（ui/ball.mjs）。
+//   9. 打开控制台的入口：扩展页的抽屉是默认入口、一直在；魔法棒菜单的「MVU 控制台」和悬浮球（ui/ball.mjs，能拖、松手贴边、平时缩进去一半）
+//      可选、能在抽屉里关；另有 /mvk 斜杠命令（能写进快速回复 QR 的按钮）
+//      和 mvu_archive_kit_open 事件（酒馆助手脚本的按钮里 eventEmit 它）。
 // 还没做什么：AI 助手界面（所以卡自己带 MVU 变量的卡还没法自动写出适配配置）、适配配置的编辑界面。
 // 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
 //       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
@@ -428,9 +429,16 @@ function buildDrawer() {
   ui.drawerStatus = el('div', 'mvk-con-line');
   const row = el('div', 'mvk-con-row');
   row.append(button('打开控制台', () => openConsole()));
-  const ballCheck = check('显示悬浮球（按住可以拖，松手贴边）', () => setBallEnabled(!!ui.ballToggle.checked));
+  // 别的入口（可选，全局）：抽屉这里一直在；魔法棒、悬浮球可以关
+  const entries = el('div', 'mvk-con-entries');
+  entries.append(el('div', 'mvk-con-h2', '别的入口'));
+  const wandCheck = check('魔法棒菜单里的「MVU 控制台」', () => setEntry('wand', !!ui.wandToggle.checked));
+  ui.wandToggle = wandCheck.input;
+  const ballCheck = check('悬浮球（按住可以拖，松手贴边）', () => setEntry('ball', !!ui.ballToggle.checked));
   ui.ballToggle = ballCheck.input;
-  entry.append(ui.drawerStatus, row, ballCheck.label, el('div', 'mvk-con-note', '检查和安装角色卡、各项设置、看存档，都在控制台里。别的入口：魔法棒菜单里的「MVU 控制台」；聊天框里输入 /mvk（也可以写进快速回复的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。'));
+  entries.append(wandCheck.label, ballCheck.label);
+  entry.append(ui.drawerStatus, row, entries, help(['这里的「打开控制台」一直在。魔法棒菜单和悬浮球是另外的入口，打开的都是同一个控制台，不用的可以关掉。',
+    '还可以：聊天框里输入 /mvk（也可以写进快速回复 QR 的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。/mvk 后面写「存档」「设置」这些可以直接打开那个页签，写「面板」打开变量面板。']));
   body.append(ver, entry);
   drawer.append(head, body);
   return drawer;
@@ -626,8 +634,7 @@ function onConsoleTab(id) {
 function renderConsole() {
   // 菜单入口和抽屉跟着当前聊天的卡走（不管控制台里在看哪张卡）
   const cur = state.panel || { enabled: false };
-  if (ui.menuItem) ui.menuItem.hidden = !cur.enabled;
-  if (ui.menuArchive) ui.menuArchive.hidden = !(state.cardId && state.archive && state.archive.enabled);
+  if (ui.wandToggle) ui.wandToggle.checked = !!entrySetting('wand').enabled;
   if (ui.ballToggle) ui.ballToggle.checked = !!ballSettings().enabled;
   if (ui.drawerStatus) {
     ui.drawerStatus.textContent = state.card
@@ -937,32 +944,40 @@ function mount() {
     host.append(drawer);
     cleanups.push(() => drawer.remove());
   }
-  const menu = document.getElementById('extensionsMenu');
-  if (menu && !document.getElementById(`${EXTENSION_ID}-wand`)) {
-    // 魔法棒菜单：一组三个入口。控制台一直在；变量面板、存档跟着当前聊天的卡开没开
-    const group = el('div', 'extension_container');
-    group.id = `${EXTENSION_ID}-wand`;
-    const item = (id, icon, label, run) => {
-      const n = el('div', 'list-group-item flex-container flexGap5 interactable');
-      if (id) n.id = id;
-      n.tabIndex = 0;
-      n.setAttribute('role', 'listitem');
-      n.append(el('div', `fa-fw fa-solid ${icon} extensionsMenuExtensionButton`), el('span', '', label));
-      const go = () => { Promise.resolve().then(run).catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); }); };
-      n.addEventListener('click', go);
-      n.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
-      group.append(n);
-      return n;
-    };
-    item(`${EXTENSION_ID}-wand-console`, 'fa-box-archive', 'MVU 控制台', () => openConsole());
-    ui.menuItem = item(`${EXTENSION_ID}-menu`, 'fa-table-list', '变量面板', openStatus);
-    ui.menuItem.hidden = true;
-    ui.menuArchive = item(`${EXTENSION_ID}-wand-archive`, 'fa-folder-open', '存档', () => openConsole('archive'));
-    ui.menuArchive.hidden = true;
-    menu.append(group);
-    cleanups.push(() => group.remove());
-  }
+  mountWand();
   mountBall();
+}
+
+// ───────── 可选的入口（驾驶员 12-11 定）：扩展页的抽屉是默认入口、一直在；魔法棒菜单、悬浮球都能在抽屉里关掉 ─────────
+// 都只打开控制台（同一个页面），所以魔法棒里只放一项。开关是全局的，存在扩展设置里。
+function entrySetting(name) {
+  profiles(); // 确保设置对象在
+  const own = ctx().extensionSettings[EXTENSION_ID];
+  if (!own[name] || typeof own[name] !== 'object') own[name] = name === 'ball' ? { enabled: true, ...normalizeBallPos(null) } : { enabled: true };
+  return own[name];
+}
+let wandItem = null;
+function mountWand() {
+  const on = !!entrySetting('wand').enabled;
+  if (!on) { if (wandItem) { wandItem.remove(); wandItem = null; } return; }
+  const menu = document.getElementById('extensionsMenu');
+  if (!menu || wandItem) return;
+  wandItem = el('div', 'extension_container');
+  wandItem.id = `${EXTENSION_ID}-wand`;
+  const n = el('div', 'list-group-item flex-container flexGap5 interactable');
+  n.tabIndex = 0;
+  n.setAttribute('role', 'listitem');
+  n.title = '打开 MVU 变量库管理的控制台';
+  n.append(el('div', 'fa-fw fa-solid fa-box-archive extensionsMenuExtensionButton'), el('span', '', 'MVU 控制台'));
+  n.addEventListener('click', () => openConsole());
+  n.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openConsole(); } });
+  wandItem.append(n);
+  menu.append(wandItem);
+}
+function setEntry(name, on) {
+  entrySetting(name).enabled = !!on;
+  saveSettings();
+  if (name === 'wand') mountWand(); else mountBall();
 }
 
 // ───────── 别处打开控制台：斜杠命令（快速回复 QR 的按钮可以直接写它）、事件（酒馆助手脚本的按钮用） ─────────
@@ -996,12 +1011,7 @@ function registerCommand() {
 
 // ───────── 悬浮球（ui/ball.mjs）：开关和位置是全局的，存在扩展设置里 ─────────
 let ball = null;
-function ballSettings() {
-  profiles(); // 确保设置对象在
-  const own = ctx().extensionSettings[EXTENSION_ID];
-  if (!own.ball || typeof own.ball !== 'object') own.ball = { enabled: true, ...normalizeBallPos(null) };
-  return own.ball;
-}
+const ballSettings = () => entrySetting('ball');
 function mountBall() {
   const s = ballSettings();
   if (!s.enabled) { if (ball) { ball.destroy(); ball = null; } return; }
@@ -1012,11 +1022,6 @@ function mountBall() {
     onMove(pos) { Object.assign(ballSettings(), pos); saveSettings(); },
   });
 }
-function setBallEnabled(on) {
-  ballSettings().enabled = !!on;
-  saveSettings();
-  mountBall();
-}
 
 /** 卸掉本扩展放进页面的东西（界面、事件监听、定时器） */
 export function dispose() {
@@ -1026,6 +1031,7 @@ export function dispose() {
   runtime.reload();
   bars.destroy();
   if (ball) { ball.destroy(); ball = null; }
+  if (wandItem) { wandItem.remove(); wandItem = null; }
   try { const p = ctx().SlashCommandParser; if (p && p.commands && p.commands.mvk) delete p.commands.mvk; } catch (e) { console.debug(LOG, e); }
   while (cleanups.length) { try { cleanups.pop()(); } catch (e) { console.debug(LOG, e); } }
 }
