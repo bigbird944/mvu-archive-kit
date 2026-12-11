@@ -3673,7 +3673,7 @@ await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核�
 
 await test('5d 模型接口：三种来源（酒馆当前的、连接配置、自己填写）；密钥只在浏览器存储里，存设置时去掉，报错里换成 ***', async () => {
   const calls = [];
-  let saved = { mode: 'current' };
+  let saved = {};
   const store = new Map();
   const storage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
   const fakeCtx = {
@@ -3688,26 +3688,30 @@ await test('5d 模型接口：三种来源（酒馆当前的、连接配置、�
     return { ok: false, status: 401, text: async () => 'bad key sk-SECRET-123 rejected' };
   };
   const mc = modelShell.createModelCaller({ ctx: () => fakeCtx, getSettings: () => saved, storage, fetchImpl });
-  eq(await mc.call({ system: '系统', prompt: '问' }), '当前的回复', '默认：酒馆当前连着的模型');
+  eq(modelShell.normalizeModelSettings({}).mode, 'profile', '默认是酒馆里保存的连接配置');
+  eq(mc.describe(), '酒馆当前连着的模型（连接配置还没选，选好之前先用它）', '还没选配置时写明先用当前的');
+  eq(await mc.call({ system: '系统', prompt: '问' }), '当前的回复', '还没选连接配置时：先用酒馆当前连着的模型');
   eq(calls[0], ['raw', { systemPrompt: '系统', prompt: '问' }], '用 generateRaw，系统提示词和问题分开传');
-  saved = { mode: 'profile', profileId: '' };
-  let err = '';
-  try { await mc.call({ prompt: 'x' }); } catch (e) { err = e.message; }
-  ok(err.includes('还没选连接配置'), '连接配置没选时说清楚');
+  saved = { mode: 'current' };
+  eq(await mc.call({ prompt: 'x' }), '当前的回复', '选了「酒馆当前连着的模型」');
+  calls.splice(1);
+  saved = { mode: 'profile', profileId: 'gone' };
+  eq(mc.describe(), '连接配置（选的那个找不到了，请重新选）', '选的配置被删了时说清楚');
+  calls.splice(1);
   saved = { mode: 'profile', profileId: 'p1', maxTokens: 900 };
   eq(await mc.call({ system: 's', prompt: 'q' }), '配置的回复', '连接配置：取回复的 content');
   eq(calls[1], ['profile', 'p1', [{ role: 'system', content: 's' }, { role: 'user', content: 'q' }], 900, false], '按选的配置、带系统消息、不用流式、用设的最大长度');
   eq(mc.describe(), '连接配置「便宜的」（m-small）', '界面上写用的是哪个');
   saved = { mode: 'custom', url: 'https://x.example/v1', model: 'm1' };
   eq(mc.setKey('sk-SECRET-123'), true, '密钥存进浏览器存储');
-  err = '';
+  let err = '';
   try { await mc.call({ prompt: 'q' }); } catch (e) { err = e.message; }
   eq(calls[2], ['fetch', 'https://x.example/v1/chat/completions', 'Bearer sk-SECRET-123', 'm1'], '自己填写：密钥只用在请求头里');
   ok(err.includes('401') && !err.includes('sk-SECRET-123') && err.includes('***'), '报错里的密钥换成 ***');
   const stored = modelShell.storableModelSettings({ ...saved, apiKey: 'sk-SECRET-123', key: 'x' });
   ok(!JSON.stringify(stored).includes('sk-SECRET'), '要存进扩展设置的那份不带密钥');
   eq(Object.keys(stored), ['mode', 'profileId', 'url', 'model', 'maxTokens'], '只存这几项');
-  eq(modelShell.normalizeModelSettings({ mode: '乱写', maxTokens: 3 }).mode, 'current', '坏的设置换成默认');
+  eq(modelShell.normalizeModelSettings({ mode: '乱写', maxTokens: 3 }).mode, 'profile', '坏的设置换成默认');
   mc.setKey('');
   eq(mc.hasKey(), false, '清掉密钥');
   const broken = modelShell.createModelCaller({ ctx: () => ({ ConnectionManagerRequestService: { getSupportedProfiles() { throw new Error('Connection Manager is not available'); } } }), getSettings: () => ({ mode: 'profile' }), storage });

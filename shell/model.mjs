@@ -9,7 +9,8 @@ import { callChatCompletion } from '../core/assistant.mjs';
 
 export const KEY_STORAGE = 'mvk_model_api_key';
 export const MODES = Object.freeze({ current: '酒馆当前连着的模型', profile: '酒馆里保存的连接配置', custom: '自己填写' });
-const DEFAULTS = Object.freeze({ mode: 'current', profileId: '', url: '', model: '', maxTokens: 4096 });
+// 默认是「酒馆里保存的连接配置」（驾驶员 12-11 定，规格书 §9.28.11 第 1 条）；还没选具体哪个配置时先用酒馆当前连着的模型。
+const DEFAULTS = Object.freeze({ mode: 'profile', profileId: '', url: '', model: '', maxTokens: 4096 });
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -67,6 +68,7 @@ export function createModelCaller(deps) {
     describe() {
       const s = settings();
       if (s.mode === 'profile') {
+        if (!s.profileId) return '酒馆当前连着的模型（连接配置还没选，选好之前先用它）';
         const p = profilesAvailable().list.find(x => x.id === s.profileId);
         return p ? `连接配置「${p.name}」${p.model ? `（${p.model}）` : ''}` : '连接配置（选的那个找不到了，请重新选）';
       }
@@ -81,10 +83,9 @@ export function createModelCaller(deps) {
       const s = settings();
       const c = deps.ctx();
       const messages = [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }];
-      if (s.mode === 'profile') {
+      if (s.mode === 'profile' && s.profileId) {
         const svc = c && c.ConnectionManagerRequestService;
         if (!svc || typeof svc.sendRequest !== 'function') throw new Error('这一版酒馆没有连接配置的接口，请在「模型接口」里换一种');
-        if (!s.profileId) throw new Error('还没选连接配置：到控制台「通用 · 模型接口」里选一个');
         let r;
         try { r = await svc.sendRequest(s.profileId, messages, s.maxTokens, { stream: false, signal: signal || null, extractData: true, includePreset: true, includeInstruct: true }); } catch (e) {
           const cause = e && e.cause && e.cause.message ? `：${e.cause.message}` : '';
