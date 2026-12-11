@@ -462,6 +462,31 @@ function buildPage() {
   card.append(pickLine, ui.cardName, ui.cardBrief, ui.otherCard, help([ui.cardInfo, notes.scope.note], '检查结果'));
   ui.otherNote = el('div', 'mvk-note mvk-con-other');
 
+  // 设置分两层（5b）：「这张卡」和「所有卡的默认」。记事的数量、隐藏楼层、自动补写两层都能设；变量面板、自动存档只按卡
+  ui.layerBox = el('div', 'mvk-con-sec mvk-con-layer');
+  const layerLine = el('label', 'mvk-con-num mvk-con-pick');
+  ui.layerSelect = el('select', 'text_pole mvk-con-select');
+  ui.layerSelect.setAttribute('aria-label', '改哪一层');
+  for (const [value, text] of [['card', '只改这张卡'], ['global', '所有卡的默认（全局）']]) { const o = el('option', '', text); o.value = value; ui.layerSelect.append(o); }
+  ui.layerSelect.value = 'card';
+  ui.layerSelect.addEventListener('change', () => renderConsole());
+  layerLine.append(el('span', '', '改哪一层'), ui.layerSelect);
+  ui.layerNote = el('div', 'mvk-con-note');
+  ui.overrideLine = el('div', 'mvk-con-line');
+  ui.resetBtn = button('这几项改回跟着默认', () => doResetOverrides());
+  const resetRow = el('div', 'mvk-con-row');
+  resetRow.append(ui.resetBtn);
+  ui.layerBox.append(layerLine, ui.layerNote, ui.overrideLine, resetRow);
+  // 卡作者设的项：单独列出来，只随这张卡；改之前再确认一次，可以一键还原
+  ui.authorBox = el('div', 'mvk-con-author');
+  ui.authorList = el('div', 'mvk-con-list');
+  ui.authorRestore = button('恢复卡作者的设置', () => doRestoreAuthor());
+  const authorRow = el('div', 'mvk-con-row');
+  authorRow.append(ui.authorRestore);
+  ui.authorBox.append(el('div', 'mvk-con-h2', '卡作者设的（只随这张卡，不跟所有卡的默认）'), ui.authorList,
+    el('div', 'mvk-con-note', '这几项是卡作者特意调的。下面改它们时会再问一次；改了以后可以一键恢复成卡作者的。'), authorRow);
+  ui.layerBox.append(ui.authorBox);
+
   // 设置：两个开关、一个入口、一行状态
   const show = section('显示与存档');
   const panel = check('在回复楼层下面显示变量面板', onPanelToggle);
@@ -535,7 +560,9 @@ function buildPage() {
   ui.repairBtn = button('补写最后一层', doRepair);
   repairRow.append(ui.repairBtn);
   ui.repairBox.append(repair.label, tagLine, repairRow, ui.repairStatus, help([notes.repair.note]));
-  show.append(panel.label, archive.label, row, ui.archiveStatus, ui.hideBox, ui.repairBox, ui.notesBox, help([
+  ui.cardOnly = el('div', 'mvk-con-cardonly'); // 只按卡设的几样：改「所有卡的默认」时收起来
+  ui.cardOnly.append(panel.label, archive.label, row, ui.archiveStatus);
+  show.append(ui.cardOnly, ui.hideBox, ui.repairBox, ui.notesBox, help([
     el('div', 'mvk-con-h2', notes.statusPanel.label), ui.panelReason, ui.panelFloor, notes.statusPanel.note,
     el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
   ]));
@@ -603,7 +630,7 @@ function buildPage() {
     el('div', 'mvk-con-note', '定下来的做法：默认直接用酒馆里保存的连接配置（Connection Profiles），选一个就行；也可以选「自己填写」，填接口地址、模型和密钥。自己填的密钥只存在这个浏览器里，不写进扩展设置，也不写进角色卡和日志。'));
   return [
     { id: 'card', label: '角色卡', panel: pane(card, presets) },
-    { id: 'settings', label: '设置', panel: pane(ui.otherNote, show) },
+    { id: 'settings', label: '设置', panel: pane(ui.otherNote, ui.layerBox, show) },
     { id: 'archive', label: '存档', panel: pane(ui.archiveWhose, ui.archiveMount) },
     { id: 'dex', label: '图鉴', panel: dex },
     { id: 'model', label: '模型接口', panel: model },
@@ -652,7 +679,26 @@ function renderConsole() {
   ui.otherCard.textContent = other ? '这张卡不是当前聊天用的卡。这里装、撤回、改设置都可以，用它聊天时生效。' : '';
   ui.otherCard.hidden = !other;
   ui.otherNote.textContent = other ? `正在看「${v.card.name || '未命名'}」的设置（不是当前聊天用的卡）：改了以后用它聊天时生效；最近一次存档、隐藏楼层、补写的状态只显示当前聊天的。` : '';
-  ui.otherNote.hidden = !other;
+  // 改哪一层：没选中卡时只能改所有卡的默认
+  if (!v.cardId) ui.layerSelect.value = 'global';
+  ui.layerSelect.disabled = !v.cardId;
+  const global = ui.layerSelect.value === 'global';
+  ui.otherNote.hidden = !other || global;
+  ui.cardOnly.hidden = global;
+  const ov = !global && v.profile && Array.isArray(v.profile.overrides) ? v.profile.overrides : [];
+  ui.layerNote.textContent = global
+    ? '这里改的是所有卡共用的默认：记事的数量、隐藏楼层、自动补写。某张卡单独设过的项照那张卡的。变量面板、自动存档只能按卡设。'
+    : '这里改的只对这张卡。没单独设过的项跟着「所有卡的默认」走。';
+  const hasAuthor = !global && v.profile && Array.isArray(v.profile.author) && v.profile.author.length > 0;
+  ui.overrideLine.textContent = global ? '' : ov.length
+    ? `你在这张卡上单独设了：${ov.map(k => settings.GLOBAL_KEY_LABELS[k] || k).join('、')}。`
+    : hasAuthor ? '你没在这张卡上单独改过；卡作者设的几项见下面，别的都跟着所有卡的默认。' : '这张卡没有单独设过，都跟着所有卡的默认。';
+  ui.resetBtn.hidden = global || !ov.length || busy;
+  const au = !global && v.profile && Array.isArray(v.profile.author) ? v.profile.author : [];
+  ui.authorBox.hidden = !au.length;
+  ui.authorList.replaceChildren(...au.map(a => el('div', 'mvk-con-line',
+    `· ${a.label}：${showValue(a.current)}${a.changed ? `（你改过，卡作者设的是 ${showValue(a.author)}）` : ''}`)));
+  ui.authorRestore.hidden = !au.some(a => a.changed) || busy;
   const p = v.panel || { enabled: false, reason: '', source: 'default' };
   ui.panelToggle.checked = !!p.enabled;
   ui.panelToggle.disabled = !v.cardId;
@@ -663,7 +709,8 @@ function renderConsole() {
   ui.archiveToggle.disabled = !v.cardId;
   ui.archiveReason.textContent = v.cardId ? `${a.source === 'user' ? '' : '默认：'}${a.reason}` : '选中一张角色卡后才能设置。';
   ui.archiveStatus.textContent = v.current && v.cardId && a.enabled ? describeArchiveStatus() : '';
-  const cfg = v.cardId && a.enabled ? (settings.effectiveConfig(v.profile) || {}) : null;
+  const live = v.current && !global; // 运行状态只对当前聊天的这张卡显示
+  const cfg = global ? settings.globalView(profiles()) : v.cardId && a.enabled ? (settings.effectiveConfig(v.profile) || {}) : null;
   const noteCfg = cfg ? cfg.notes : null;
   ui.notesBox.hidden = !noteCfg;
   if (noteCfg) for (const [key, input] of Object.entries(ui.notesInputs)) if (globalThis.document.activeElement !== input) input.value = String(noteCfg[key]);
@@ -673,15 +720,15 @@ function renderConsole() {
     ui.hideToggle.checked = !!hideCfg.enabled;
     ui.hideGreeting.checked = !!hideCfg.keepGreeting;
     if (globalThis.document.activeElement !== ui.hideKeep) ui.hideKeep.value = String(hideCfg.keep);
-    ui.hideStatus.textContent = v.current ? describeHideStatus() : '';
+    ui.hideStatus.textContent = live ? describeHideStatus() : '';
   }
   const repairCfg = cfg ? cfg.repair : null;
   ui.repairBox.hidden = !repairCfg;
-  ui.repairBtn.hidden = !v.current; // 补写只对当前聊天的最后一层
+  ui.repairBtn.hidden = !live; // 补写只对当前聊天的最后一层
   if (repairCfg) {
     ui.repairToggle.checked = !!repairCfg.enabled;
     if (globalThis.document.activeElement !== ui.repairTags) ui.repairTags.value = repairCfg.thinkTags.join(', ');
-    ui.repairStatus.textContent = v.current ? describeRepairStatus() : '';
+    ui.repairStatus.textContent = live ? describeRepairStatus() : '';
   }
 
   // 安装这一块：按这张卡的情况决定哪些按钮出现
@@ -870,15 +917,40 @@ const doRestore = () => guarded(async () => {
 });
 
 function onPanelToggle() { saveToggle('statusPanel', !!ui.panelToggle.checked); }
-/** 保存一项按卡的设置（变量面板、自动存档的开关；记事的数量写成 notes.xxx） */
+/** 保存一项按卡的设置（变量面板、自动存档的开关；记事的数量写成 notes.xxx）。卡作者设的项先再确认一次 */
 function saveToggle(key, value) {
-  if (!view.cardId) return;
+  const author = ui.layerSelect && ui.layerSelect.value !== 'global' && view.profile && Array.isArray(view.profile.author)
+    ? view.profile.author.find(a => a.key === key) : null;
+  if (!author) { commitSetting(key, value); return; }
+  confirmBox([
+    `「${author.label}」是卡作者特意设的（卡作者设的是 ${showValue(author.author)}），只随这张卡。`,
+    `确定改成 ${showValue(value)} 吗？改了以后可以在设置页上面点「恢复卡作者的设置」改回来。`,
+  ]).then(yes => { if (yes) commitSetting(key, value); else renderConsole(); });
+}
+/** 给人看的设置值 */
+function showValue(v) {
+  if (typeof v === 'boolean') return v ? '开' : '关';
+  if (Array.isArray(v)) return v.length ? v.join('、') : '（没有）';
+  return String(v);
+}
+function commitSetting(key, value) {
   const all = profiles();
+  if (ui.layerSelect && ui.layerSelect.value === 'global' && settings.GLOBAL_KEYS.includes(key)) {
+    // 改的是所有卡共用的默认
+    const g = settings.setGlobalSetting(all, key, value, { now: new Date().toISOString() });
+    if (!g.ok) toast('error', `没能保存：${(g.errors || []).join('；')}`);
+    else saveSettings();
+    cfgCache = null;
+    refreshAll();
+    return;
+  }
+  if (!view.cardId) return;
   let res;
   if (settings.getProfile(all, view.cardId)) res = settings.setSetting(all, view.cardId, key, value, { now: new Date().toISOString() });
   else {
-    // 这张卡还没保存过设置：以卡里自带的配置（没有就用空配置）为底，建一份，再改这一项
-    const base = (view.profile && view.profile.config) || { collections: [] };
+    // 这张卡还没保存过设置：以卡里自带的配置（没有就用空配置）为底，建一份，再改这一项。
+    // 用叠全局之前的原样（baseConfig），不然全局的值会被当成这张卡单独设的
+    const base = (view.profile && (view.profile.baseConfig || view.profile.config)) || { collections: [] };
     res = settings.saveProfile(all, view.cardId, { config: base, cardName: view.card ? view.card.name : '', now: new Date().toISOString() });
     if (res.ok) res = settings.setSetting(all, view.cardId, key, value, { now: new Date().toISOString() });
   }
@@ -886,6 +958,34 @@ function saveToggle(key, value) {
   else saveSettings();
   cfgCache = null;
   if (key === 'archive' && !value && view.current) runtime.reload(); // 关掉时把提示词里的存档资料撤掉
+  refreshAll();
+}
+
+/** 把这张卡单独设的几项（记事数量、隐藏楼层、补写）改回跟着「所有卡的默认」 */
+function doResetOverrides() {
+  if (!view.cardId || !view.profile) return;
+  const keys = Array.isArray(view.profile.overrides) ? view.profile.overrides : [];
+  if (!keys.length) return;
+  const all = profiles();
+  if (!settings.getProfile(all, view.cardId)) {
+    // 单独设的值写在卡里自带的配置中：先存一份，再从这份里删掉
+    const res = settings.saveProfile(all, view.cardId, { config: view.profile.baseConfig || view.profile.config, cardName: view.card ? view.card.name : '', now: new Date().toISOString() });
+    if (!res.ok) { toast('error', `没能保存：${(res.errors || []).join('；')}`); return; }
+  }
+  settings.clearOverrides(all, view.cardId, keys, { now: new Date().toISOString() });
+  saveSettings();
+  cfgCache = null;
+  refreshAll();
+}
+
+/** 卡作者设的项，改过的一键恢复成卡作者的值 */
+function doRestoreAuthor() {
+  if (!view.cardId) return;
+  const all = profiles();
+  if (!settings.getProfile(all, view.cardId)) return; // 没保存过设置就不可能改过
+  settings.restoreAuthor(all, view.cardId, null, { now: new Date().toISOString() });
+  saveSettings();
+  cfgCache = null;
   refreshAll();
 }
 

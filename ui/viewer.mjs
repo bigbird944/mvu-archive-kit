@@ -260,7 +260,7 @@ export function mountViewer(container, opts = {}) {
   function renderDex(vm, ctx) {
     const items = filterItems(vm.dex.items, state.query);
     if (!vm.dex.total) {
-      empty(listPane, '图鉴还是空的', '图鉴的自动记录还没做（计划在后续版本）。角色卡作者预置的图鉴条目会显示在这里。');
+      empty(listPane, '图鉴还是空的', '这里列出角色卡作者预置的、这张卡通用的模板。游玩中自动建的具名图鉴已经在记，但还没有地方显示（放在控制台的「图鉴」页签，第 5 步的 5c）。');
     } else if (!items.length) empty(listPane, '没有找到', `没有名字或编号里带「${state.query}」的图鉴。`);
     let cat = null, sec = null;
     for (const it of items) {

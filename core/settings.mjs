@@ -131,7 +131,7 @@ export const SETTING_NOTES = Object.freeze({
   },
   scope: {
     label: '保存范围',
-    note: '这一页的设置只对当前这张角色卡生效，换一张卡是另一套。复制出来的副本是一张新卡，可以把原卡的设置复制过去。',
+    note: '设置分两层。「只改这张卡」只对这张角色卡生效，换一张卡是另一套。「所有卡的默认」管记事的数量、隐藏楼层、自动补写这几项：所有卡共用，某张卡单独设过的照那张卡的（可以一键改回跟着默认）。变量面板、自动存档只能按卡设。复制出来的副本是一张新卡，可以把原卡的设置复制过去。',
   },
 });
 
@@ -201,17 +201,155 @@ export function resolveArchive(profile) {
 }
 
 // ───────── 按角色卡保存 ─────────
-// profiles = { version: 1, cards: { [卡的标识]: { cardName, integration, config, updatedAt } } }
+// profiles = { version: 1, cards: { [卡的标识]: { cardName, integration, config, userKeys?, updatedAt } }, global: { config, updatedAt } }
 // 卡的标识用酒馆里的头像文件名（avatar），每张卡唯一；复制出来的副本是另一个标识。
 // config 存的是用户写的原样配置（不是补全后的），这样以后默认值变了，没写的项会跟着变。
+//
+// 两层设置（v0.5 第 5 步 5b）：GLOBAL_KEYS 里这些「玩家自己的偏好」（放多少进提示词、隐藏楼层、自动补写）
+// 可以在 global 里设一份，所有卡共用；某张卡单独设过的照这张卡的。谁说了算，从高到低：
+//   这张卡单独设的 > 全局 > 卡里自带的（预设、卡作者写的） > 插件默认值。
+// 「这张卡单独设的」分两种：
+//   · 玩家在这张卡上改过的（userKeys）：可以「改回跟着默认」；
+//   · 卡作者设的（卡里写的值和插件默认值不一样，卡作者特意调的）：只随这张卡，全局不盖；控制台单独列出来，
+//     改之前要再确认一次，第一次改时把卡作者的值记在 authorValues，可以一键还原（驾驶员 12-11 定）。
+// 变量面板、自动存档的开关按卡的情况给默认值，不进全局。
+// profile.overrides（resolveProfile 给的）只是玩家改过的那种；profile.author 是卡作者设的那几项。
 
-export function createProfiles() { return { version: 1, cards: {} }; }
+/** 能设全局的项（配置里的路径） */
+export const GLOBAL_KEYS = Object.freeze([
+  ...SETTING_NOTES.notes.fields.map(([k]) => `notes.${k}`),
+  'hide.enabled', 'hide.keep', 'hide.keepGreeting',
+  'repair.enabled', 'repair.thinkTags',
+]);
+/** 给人看的名字（「这张卡单独设了：……」） */
+export const GLOBAL_KEY_LABELS = Object.freeze({
+  ...Object.fromEntries(SETTING_NOTES.notes.fields.map(([k, t]) => [`notes.${k}`, t.split(/[（；，]/)[0]])),
+  'hide.enabled': '隐藏楼层', 'hide.keep': '发送最近几层', 'hide.keepGreeting': '开场白一直发送',
+  'repair.enabled': '自动补写', 'repair.thinkTags': '另加的思维链标签',
+});
+const BUILTIN = () => normalizeConfig({ collections: [], notes: {} }).config;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+export function createProfiles() { return { version: 1, cards: {}, global: { config: {}, updatedAt: '' } }; }
 
 export function repairProfiles(profiles) {
   const p = isObj(profiles) ? profiles : {};
   if (!isObj(p.cards)) p.cards = {};
+  if (!isObj(p.global)) p.global = { config: {}, updatedAt: '' };
+  if (!isObj(p.global.config)) p.global.config = {};
   p.version = 1;
   return p;
+}
+
+/** 全局设的值（原样，没设过的项没有）。 */
+export function getGlobal(profiles) {
+  return isObj(profiles) && isObj(profiles.global) && isObj(profiles.global.config) ? clone(profiles.global.config) : {};
+}
+/** 全局这一层实际是多少：插件默认值上叠全局设的。给控制台「所有卡的默认」那一页显示用 */
+export function globalView(profiles) {
+  const g = getGlobal(profiles);
+  const base = BUILTIN();
+  const out = {};
+  for (const k of GLOBAL_KEYS) { const v = readSetting(g, k); writeSetting(out, k, v === undefined ? readSetting(base, k) : v); }
+  return out;
+}
+/** 改一项全局设置。只收 GLOBAL_KEYS；值不合格（比如负数）不保存。 */
+export function setGlobalSetting(profiles, key, value, { now = '' } = {}) {
+  repairProfiles(profiles);
+  if (!GLOBAL_KEYS.includes(key)) return { ok: false, errors: [`「${key}」只能按卡设，不能设全局`] };
+  const next = clone(profiles.global.config);
+  writeSetting(next, key, value);
+  const checked = normalizeConfig({ collections: [], notes: isObj(next.notes) ? next.notes : {}, hide: next.hide, repair: next.repair });
+  if (checked.errors.length) return { ok: false, errors: checked.errors };
+  profiles.global.config = next;
+  profiles.global.updatedAt = now;
+  return { ok: true, errors: [] };
+}
+
+/** 这张卡单独设了哪几项（GLOBAL_KEYS 里的）：玩家改过的 + 卡作者设的。这些项全局都不盖。profile.config 是原样配置。 */
+export function overrideKeys(profile) {
+  if (!profile || !isObj(profile.config)) return [];
+  const user = Array.isArray(profile.userKeys) ? profile.userKeys : [];
+  const author = new Set(authorKeys(profile));
+  return GLOBAL_KEYS.filter(k => author.has(k) || (user.includes(k) && readSetting(profile.config, k) !== undefined));
+}
+/**
+ * 卡作者设的项：卡里写的值和插件默认值不一样、玩家没在这张卡上改过的（卡作者特意调的）；
+ * 玩家确认后改掉的也还算（原值记在 authorValues，能一键还原）。这几项只随这张卡，全局不盖。
+ */
+export function authorKeys(profile) {
+  if (!profile || !isObj(profile.config)) return [];
+  const base = BUILTIN();
+  const user = Array.isArray(profile.userKeys) ? profile.userKeys : [];
+  const kept = isObj(profile.authorValues) ? profile.authorValues : {};
+  return GLOBAL_KEYS.filter(k => {
+    if (k in kept) return true;
+    const v = readSetting(profile.config, k);
+    return v !== undefined && !user.includes(k) && !same(v, readSetting(base, k));
+  });
+}
+/** 只是玩家在这张卡上改过的（不含卡作者设的）：「改回跟着默认」删的就是这几项 */
+export function userOverrideKeys(profile) {
+  const author = new Set(authorKeys(profile));
+  return overrideKeys(profile).filter(k => !author.has(k));
+}
+/** 卡作者设的项，给控制台列出来：现在是多少、卡作者设的是多少、改过没有 */
+export function authorView(profile) {
+  const kept = profile && isObj(profile.authorValues) ? profile.authorValues : {};
+  return authorKeys(profile).map(key => {
+    const current = clone(readSetting(profile.config, key));
+    const author = key in kept ? clone(kept[key]) : current;
+    return { key, label: GLOBAL_KEY_LABELS[key] || key, current, author, changed: !same(current, author) };
+  });
+}
+/** 把卡作者设的项改回卡作者的值（keys 不给就是全部）。返回改回了几项。 */
+export function restoreAuthor(profiles, cardId, keys, { now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  const p = profiles.cards[cardId];
+  if (!p || !isObj(p.authorValues)) return 0;
+  let n = 0;
+  for (const k of Object.keys(p.authorValues)) {
+    if (Array.isArray(keys) && !keys.includes(k)) continue;
+    writeSetting(p.config, k, clone(p.authorValues[k]));
+    delete p.authorValues[k];
+    if (Array.isArray(p.userKeys)) p.userKeys = p.userKeys.filter(x => x !== k);
+    n++;
+  }
+  if (!Object.keys(p.authorValues).length) delete p.authorValues;
+  p.updatedAt = now;
+  return n;
+}
+/** 把全局设的值叠到这张卡的原样配置上（这张卡单独设过的不动；卡里没有记事的，记事那几项不加，免得凭空打开记事） */
+function applyGlobal(config, profile, global) {
+  const out = clone(config);
+  const own = new Set(overrideKeys(profile));
+  for (const k of GLOBAL_KEYS) {
+    const v = readSetting(global, k);
+    if (v === undefined || own.has(k)) continue;
+    if (k.startsWith('notes.') && !isObj(out.notes)) continue;
+    writeSetting(out, k, clone(v));
+  }
+  return out;
+}
+
+/** 把玩家在这张卡上单独设的几项改回跟随全局（从这张卡的设置里删掉；卡作者设的不删，那几项用 restoreAuthor）。返回删了几项。 */
+export function clearOverrides(profiles, cardId, keys, { now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  const p = profiles.cards[cardId];
+  if (!p) return 0;
+  const author = new Set(authorKeys(p));
+  let n = 0;
+  for (const k of keys) {
+    if (!GLOBAL_KEYS.includes(k) || author.has(k)) continue;
+    const segs = k.split('.');
+    const parent = readSetting(p.config, segs.slice(0, -1).join('.'));
+    if (isObj(parent) && segs[segs.length - 1] in parent) { delete parent[segs[segs.length - 1]]; n++; }
+    if (Array.isArray(p.userKeys)) p.userKeys = p.userKeys.filter(x => x !== k);
+  }
+  p.updatedAt = now;
+  return n;
 }
 
 const needId = cardId => { if (typeof cardId !== 'string' || !cardId) throw new Error('缺少角色卡标识'); };
@@ -239,6 +377,8 @@ export function saveProfile(profiles, cardId, { config, integration, cardName = 
   const checked = normalizeConfig(raw);
   if (checked.errors.length) return { ok: false, errors: checked.errors };
   profiles.cards[cardId] = { cardName: cardName || (old && old.cardName) || '', integration: mode, config: raw, updatedAt: now };
+  if (old && Array.isArray(old.userKeys)) profiles.cards[cardId].userKeys = [...old.userKeys];
+  if (old && isObj(old.authorValues)) profiles.cards[cardId].authorValues = clone(old.authorValues);
   return { ok: true, errors: [], profile: clone(profiles.cards[cardId]) };
 }
 
@@ -282,8 +422,22 @@ export function setSetting(profiles, cardId, key, value, { now = '' } = {}) {
   writeSetting(next, key, value);
   const checked = normalizeConfig(next);
   if (checked.errors.length) return { ok: false, errors: checked.errors };
+  // 卡作者设的项第一次被改：先记下卡作者的值，好一键还原；改回和卡作者一样，就当没改过
+  const isAuthor = GLOBAL_KEYS.includes(key) && authorKeys(p).includes(key);
+  if (isAuthor && !(isObj(p.authorValues) && key in p.authorValues)) {
+    if (!isObj(p.authorValues)) p.authorValues = {};
+    p.authorValues[key] = clone(readSetting(p.config, key));
+  }
   p.config = next;
   p.updatedAt = now;
+  if (isAuthor && same(p.authorValues[key], value)) {
+    delete p.authorValues[key];
+    if (!Object.keys(p.authorValues).length) delete p.authorValues;
+    if (Array.isArray(p.userKeys)) p.userKeys = p.userKeys.filter(x => x !== key);
+  } else if (GLOBAL_KEYS.includes(key)) { // 记下「这张卡单独设了这一项」，以后全局改了也不跟
+    if (!Array.isArray(p.userKeys)) p.userKeys = [];
+    if (!p.userKeys.includes(key)) p.userKeys.push(key);
+  }
   const d = describeSetting(key, p);
   return { ok: true, errors: [], warning: d && d.warning ? d.warning : '' };
 }
@@ -308,9 +462,22 @@ export function copyProfile(profiles, fromId, toId, { overwrite = false, cardNam
 
 /**
  * 找一张卡该用哪份设置：先看已保存的；没有的话，看卡里自带的（安装时写进卡的那份，换设备、导入别人分享的卡时用得上）。
+ * 返回的 profile.config 已经叠上了全局设置（这张卡单独设过的不动）；叠之前的原样在 profile.baseConfig，
+ * 给「这张卡第一次保存设置」时当底子用（不能拿叠过全局的当底子，不然全局的值会被当成这张卡单独设的）。
+ * profile.overrides 是这张卡单独设了的项。
  * @returns {{ profile: object|null, source: 'saved'|'card'|'none' }}
  */
 export function resolveProfile(profiles, cardId, card) {
+  const found = findProfile(profiles, cardId, card);
+  if (!found.profile) return found;
+  const p = found.profile;
+  p.baseConfig = clone(p.config);
+  p.overrides = userOverrideKeys(p);
+  p.author = authorView(p);
+  p.config = applyGlobal(p.config, p, getGlobal(profiles));
+  return found;
+}
+function findProfile(profiles, cardId, card) {
   const saved = getProfile(profiles, cardId);
   if (saved) return { profile: saved, source: 'saved' };
   const meta = card && card.data && card.data.extensions && card.data.extensions[META_KEY];
