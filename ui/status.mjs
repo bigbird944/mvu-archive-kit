@@ -4,7 +4,7 @@
 // 变量内容来自模型输出，一律用 textContent 写进页面，不当网页代码执行。
 
 import { buildStatusModel } from './status-data.mjs';
-import { renderNode } from './viewer.mjs';
+import { renderNode, markBadge } from './viewer.mjs';
 
 function el(tag, cls, txt) {
   const n = document.createElement(tag);
@@ -13,6 +13,12 @@ function el(tag, cls, txt) {
   return n;
 }
 const NO_LINKS = { links: {}, go() {} };
+/** 键名是 $、_ 开头时，在后面挂一个小标记（只是标记，不改显示的内容） */
+function withMark(node, mark) {
+  const b = markBadge(mark);
+  if (b) node.append(b);
+  return node;
+}
 
 /**
  * 把变量面板挂到 container 里。
@@ -53,7 +59,7 @@ export function mountStatusPanel(container, opts = {}) {
     d.addEventListener('toggle', () => { if (d.open) state.open.add(id); else state.open.delete(id); });
     const sum = el('summary', 'mvk-st-sum');
     const line = el('span', 'mvk-st-line');
-    line.append(el('span', 'mvk-st-name', item.name));
+    line.append(withMark(el('span', 'mvk-st-name', item.name), item.mark));
     if (item.badge) line.append(el('span', 'mvk-badge', item.badge));
     if (item.dimLabel) line.append(el('span', 'mvk-st-off', item.dimLabel));
     sum.append(line);
@@ -81,13 +87,14 @@ export function mountStatusPanel(container, opts = {}) {
       b.setAttribute('aria-current', String(sec.id === state.section));
       b.append(el('span', '', sec.label));
       if (sec.count) b.append(el('span', 'mvk-count', sec.count));
+      withMark(b, sec.mark);
       b.addEventListener('click', () => { state.section = sec.id; render(); pane.scrollTop = 0; pane.focus({ preventScroll: true }); });
       return b;
     }));
 
     const sec = model.sections.find(s => s.id === state.section);
     if (!sec) { pane.replaceChildren(emptyBox('还没有变量', '开一个新聊天、模型输出第一次变量更新之后，这里才有内容。')); return; }
-    const parts = [el('h2', 'mvk-st-h', sec.label)];
+    const parts = [withMark(el('h2', 'mvk-st-h', sec.label), sec.mark)];
     if (sec.note) parts.push(el('p', 'mvk-note', sec.note));
     if (sec.empty) parts.push(emptyBox(`「${sec.label}」现在是空的`, '剧情里出现相关内容后，模型会在回复末尾把它记进来。'));
     else if (sec.kind === 'collection') {

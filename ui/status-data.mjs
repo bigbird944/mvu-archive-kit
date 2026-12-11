@@ -3,7 +3,7 @@
 // 和查看页的分工：查看页看的是仓库（存档、图鉴、备份），不接收变量；这里看的是此刻的变量，由外壳传一份副本进来。
 // 排版（先画哪块、角色卡片上露出哪几项）由每套预设的「面板布局.json」决定；没有布局时按变量的形状自动排。
 
-import { describeValue } from './viewer-data.mjs';
+import { describeValue, keyMark } from './viewer-data.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -44,12 +44,43 @@ function looksLikeCollection(v) {
   return !vals.every(x => Object.values(x).every(n => typeof n === 'number'));
 }
 
-/** 没有布局时：每个顶层键一块，按形状决定是集合还是普通字段 */
+/** 没有布局时：每个顶层键一块，按形状决定是集合还是普通字段（$、_ 开头的也显示，只做标记） */
 export function autoLayout(stat) {
-  const sections = Object.keys(isObj(stat) ? stat : {}).filter(k => !k.startsWith('_')).map(k => ({
+  const sections = Object.keys(isObj(stat) ? stat : {}).map(k => ({
     id: k, label: k, path: k, kind: looksLikeCollection(stat[k]) ? 'collection' : 'fields',
   }));
   return { title: '变量', header: [], sections };
+}
+
+const segs = p => String(p || '').split('.').filter(Boolean);
+const isPrefix = (a, b) => a.length <= b.length && a.every((x, i) => x === b[i]);
+
+/** 排版里每一块实际画出了哪些路径（只列了 fields 的，只算列出来的那几项） */
+function coveredPaths(data, sections) {
+  const out = [];
+  for (const sec of sections) {
+    const base = segs(sec.path);
+    if (sec.kind === 'collection') { out.push(base); continue; }
+    const raw = getPath(data, sec.path);
+    if (Array.isArray(sec.fields) && sec.fields.length) for (const f of sec.fields) out.push([...base, f]);
+    else if (Array.isArray(sec.omit) && sec.omit.length && isObj(raw)) for (const k of Object.keys(raw)) { if (!sec.omit.includes(k)) out.push([...base, k]); }
+    else out.push(base);
+  }
+  return out;
+}
+
+/** 变量里排版没画到的部分（保持原来的嵌套），用来「全量显示」 */
+function remainder(obj, prefix, covered) {
+  const out = {};
+  for (const k of Object.keys(obj)) {
+    const p = [...prefix, k];
+    if (covered.some(c => isPrefix(c, p))) continue;
+    if (isObj(obj[k]) && covered.some(c => isPrefix(p, c))) {
+      const r = remainder(obj[k], p, covered);
+      if (Object.keys(r).length) out[k] = r;
+    } else out[k] = obj[k];
+  }
+  return out;
 }
 
 function pick(obj, fields, omit) {
@@ -60,13 +91,14 @@ function pick(obj, fields, omit) {
 }
 
 function buildItem(key, value, sec) {
+  if (!isObj(value)) return { key, name: key, showKey: false, mark: keyMark(key), badge: '', sub: '', dim: false, dimLabel: '', node: describeValue(value) };
   const name = (sec.nameField && short(value[sec.nameField])) || key;
   const badge = sec.badgeField ? short(value[sec.badgeField]) : '';
   const sub = (sec.subFields || []).map(f => short(value[f])).filter(Boolean).join(' · ');
   const dw = sec.dimWhen;
   const dim = !!(dw && has(value, dw.field) && (dw.values || []).includes(value[dw.field]));
   return {
-    key, name, showKey: name !== key,
+    key, name, showKey: name !== key, mark: keyMark(key),
     badge: badge ? `${sec.badgePrefix || ''}${badge}` : '',
     sub, dim, dimLabel: dim ? (dw.label || '') : '',
     node: describeValue(pick(value, null, sec.omit)),
@@ -86,9 +118,10 @@ export function buildStatusModel(stat, layout) {
   const sections = lay.sections.map(sec => {
     used.add(String(sec.path).split('.')[0]);
     const raw = getPath(data, sec.path);
-    const base = { id: sec.id || sec.path, label: sec.label || sec.path, note: sec.note || '', kind: sec.kind === 'collection' ? 'collection' : 'fields' };
+    const base = { id: sec.id || sec.path, label: sec.label || sec.path, note: sec.note || '', kind: sec.kind === 'collection' ? 'collection' : 'fields', mark: keyMark(segs(sec.path).at(-1) || '') };
     if (base.kind === 'collection') {
-      const entries = isObj(raw) ? Object.entries(raw).filter(([, v]) => isObj(v)) : [];
+      // 集合里不是对象的条目也照样列出来（全量显示）
+      const entries = isObj(raw) ? Object.entries(raw) : [];
       const items = entries.map(([k, v]) => buildItem(k, v, sec));
       // 不在场、已冻结的排到后面，其余保持变量里的先后
       items.sort((a, b) => Number(a.dim) - Number(b.dim));
@@ -97,11 +130,14 @@ export function buildStatusModel(stat, layout) {
     const picked = pick(raw, sec.fields, sec.omit);
     return { ...base, node: describeValue(picked), count: null, empty: isDeepBlank(picked) };
   });
-  // 布局里没提到的顶层键（卡自己加的、小手机后来补的）也要看得到，归到最后
-  const rest = Object.keys(data).filter(k => !used.has(k) && !k.startsWith('_'));
-  if (lay !== layout || !rest.length) return { title: lay.title || '变量', header, sections, empty: sections.every(s => s.empty) };
-  const others = autoLayout(Object.fromEntries(rest.map(k => [k, data[k]]))).sections;
-  const extra = buildStatusModel(Object.fromEntries(rest.map(k => [k, data[k]])), { sections: others }).sections
+  // 排版没画到的变量（卡自己加的、小手机后来补的、排版只列了几项的那一块里剩下的）也要看得到，归到最后
+  if (lay !== layout) return { title: lay.title || '变量', header, sections, empty: sections.every(s => s.empty) };
+  const rest = remainder(data, [], coveredPaths(data, lay.sections));
+  if (!Object.keys(rest).length) return { title: lay.title || '变量', header, sections, empty: sections.every(s => s.empty) };
+  const others = Object.keys(rest).map(k => ({
+    id: `\u0000其余:${k}`, label: used.has(k) ? `${k}（其余）` : k, path: k, kind: looksLikeCollection(rest[k]) ? 'collection' : 'fields',
+  }));
+  const extra = buildStatusModel(rest, { sections: others }).sections
     .map(s => ({ ...s, note: s.note || '这一块不在预设的排版里，按原样显示。' }));
   const all = [...sections, ...extra];
   return { title: lay.title || '变量', header, sections: all, empty: all.every(s => s.empty) };

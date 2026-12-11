@@ -1146,26 +1146,31 @@ await test('设置：变量面板的开关——用自带预设默认开，卡�
   eq([d.current, d.options.map(o => o.value)], [true, [true, false]], '控制台能读到当前选择和两个选项');
   ok(d.note.includes('默认打开') && d.note.includes('默认关闭'), '说明里写了两种默认');
 });
-await test('变量面板：按预设的排版整理当前变量；只读；排版里没有的顶层键也看得到', () => {
+await test('变量面板：按预设的排版整理当前变量；只读；排版里没有的变量也全部看得到，$ 和 _ 开头的做标记', () => {
   const stat = deepFreeze({
     世界: { 时间: '第三天 傍晚', 地点: '王国·港口', 天气: '' },
-    主角: { 状态: '疲惫', 生命: { 当前: 40, 上限: 100 }, 金钱: 12 },
+    主角: { 状态: '疲惫', 生命: { 当前: 40, 上限: 100 }, 金钱: 12, _出身: '港口', $开关: true },
     角色: { 艾莉娅: { 身份: '船长', 好感: 15, 活跃: true, 位置: '码头' }, 老周: { 身份: '守卫', 好感: -3, 活跃: false } },
     物品: {}, 任务: { 送信: { 状态: '已完成', 进度: '送到了', 活跃: false }, 找船: { 状态: '进行中', 进度: '问了两家', 活跃: true } },
-    记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: { open00001: { 名称: '账本的下落', 进度: '还没找到', 活跃: true } } }, 卡自己加的: { 声望: 5 }, _内部: 1,
+    记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: { open00001: { 名称: '账本的下落', 进度: '还没找到', 活跃: true } }, 卡自己记的: '一句话' }, 卡自己加的: { 声望: 5 }, _内部: 1, $隐藏: { a: 1 },
   });
   const layout = deepFreeze(JSON.parse(readPreset('简易').panel));
   eq(status.checkLayout(layout), [], '布局合格');
   const m = status.buildStatusModel(stat, layout);
   eq(m.header.map(h => h.text), ['第三天 傍晚', '王国·港口'], '页头只放有内容的项');
   eq(m.sections.map(s => [s.label, s.kind, s.empty]), [['主角', 'fields', false], ['世界', 'fields', false], ['角色', 'collection', false],
-    ['物品', 'collection', true], ['任务', 'collection', false], ['未了结', 'collection', false], ['卡自己加的', 'fields', false]], '各区；空的标出来；排版外的键排在最后；下划线开头的不显示');
+    ['物品', 'collection', true], ['任务', 'collection', false], ['未了结', 'collection', false], ['记事', 'fields', true],
+    ['记事（其余）', 'fields', false], ['卡自己加的', 'fields', false], ['_内部', 'fields', false], ['$隐藏', 'fields', false]],
+  '各区；空的标出来；排版外的变量全部排在最后（只排了一部分的那一块，剩下的另成一块）；$ 和 _ 开头的也显示');
+  eq(m.sections.slice(-2).map(s => s.mark), ['readonly', 'hidden'], '顶层的 _、$ 开头的块带标记');
+  eq(m.sections[0].node.entries.filter(e => e.mark).map(e => [e.label, e.mark]), [['_出身', 'readonly'], ['$开关', 'hidden']], '嵌套在里面的 _、$ 开头的字段也带标记');
+  ok(m.sections[6].note.includes('收进存档'), '记事那一块说明为什么是空的');
   const chars = m.sections[2].items;
   eq(chars.map(i => [i.name, i.badge, i.sub, i.dim, i.dimLabel]), [['艾莉娅', '好感 15', '船长 · 码头', false, ''], ['老周', '好感 -3', '守卫', true, '已离场']], '角色卡片：名字、好感、身份位置；不在场的变淡并排后');
   eq(m.sections[4].items.map(i => [i.name, i.dim]), [['找船', false], ['送信', true]], '结束的任务排到后面');
   eq(m.sections[0].node.entries.find(e => e.label === '生命').node.kind, 'meter', '当前 / 上限 画成进度条');
   const auto = status.buildStatusModel(stat, null);
-  eq(auto.sections.map(s => [s.label, s.kind]), [['世界', 'fields'], ['主角', 'fields'], ['角色', 'collection'], ['物品', 'fields'], ['任务', 'collection'], ['记事', 'fields'], ['卡自己加的', 'fields']], '没有布局时按形状自动排');
+  eq(auto.sections.map(s => [s.label, s.kind]), [['世界', 'fields'], ['主角', 'fields'], ['角色', 'collection'], ['物品', 'fields'], ['任务', 'collection'], ['记事', 'fields'], ['卡自己加的', 'fields'], ['_内部', 'fields'], ['$隐藏', 'fields']], '没有布局时按形状自动排，$、_ 开头的也排进来');
   eq([status.buildStatusModel(null, layout).empty, status.buildStatusModel({}, null).sections.length], [true, 0], '没有变量时不报错');
   ok(status.checkLayout({ sections: [{ path: 'a' }, { path: 'a' }, { kind: 'x', path: 'b' }, {}] }).length === 3, '布局写错会被指出来');
 });
@@ -1188,7 +1193,7 @@ await test('变量面板：五套预设都带排版，排版里的每一块都�
     const built = mvu.buildMvuComponents(id, files, { allowShelved: true });
     eq(built.panelLayout, layout, `「${id}」组装结果带上布局`);
     ok(built.notes.some(n => n.includes('变量面板')), `「${id}」装好后提示去哪里看变量`);
-    ok(!status.buildStatusModel(init, layout).sections.some(s => s.note.includes('不在预设的排版里')), `「${id}」初始变量没有落到排版外`);
+    ok(!status.buildStatusModel(init, layout).sections.some(s => s.note.includes('不在预设的排版里') && !s.empty), `「${id}」初始变量里有内容的部分没有落到排版外`);
   }
 });
 
@@ -1209,15 +1214,18 @@ await test('变量面板：界面代码能画出来（用假的页面环境跑�
     const ui = await import('../ui/status.mjs');
     const host = mk('div');
     const stat = deepFreeze({ 世界: { 时间: '傍晚', 地点: '港口' }, 主角: { 生命: { 当前: 40, 上限: 100 } },
-      角色: { 艾莉娅: { 身份: '船长', 好感: 15, 在场: true, 描述: '<img src=x onerror=alert(1)>' } }, 物品: {}, 任务: {}, 记事: { 摘要: [], 总结: {}, 大总结: {} } });
+      角色: { 艾莉娅: { 身份: '船长', 好感: 15, 在场: true, 描述: '<img src=x onerror=alert(1)>' } }, 物品: {}, 任务: {}, 记事: { 摘要: [], 总结: {}, 大总结: {} }, _内部: { $开关: true } });
     const panel = ui.mountStatusPanel(host, { data: stat, layout: JSON.parse(readPreset('简易').panel) });
     const all = n => [n, ...n.children.flatMap(all)];
     const texts = () => all(host).map(n => String(n.textContent)).filter(Boolean);
     ok(texts().includes('变量面板 · 基础') && texts().includes('只读') && texts().includes('傍晚'), '画出标题、只读标记和页头');
     const tabs = all(host).filter(n => n.className.startsWith('mvk-st-tab'));
-    eq(tabs.map(t => t.children[0].textContent), ['主角', '世界', '角色', '物品', '任务', '未了结'], '左边是各个分区');
+    eq(tabs.map(t => t.children[0].textContent), ['主角', '世界', '角色', '物品', '任务', '未了结', '记事', '_内部'], '左边是各个分区（排版外的也在）');
+    ok(all(tabs[7]).some(n => n.className.includes('mvk-mark-readonly') && n.textContent === '模型只读'), '_ 开头的分区带「模型只读」标记');
     eq(all(host).filter(n => n.tag === 'button').length, tabs.length, '页面上的按钮只有切换分区这一种');
-    tabs[2].listeners.click();
+    tabs[7].listeners.click();
+    ok(all(host).some(n => n.className.includes('mvk-mark-hidden') && n.textContent === '不发给模型' && n.title.includes('$ 开头')), '$ 开头的字段带「不发给模型」标记和说明');
+    all(host).filter(n => n.className.startsWith('mvk-st-tab'))[2].listeners.click();
     ok(texts().includes('艾莉娅') && texts().includes('好感 15') && texts().includes('<img src=x onerror=alert(1)>'), '切到角色：卡片画出来；变量里的内容当纯文字，不当网页代码');
     all(host).filter(n => n.className.startsWith('mvk-st-tab'))[3].listeners.click();
     ok(texts().includes('「物品」现在是空的'), '空的分区有说明');

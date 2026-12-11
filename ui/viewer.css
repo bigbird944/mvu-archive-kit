@@ -27,6 +27,9 @@
 .mvk-title { display: flex; align-items: baseline; gap: 10px; margin-right: auto; }
 .mvk-title-main { font-size: 1.1em; letter-spacing: .08em; }
 .mvk-readonly { font-size: .8em; color: var(--mvk-dim); border: 1px solid var(--mvk-line); border-radius: 3px; padding: 0 6px; }
+/* 键名 $、_ 开头的小标记：虚线框，和「只读」「好感」这类实线小标签区分开 */
+.mvk-mark { display: inline-block; margin-left: 6px; font-size: .72em; line-height: 1.5; padding: 0 5px; border-radius: 3px; border: 1px dashed currentColor; color: var(--mvk-dim); vertical-align: middle; white-space: nowrap; letter-spacing: 0; }
+.mvk-mark-hidden { color: var(--mvk-accent); }
 .mvk-search { order: 2; width: 180px; max-width: 100%; margin-bottom: 8px; padding: 5px 9px; font: inherit; color: inherit;
   background: var(--mvk-raise); border: 1px solid var(--mvk-line); border-radius: 4px; }
 .mvk-search::placeholder { color: var(--mvk-dim); }

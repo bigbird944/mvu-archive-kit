@@ -193,6 +193,19 @@ const METER_CUR = ['当前', '当前值', 'current', 'value'];
 const METER_MAX = ['上限', '最大', '最大值', 'max'];
 
 /**
+ * 键名开头的特殊写法（12-11 查过源码，NEXT 第 5 组「字段层级怎么设」）：
+ * `$` 开头：酒馆助手的变量宏（format_message_variable 等）不会把它发给模型 → 'hidden'
+ * `_` 开头：用 MVU Zod 的卡里，模型的更新指令改不了它 → 'readonly'
+ * 只做标记，照常显示。
+ */
+export function keyMark(key) {
+  const k = String(key);
+  if (k.startsWith('$')) return 'hidden';
+  if (k.startsWith('_')) return 'readonly';
+  return '';
+}
+
+/**
  * 把任意数据变成页面能画的「节点」。不认识具体字段，只看形状：
  * empty 空 / text 文字 / number 数字 / bool 是否 / tags 短词列表 / meter 进度条 / list 列表 / group 分组
  */
@@ -218,7 +231,7 @@ export function describeValue(value, depth = 0) {
       const rest = keys.filter(k => k !== curKey && k !== maxKey).map(k => ({ label: k, value: value[k] }));
       return { kind: 'meter', current: value[curKey], max: value[maxKey], rest };
     }
-    return { kind: 'group', entries: keys.map(k => ({ label: k, node: describeValue(value[k], depth + 1) })) };
+    return { kind: 'group', entries: keys.map(k => ({ label: k, mark: keyMark(k), node: describeValue(value[k], depth + 1) })) };
   }
   return { kind: 'text', text: String(value) };
 }

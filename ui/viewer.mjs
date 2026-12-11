@@ -31,6 +31,24 @@ function linkOrText(text, cls, ctx) {
   return b;
 }
 
+const MARKS = {
+  hidden: ['不发给模型', '$ 开头：酒馆助手的变量宏（format_message_variable 等）不会把它发给模型'],
+  readonly: ['模型只读', '_ 开头：用 MVU Zod 的卡里，模型的更新指令改不了它（不用 Zod 的卡没有这条限制）'],
+};
+/** 键名开头是 $ 或 _ 时的小标记；没有就返回 null */
+export function markBadge(mark) {
+  if (!MARKS[mark]) return null;
+  const b = el('span', `mvk-mark mvk-mark-${mark}`, MARKS[mark][0]);
+  b.title = MARKS[mark][1];
+  return b;
+}
+function keyLabel(tag, cls, label, mark) {
+  const n = el(tag, cls, label);
+  const b = markBadge(mark);
+  if (b) n.append(b);
+  return n;
+}
+
 export function renderNode(node, depth, ctx) {
   switch (node.kind) {
     case 'empty': return el('span', 'mvk-v mvk-v-empty', '（空）');
@@ -62,15 +80,15 @@ export function renderNode(node, depth, ctx) {
     }
     case 'group': {
       const dl = el('div', 'mvk-fields');
-      for (const { label, node: child } of node.entries) {
+      for (const { label, mark, node: child } of node.entries) {
         if (child.kind === 'group' || child.kind === 'list') {
           const d = el('details', 'mvk-sub');
           d.open = depth < 1;
-          d.append(el('summary', 'mvk-sub-title', label), renderNode(child, depth + 1, ctx));
+          d.append(keyLabel('summary', 'mvk-sub-title', label, mark), renderNode(child, depth + 1, ctx));
           dl.append(d);
         } else {
           const row = el('div', 'mvk-row');
-          row.append(el('span', 'mvk-key', label), renderNode(child, depth + 1, ctx));
+          row.append(keyLabel('span', 'mvk-key', label, mark), renderNode(child, depth + 1, ctx));
           dl.append(row);
         }
       }
