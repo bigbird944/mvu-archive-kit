@@ -6,7 +6,7 @@
 // 依据：参考卡（轮回空间）里 MVU 的组成方式；TavernWeave 制卡工具链的 MVU 基础组件约定
 // （[InitVar] 默认停用、变量列表 @D2、[mvu_update]更新规则 @D1、[mvu_update]输出格式 @D0）。
 // 加载脚本、正则，以及「简易」「重型」的规则文字均为本插件自写；只沿用 TavernWeave 选定的 MVU 版本。
-// 「UniPhone」「联动」两套用到了 ST-UniPhone 的变量结构、更新规则和输出格式原文（原作者 MTTT.Sir，已获许可加入并署名，见 UNIPHONE_CREDIT；不含二次授权）。
+// 「UniPhone」「联动」两套用到了 ST-UniPhone 的变量结构、更新规则和输出格式原文（原作者 MTTT.Sir，已获许可加入并署名，见 UNIPHONE_CREDIT；修改按原作者的声明办理，见 LICENSE 第六条）。
 // 均未在真实酒馆中运行验证。
 
 export const MVU_PRESET_VERSION = '0.4.0';
@@ -24,8 +24,8 @@ export const UNIPHONE_CREDIT = Object.freeze({
   repo: 'https://github.com/LiarMTTT/ST-UniPhone',
   version: 'v1.2.1（提交 54bf570）',
 });
-// 取得的许可只有「把变量结构加入本插件」，没有二次授权的许可；LICENSE 第六条写明了这一点
-const creditLine = c => `变量结构与规则来自 ${c.name}，原作者 ${c.author}，已获许可加入本插件；在它的基础上二次开发需另向原作者申请授权。原帖：${c.post}`;
+// 取得的许可是「把变量结构加入本插件」；原作者声明 UniPhone 完全开源、可随意魔改，LICENSE 第六条写明了适用范围
+const creditLine = c => `变量结构与规则来自 ${c.name}，原作者 ${c.author}，已获许可加入本插件；对它的修改、换皮、删减按原作者的声明办理（本插件禁止商业使用）。原帖：${c.post}`;
 
 // 没有固定版本的写法；注入时统一换成上面的固定版本
 const UNPINNED_ZOD = /https:\/\/(?:testingcf|cdn)\.jsdelivr\.net\/gh\/StageDog\/tavern_resource(?:@[^/]+)?\/dist\/util\/mvu_zod\.js/g;
