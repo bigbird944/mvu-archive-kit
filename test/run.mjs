@@ -24,6 +24,7 @@ import * as repairCore from '../core/repair.mjs';
 import * as repairShell from '../shell/repair.mjs';
 import * as dex from '../core/dex.mjs';
 import * as evolve from '../core/evolve.mjs';
+import * as dexPage from '../ui/dexpage.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -1390,10 +1391,14 @@ await test('悬浮球：松手贴到近的一边，离顶部按比例存；存�
 await test('外壳：入口脚本在假的酒馆页面里能跑起来——控制台、菜单入口、面板开关、更新提示', async () => {
   const mk = tag => {
     const n = { tag, className: '', textContent: '', children: [], attrs: {}, style: {}, listeners: {}, hidden: false,
-      append(...c) { n.children.push(...c.filter(x => x !== undefined && x !== null)); },
-      replaceChildren(...c) { n.children = c; },
+      // 挂到别处的节点先从原来的地方拿走（控制台、资料库切页签时会把共用的一块挪过去）
+      adopt(c) { const list = c.filter(x => x !== undefined && x !== null); for (const x of list) { if (x.parent) x.parent.children = x.parent.children.filter(y => y !== x); x.parent = n; } return list; },
+      append(...c) { const l = n.adopt(c); n.children.push(...l); },
+      prepend(...c) { const l = n.adopt(c); n.children.unshift(...l); },
+      replaceChildren(...c) { for (const x of n.children) x.parent = null; n.children = n.adopt(c); },
       setAttribute(k, v) { n.attrs[k] = String(v); },
       addEventListener(t, f) { n.listeners[t] = f; },
+      contains(x) { return all(n).includes(x); },
       remove() { n.removed = true; }, focus() {}, click() { n.clicked = true; }, getAttribute(k) { return n.attrs[k]; },
       classList: { toggle(c, on) { const set = new Set(n.className.split(' ').filter(Boolean)); if (on ?? !set.has(c)) set.add(c); else set.delete(c); n.className = [...set].join(' '); }, add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); }, contains(c) { return n.className.split(' ').includes(c); } },
       get lastChild() { return n.children[n.children.length - 1] || null; }, get firstChild() { return n.children[0] || null; },
@@ -1429,7 +1434,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   addMes(0);
   const toasts = [];
   const saved = { document: globalThis.document, SillyTavern: globalThis.SillyTavern, fetch: globalThis.fetch, toastr: globalThis.toastr };
-  globalThis.document = { readyState: 'complete', createElement: mk, body, getElementById: find, addEventListener() {},
+  globalThis.document = { readyState: 'complete', createElement: mk, body, getElementById: find, addEventListener() {}, removeEventListener() {},
     querySelectorAll: sel => (sel === '#chat .mes' ? chatNodes.filter(n => !n.removed) : []),
     querySelector: sel => (sel.includes('mvk-dialog') ? all(body).find(n => n.tag === 'dialog' && n.open && !n.removed) || null : null) };
   globalThis.SillyTavern = { getContext: () => context };
@@ -1450,15 +1455,23 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     await settle();
     const con = find(`${host.EXTENSION_ID}-console`);
     ok(con && con.className.includes('inline-drawer'), '抽屉放进了酒馆的扩展设置区');
-    eq(all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent), ['重新检查', '更新', '刷新页面', '打开控制台'], '抽屉只做入口：版本与更新、打开控制台');
+    eq(all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent), ['重新检查', '更新', '刷新页面', '打开控制台', '打开资料库'], '抽屉只做入口：版本与更新、打开控制台、打开资料库');
     ok(all(con).some(n => String(n.textContent).startsWith('当前角色卡「无变量卡」：变量面板开，自动存档开')), '抽屉里一行状态');
     eq(all(body).filter(n => n.tag === 'dialog').length, 0, '控制台页面要点了才建');
     all(con).find(n => n.attrs.role === 'button' && n.textContent === '打开控制台').listeners.click();
     await settle();
     const pg = all(body).find(n => n.tag === 'dialog' && n.className === 'mvk-con-dialog');
     ok(pg && pg.open, '点「打开控制台」：弹出控制台页面');
-    const tabsOf = () => all(pg).filter(n => n.attrs.role === 'tab');
-    eq(tabsOf().map(n => [n.textContent, n.attrs['aria-selected']]), [['角色卡', 'true'], ['设置', 'false'], ['存档', 'false'], ['图鉴', 'false'], ['模型接口', 'false']], '五个页签，先显示角色卡');
+    const tabsOf = (d = pg) => all(d).filter(n => n.attrs.role === 'tab');
+    const selTab = (d = pg) => tabsOf(d).find(n => n.attrs['aria-selected'] === 'true').textContent;
+    const tab = (label, d = pg) => tabsOf(d).find(n => n.textContent === label);
+    const groupBtn = label => all(pg).find(n => n.className === 'mvk-con-group' && n.textContent === label);
+    eq(tabsOf().map(n => [n.textContent, n.attrs['aria-selected'], n.hidden]), [['角色卡', 'true', false], ['卡设置', 'false', false], ['默认设置', 'false', true], ['模型接口', 'false', true]], '两组四个页签：先显示「这张卡 · 角色卡」，「通用」那组的页签收着');
+    eq(all(pg).filter(n => n.className === 'mvk-con-group').map(n => [n.textContent, n.attrs['aria-pressed']]), [['这张卡', 'true'], ['通用', 'false']], '最上面二选一「这张卡 | 通用」');
+    ok(all(pg).some(n => n.tag === 'select' && n.attrs['aria-label'] === '看哪张角色卡') && !all(pg).some(n => n.tag === 'select' && n.attrs['aria-label'] === '改哪一层'), '上面有选卡；「改哪一层」下拉框去掉了（两层各一个页签）');
+    tab('卡设置').listeners.click();
+    await settle();
+    ok(all(pg).some(n => n.tag === 'select' && n.attrs['aria-label'] === '看哪张角色卡' && all(all(pg).find(x => x.attrs['aria-label'] === '卡设置' && x.attrs.role === 'tabpanel')).includes(n)), '切到「卡设置」：选卡那一块跟着挪到这一页上面');
     const texts = () => [...all(con), ...all(pg)].map(n => String(n.textContent)).filter(Boolean);
     const checkOf = text => all(pg).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
     ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「基础」')), '显示当前角色卡和检查结果（预设用给人看的名字，和安装下拉框一致）');
@@ -1466,9 +1479,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     let wand = find(`${host.EXTENSION_ID}-wand`);
-    eq(wand.children.map(n => n.children[1].textContent), ['MVU 控制台'], '魔法棒菜单：只有一项「MVU 控制台」（打开的都是同一个控制台）');
+    eq(wand.children.map(n => n.children[1].textContent), ['MVU 控制台', 'MVU 资料库'], '魔法棒菜单：两项，控制台和资料库（一个开关管）');
     eq(find(`${host.EXTENSION_ID}-menu`), null, '原来的「变量面板」菜单项去掉了');
-    let ballNode = all(body).find(n => n.className.startsWith('mvk-ball'));
+    const isBall = n => n.className.split(' ')[0] === 'mvk-ball';
+    let ballNode = all(body).find(isBall);
     ok(ballNode && ballNode.className.includes('mvk-ball-right') && ballNode.style.top.includes('0.66'), `悬浮球默认在右边、靠下：${ballNode && ballNode.className} ${ballNode && ballNode.style.top}`);
     ok(typeof context.SlashCommandParser.commands.mvk.callback === 'function', '注册了 /mvk 命令');
     eq(toggle.checked, true, '用自带预设的卡：面板默认开');
@@ -1483,8 +1497,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     await settle();
     all(pg).find(n => n.attrs.role === 'button' && n.textContent === '打开变量面板').listeners.click();
     await settle();
-    const dlg = all(body).find(n => n.tag === 'dialog' && n.open && n.className === 'mvk-dialog');
-    ok(dlg && all(dlg).some(n => n.textContent === '变量面板 · 基础'), '点「打开变量面板」：弹出变量面板，用的是这套预设的排版');
+    const libOf = () => all(body).find(n => n.tag === 'dialog' && n.className === 'mvk-con-dialog' && n !== pg && !n.removed);
+    const dlg = libOf();
+    ok(dlg && dlg.open && selTab(dlg) === '变量面板' && all(dlg).some(n => n.textContent === '变量面板 · 基础'), '点「打开变量面板」：打开资料库的「变量面板」页签，用的是这套预设的排版');
+    eq(tabsOf(dlg).map(n => n.textContent), ['变量面板', '存档', '图鉴', '备份'], '资料库四个页签');
     context.chat.push({ mes: '回复', swipe_id: 0, variables: [{ stat_data: { ...JSON.parse(readPreset('简易').initVar), 角色: { 艾莉娅: { 身份: '船长', 好感: 5, 在场: true } } } }] });
     for (const f of handlers.message_received) f();
     await new Promise(r => setTimeout(r, 420));
@@ -1493,7 +1509,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(Object.keys(handlers).includes(host.MVU_UPDATE_ENDED), '也监听了 MVU 的「变量更新结束」');
     dlg.close();
     const buttons = all(pg).filter(n => n.attrs.role === 'button').map(n => n.textContent);
-    eq(buttons, ['在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层'], '控制台页面上的按钮（存档查看页成了「存档」页签）');
+    eq(buttons, ['在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层'], '控制台页面上的按钮（存档、图鉴挪去资料库了）');
     const btn = label => all(pg).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
@@ -1508,13 +1524,16 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(all(inlineOf(mes1)).some(n => n.textContent === '变量面板 · 基础') && all(inlineOf(mes1)).some(n => n.className === 'mvk-count' && String(n.textContent) === '1'), '展开的就是这套预设的面板，显示这一层的变量');
     all(barOf(chatNodes[0])).find(n => n.textContent === '变量面板').listeners.click({});
     await settle();
-    const old = all(body).filter(n => n.tag === 'dialog' && n.open && !n.removed).pop();
-    ok(old && !all(old).some(n => n.className === 'mvk-count'), '点旧楼层的「变量面板」：弹窗里是那一层的变量（开场时还没有角色）');
+    const old = libOf();
+    ok(old.open && selTab(old) === '变量面板' && !all(old).some(n => n.className === 'mvk-count') && all(old).some(n => String(n.textContent).startsWith('这是第 0 层的变量')), '点旧楼层的「变量面板」：资料库里是那一层的变量（开场时还没有角色），写明不跟着刷新');
+    all(old).find(n => n.attrs.role === 'button' && n.textContent === '回到最新一层').listeners.click();
+    await settle();
+    ok(all(old).some(n => n.className === 'mvk-count' && String(n.textContent) === '1'), '点「回到最新一层」：又是最新的变量');
     old.close();
     all(barOf(mes1)).find(n => n.textContent === '存档').listeners.click({});
     await settle();
-    const arch = all(body).filter(n => n.tag === 'dialog' && n.open && !n.removed).pop();
-    ok(arch, '点「存档」：直接弹出存档查看页，不用去扩展页');
+    const arch = libOf();
+    ok(arch.open && selTab(arch) === '存档' && all(arch).some(n => n.className === 'mvk-root'), '点「存档」：直接打开资料库的「存档」页签，不用去扩展页');
     arch.close();
     inlineOf(mes1).open = false;
     inlineOf(mes1).listeners.toggle();
@@ -1586,12 +1605,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(toasts.includes('错误：请填 0 或正整数。'), '并提示该怎么填');
     toasts.splice(toasts.indexOf('错误：请填 0 或正整数。'), 1);
     // 5b 两层设置：改「所有卡的默认」，这张卡单独设过的照这张卡的；一键改回跟着默认
-    const layer = all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '改哪一层');
-    ok(layer && layer.value === 'card' && !layer.disabled, '设置页有「改哪一层」，默认只改这张卡');
     ok(texts().includes('你在这张卡上单独设了：摘要攒到几条时合并成一条总结。') && btn('这几项改回跟着默认').hidden === false, '改过的项列出来，能一键改回');
-    layer.value = 'global';
-    layer.listeners.change();
+    groupBtn('通用').listeners.click();
     await settle();
+    eq(selTab(), '默认设置', '点「通用」：到「默认设置」页签（改所有卡的默认）');
     const cardOnly = all(pg).find(n => n.className === 'mvk-con-cardonly');
     eq([nums[0].value, cardOnly.hidden], ['20', true], '切到所有卡的默认：显示默认值，只能按卡设的（面板、自动存档）收起来');
     eq(btn('这几项改回跟着默认').hidden, true, '所有卡的默认那一层没有「改回」');
@@ -1600,17 +1617,16 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     await settle();
     const stored = () => context.extensionSettings[host.EXTENSION_ID].profiles;
     eq([stored().global.config.notes.mergeAt, stored().cards['无变量卡.png'].config.notes.mergeAt], [30, 15], '改的是全局那一份，卡上单独设的不动');
-    layer.value = 'card';
-    layer.listeners.change();
+    groupBtn('这张卡').listeners.click();
     await settle();
-    eq(nums[0].value, '15', '回到这张卡：单独设过的照这张卡的');
+    eq([selTab(), nums[0].value], ['卡设置', '15'], '点「这张卡」：回到上次看的「卡设置」，单独设过的照这张卡的');
     btn('这几项改回跟着默认').listeners.click();
     await settle();
     eq([stored().cards['无变量卡.png'].config.notes.mergeAt, nums[0].value], [undefined, '30'], '改回跟着默认：卡上删掉这一项，用全局的 30');
     ok(texts().includes('这张卡没有单独设过，都跟着所有卡的默认。'), '并写明都跟着默认');
-    layer.value = 'global'; layer.listeners.change(); await settle();
+    tab('默认设置').listeners.click(); await settle();
     nums[0].value = '20'; nums[0].listeners.change(); await settle();
-    layer.value = 'card'; layer.listeners.change(); await settle();
+    tab('卡设置').listeners.click(); await settle();
     // 卡作者设的项（卡里自带的配置写了、和默认不一样）：单独列出来；改之前再问一次；能一键恢复
     const cardCfg = () => stored().cards['无变量卡.png'];
     const repaint = async () => { for (const v of [false, true]) { toggle.checked = v; toggle.listeners.change(); await settle(); } };
@@ -1645,11 +1661,16 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     context.characterId = undefined;
     for (const f of handlers.chat_id_changed) f();
     await new Promise(r => setTimeout(r, 420));
-    eq([layer.value, layer.disabled], ['global', true], '没选中卡：只能改所有卡的默认');
+    const noCardNote = all(pg).find(n => String(n.textContent).startsWith('还没有选中角色卡：先在上面选一张卡'));
+    const showSec = all(pg).find(n => n.className === 'mvk-con-sec' && n.children[0] && n.children[0].textContent === '显示与存档');
+    eq([noCardNote.hidden, showSec.hidden, all(pg).find(n => n.className === 'mvk-con-sec mvk-con-layer').hidden], [false, true, true], '没选中卡时的「卡设置」：只写一句，指到「默认设置」');
+    tab('默认设置').listeners.click(); await settle();
+    eq([noCardNote.hidden, nums[0].value], [true, '20'], '「默认设置」没选中卡也能改');
+    tab('卡设置').listeners.click(); await settle();
     context.characterId = keepChar;
     for (const f of handlers.chat_id_changed) f();
     await new Promise(r => setTimeout(r, 420));
-    eq([layer.value, layer.disabled], ['card', false], '有了卡：自动回到「只改这张卡」');
+    eq([noCardNote.hidden, showSec.hidden], [true, false], '有了卡：「卡设置」照常');
     archiveToggle.checked = false;
     archiveToggle.listeners.change();
     await settle();
@@ -1710,35 +1731,60 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     pick.listeners.change();
     await settle();
     eq([pick.value, texts().some(t => t.startsWith('正在看「'))], ['', false], '选回第一项：跟着当前聊天，提示收起');
-    const tab = label => tabsOf().find(n => n.textContent === label);
-    tab('存档').listeners.click();
-    await settle();
-    ok(all(pg).some(n => n.className === 'mvk-root') && texts().some(t => t.startsWith('这里是当前聊天（「') && t.includes('只能看')), '「存档」页签：就是只读的查看页，看当前聊天');
-    eq(all(pg).filter(n => n.className.startsWith('mvk-con-panel')).map(n => !n.hidden), [false, false, true, false, false], '只显示选中的页签');
     tab('模型接口').listeners.click();
+    eq(all(pg).filter(n => n.className.startsWith('mvk-con-panel')).map(n => !n.hidden), [false, false, false, true], '只显示选中的页签');
+    eq(tabsOf().map(n => n.hidden), [true, true, false, false], '只露出这一组的页签');
     ok(texts().some(t => t.includes('自己填的密钥只存在这个浏览器里')), '「模型接口」还是占位，写着定下来的做法');
     pg.close();
     eq(pg.open, false, '关掉控制台');
     // 三个新入口
     find(`${host.EXTENSION_ID}-wand`).children[0].listeners.click();
     await settle();
-    eq([pg.open, tabsOf().find(n => n.attrs['aria-selected'] === 'true').textContent], [true, '模型接口'], '魔法棒「MVU 控制台」：打开控制台，回到上次看的页签');
+    eq([pg.open, selTab()], [true, '模型接口'], '魔法棒「MVU 控制台」：打开控制台，回到上次看的页签');
     pg.close();
+    find(`${host.EXTENSION_ID}-wand`).children[1].listeners.click();
+    await settle();
+    const lib = libOf();
+    eq([lib.open, pg.open, selTab(lib)], [true, false, '存档'], '魔法棒「MVU 资料库」：打开资料库，回到上次看的页签');
+    lib.close();
     context.SlashCommandParser.commands.mvk.callback({}, '存档');
     await settle();
-    eq([pg.open, tabsOf().find(n => n.attrs['aria-selected'] === 'true').textContent], [true, '存档'], '「/mvk 存档」：直接打开存档页签');
+    eq([lib.open, pg.open, selTab(lib)], [true, false, '存档'], '「/mvk 存档」：打开资料库的「存档」页签');
+    ok(texts().length && all(lib).some(n => String(n.textContent).startsWith('当前聊天（「') && String(n.textContent).includes('的存档，只能看')), '写明是当前聊天的存档、只能看');
+    eq(all(lib).find(n => n.className === 'mvk-tabs').hidden, true, '查看页自己的页签行收起来（存档、备份是资料库的页签）');
+    tab('备份', lib).listeners.click();
+    await settle();
+    const paneOf = label => all(lib).find(n => n.attrs.role === 'tabpanel' && n.attrs['aria-label'] === label);
+    ok(all(paneOf('备份')).some(n => n.className === 'mvk-root') && !all(paneOf('存档')).some(n => n.className === 'mvk-root'), '切到「备份」：查看页挪过去，显示备份');
+    lib.close();
+    context.SlashCommandParser.commands.mvk.callback({}, '默认设置');
+    await settle();
+    eq([pg.open, selTab()], [true, '默认设置'], '「/mvk 默认设置」：打开控制台的「默认设置」');
     pg.close();
     context.SlashCommandParser.commands.mvk.callback({}, '乱写');
-    ok(!pg.open && toasts.some(t => t.startsWith('错误：「/mvk 乱写」认不出')), '写错了：不打开，提示可以写什么');
+    ok(!pg.open && !lib.open && toasts.some(t => t.startsWith('错误：「/mvk 乱写」认不出')), '写错了：不打开，提示可以写什么');
     toasts.splice(toasts.findIndex(t => t.startsWith('错误：「/mvk 乱写」')), 1);
     emit('mvu_archive_kit_open', '设置');
     await settle();
-    eq([pg.open, tabsOf().find(n => n.attrs['aria-selected'] === 'true').textContent], [true, '设置'], '酒馆助手脚本发 mvu_archive_kit_open 事件：打开指定页签');
+    eq([pg.open, selTab()], [true, '卡设置'], '酒馆助手脚本发 mvu_archive_kit_open 事件：打开指定页签（「设置」= 卡设置）');
     pg.close();
-    ballNode.listeners.pointerdown({ button: 0, pointerId: 1, clientX: 100, clientY: 100 });
-    ballNode.listeners.pointerup({ pointerId: 1, clientX: 102, clientY: 101 });
+    const tapBall = () => { ballNode.listeners.pointerdown({ button: 0, pointerId: 1, clientX: 100, clientY: 100 }); ballNode.listeners.pointerup({ pointerId: 1, clientX: 102, clientY: 101 }); };
+    const ballMenu = () => all(body).find(n => n.className.split(' ')[0] === 'mvk-ball-menu' && !n.removed);
+    tapBall();
     await settle();
-    ok(pg.open, '点悬浮球（几乎没动）：打开控制台');
+    ok(!pg.open && !lib.open && ballMenu() && !ballMenu().hidden && ballNode.attrs['aria-expanded'] === 'true', '点悬浮球（几乎没动）：在旁边弹出子入口，不直接打开');
+    eq(ballMenu().children.map(n => n.children[n.children.length - 1].textContent), ['控制台', '资料库'], '子入口：控制台、资料库');
+    tapBall();
+    eq(ballMenu().hidden, true, '再点一下球：收起');
+    tapBall();
+    ballMenu().children[1].listeners.click();
+    await settle();
+    eq([lib.open, pg.open, ballMenu().hidden], [true, false, true], '点「资料库」：打开资料库，菜单收起');
+    lib.close();
+    tapBall();
+    ballMenu().children[0].listeners.click();
+    await settle();
+    eq([pg.open, lib.open], [true, false], '点「控制台」：打开控制台');
     pg.close();
     const entryToggle = text => all(con).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
     const wandToggle = entryToggle('魔法棒菜单');
@@ -1756,10 +1802,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     eq([ballNode.removed, context.extensionSettings[host.EXTENSION_ID].ball.enabled], [true, false], '关掉悬浮球：收走，记进扩展设置');
     ballToggle.checked = true;
     ballToggle.listeners.change();
-    ballNode = all(body).find(n => n.className.startsWith('mvk-ball') && !n.removed);
+    ballNode = all(body).find(n => isBall(n) && !n.removed);
     ok(ballNode, '再打开：悬浮球回来');
     entry.dispose();
-    ok(pg.removed, '卸载时把控制台页面也收走');
+    ok(pg.removed && lib.removed && ballMenu() === undefined, '卸载时把控制台、资料库页面和悬浮球的子入口也收走');
     ok(con.removed && wand.removed && ballNode.removed && !context.SlashCommandParser.commands.mvk && Object.values(handlers).every(l => l.length === 0) && !chatNodes.some(barOf), '卸载时把界面、魔法棒入口、悬浮球、/mvk 命令、楼层里的入口条和事件监听都收走');
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
@@ -3402,6 +3448,160 @@ await test('图鉴：导出成世界书条目，能转成独立世界书的格�
   ok(entries[0].content.includes('填写建议') && entries[3].content.includes('参考模板：城门守卫（dex00004）') && entries.every(e => !e.constant), '内容带建议、模板；按关键词触发，不常驻');
   const w = cardio.toWorldEntry(entries[3], 7);
   eq([w.uid, w.key, w.comment, w.disable, w.constant], [7, ['约翰', '老约'], '图鉴·具名：约翰', false, false], '转成独立世界书的条目');
+});
+
+await test('图鉴 5c：卡作者预置的模板备份成 backup 编号；改的是镜像，能还原；老副本拿卡里配置当原样', () => {
+  const raw = dexRaw();
+  const config = dexCfg();
+  const backup = dex.presetBackup(raw);
+  eq(Object.keys(backup), ['backup00003', 'backup00004', 'backup00005'], '编号换成 backup 前缀');
+  eq([backup.backup00003.of, backup.backup00003.data.等级], ['dex00003', 3], '记着原来的编号，内容完整');
+  eq(dex.presetBackup({ collections: [] }), {}, '没有预置模板：空');
+  const card = dex.repairCardDex({});
+  eq([dex.isPresetTemplate({ backup, config, id: 'dex00003' }), dex.isPresetTemplate({ backup: null, config, id: 'dex00003' }), dex.isPresetTemplate({ backup, config, id: 'dex00009' })], [true, true, false], '有备份、或卡里配置写了，都算预置的');
+  eq(dex.presetChanged({ backup, config, card, id: 'dex00003' }), false, '没有镜像：没改过');
+  const store = core.createStore();
+  const t3 = dex.allTemplates({ store, config, card }).dex00003;
+  const saved = dex.saveTemplate({ store, config, card, draft: { ...t3, data: { ...t3.data, 等级: 6 } }, original: t3.data, id: 'dex00003', scope: 'card', source: 'preset' });
+  eq([saved.ok, card.templates.dex00003.data.等级, config.dex.templates.dex00003.data.等级], [true, 6, 3], '改预置的：存成这张卡通用里同编号的镜像，卡里配置不动');
+  eq([dex.allTemplates({ store, config, card }).dex00003.data.等级, dex.presetChanged({ backup, config, card, id: 'dex00003' })], [6, true], '用的时候先用镜像；标出改过');
+  const changedBackup = clone(backup);
+  changedBackup.backup00003.data.等级 = 2; // 备份和卡里配置不一样时，以备份为准
+  eq(dex.restorePresetTemplate({ backup: changedBackup, config, card, id: 'dex00003' }).ok, true, '还原');
+  eq(card.templates.dex00003.data.等级, 2, '用备份的内容盖回镜像');
+  dex.restorePresetTemplate({ backup: null, config, card, id: 'dex00003' });
+  eq([card.templates.dex00003.data.等级, dex.presetChanged({ backup: null, config, card, id: 'dex00003' })], [3, false], '老副本没有备份：拿卡里配置的那份');
+  eq(dex.restorePresetTemplate({ backup, config, card, id: 'dex00099' }).ok, false, '不是预置的：没法还原');
+  ok(!('backup00003' in dex.allTemplates({ store, config, card })), '备份本身不出现在模板里（只读，只在还原时读）');
+});
+
+await test('图鉴 5c：具名重选、清空参考模板；和模板比出不一样的字段', () => {
+  const config = dexCfg();
+  const store = core.createStore();
+  const s = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true } } };
+  core.onUpdateEnded({ store, config, before: { 人: {} }, after: s, floor: 1 });
+  dex.dexOnUpdate({ store, config, stat: s, floor: 1 });
+  eq(dex.setNamedTemplate({ store, scope: 'chat', collection: '人', key: 'char00001', template: 'dex00003' }).ok, true, '重选');
+  eq(store.named.人.char00001.template, 'dex00003', '记下');
+  dex.setNamedTemplate({ store, scope: 'chat', collection: '人', key: 'char00001', template: '' });
+  eq(dex.getNamed(store, config, '人', 'char00001').template, '', '清空：不参考模板');
+  const card = { templates: {}, named: { 人: { 老王: { name: '老王', data: { 名: '老王' }, template: '' } } } };
+  eq([dex.setNamedTemplate({ card, scope: 'card', collection: '人', key: '老王', template: 'dex00005' }).cardChanged, card.named.人.老王.template], [true, 'dex00005'], '这张卡通用的具名按名字认');
+  eq(dex.setNamedTemplate({ store, scope: 'chat', collection: '人', key: 'char00099', template: '' }).ok, false, '没有的具名');
+  eq(dex.diffFromTemplate({ 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true }, config.dex.templates.dex00004.data), ['名', '等级', '在场'], '值不一样、模板里没有的字段都标出来');
+});
+
+await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核对不过不存）、改预置模板存成镜像并能还原、勾选做成模板、写进输入框、导出', async () => {
+  const all = n => [n, ...n.children.flatMap(all)];
+  const mk = tag => {
+    const n = { tag, className: '', textContent: '', children: [], attrs: {}, listeners: {}, hidden: false, value: '', style: {}, disabled: false,
+      append(...c) { n.children.push(...c.filter(x => x !== undefined && x !== null)); },
+      replaceChildren(...c) { n.children = c.filter(x => x !== undefined && x !== null); },
+      remove() { n.removed = true; }, focus() {},
+      setAttribute(k, v) { n.attrs[k] = String(v); }, getAttribute(k) { return n.attrs[k]; },
+      addEventListener(type, fn) { (n.listeners[type] ||= []).push(fn); },
+      fire(type) { for (const fn of n.listeners[type] || []) fn({}); },
+      classList: { toggle(c, on) { const s = new Set(n.className.split(' ').filter(Boolean)); if (on ?? !s.has(c)) s.add(c); else s.delete(c); n.className = [...s].join(' '); }, add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); }, contains(c) { return n.className.split(' ').includes(c); } } };
+    return n;
+  };
+  const savedDoc = globalThis.document;
+  globalThis.document = { createElement: mk };
+  try {
+    const config = dexCfg();
+    const store = core.createStore();
+    const s = { 人: { char00001: { 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true }, char00002: { 名: '杰克', 身份: '城门守卫', 等级: 3, 技能: [], 在场: true } }, 地: {} };
+    core.onUpdateEnded({ store, config, before: { 人: {}, 地: {} }, after: s, floor: 2 });
+    dex.dexOnUpdate({ store, config, stat: s, floor: 2 });
+    const card = { templates: {}, named: { 人: { 老王: { name: '老王', aliases: ['王叔'], data: { 名: '老王', 身份: '商贩', 等级: 1, 技能: [], 在场: true }, template: '' } } } };
+    const backup = dex.presetBackup(dexRaw());
+    const calls = { edit: 0, input: [], exported: null, notes: [] };
+    const hostApi = {
+      load: () => ({ store, config, card, backup, schema: null, stat: s, active: true }),
+      edit(fn) { calls.edit++; return fn(store, config, card) || {}; },
+      toInput(text) { calls.input.push(text); },
+      exportEntries(entries) { calls.exported = entries; },
+      confirm: async () => true,
+      notify: (level, text) => calls.notes.push(level + '：' + text),
+      openArchive(key) { calls.archive = key; },
+    };
+    const box = mk('div');
+    const page = dexPage.mountDexPage(box, hostApi);
+    const texts = () => all(box).map(n => String(n.textContent)).filter(Boolean);
+    eq(all(box).filter(n => n.className === 'mvk-group-title').map(n => n.textContent), ['模板 · 3', '具名 · 这段聊天 · 2', '具名 · 这张卡通用 · 1'], '列表分三组：模板、这段聊天的具名、这张卡通用的具名');
+    ok(texts().some(t => t.startsWith('dex00003 · 卡作者预置')), '预置的模板写明来源');
+    const btnOf = label => all(box).find(n => n.tag === 'button' && n.textContent === label && !n.hidden);
+    const row = name => all(box).find(n => n.className === 'mvk-dex-top' && n.children[0].children[0].textContent === name);
+    const inputOf = name => all(row(name)).find(n => n.tag === 'input' || n.tag === 'select' || n.tag === 'textarea');
+
+    eq(page.open('char00001'), true, '从外面按编号打开具名');
+    ok(texts().includes('约翰') && texts().some(t => t.includes('第 2 层登场')), '详情：名字、第几层登场');
+    ok(all(row('等级')).some(n => String(n.textContent).startsWith('和模板不同（模板：4）')), '和参考的模板（城门守卫）不一样的字段标出来');
+    inputOf('等级').value = '7'; inputOf('等级').fire('input');
+    btnOf('保存修改').fire('click');
+    eq([store.named.人.char00001.edited.等级, core.getArchived(store, '人', 'char00001').data.等级], [7, 5], '保存：另存一份，存档不动');
+    inputOf('等级').value = ''; inputOf('等级').fire('input');
+    btnOf('保存修改').fire('click');
+    eq(store.named.人.char00001.edited.等级, 7, '数字填空：不存');
+    ok(texts().some(t => t.startsWith('等级：数字不对')) && texts().includes('没有保存，下面这些要改：'), '列出要改的地方，表单里改到一半的不丢');
+    eq(inputOf('等级').value, '', '表单原样留着');
+    const skill = row('技能');
+    all(skill).find(n => n.tag === 'button' && n.textContent === '加一项').fire('click');
+    const skillRows = all(skill).filter(n => n.className === 'mvk-dex-row');
+    eq([skillRows.length, skillRows[1].children[0].className.includes('mvk-dex-blank')], [2, true], '列表能加一项；新加的空着、标黄');
+    inputOf('等级').value = '8'; inputOf('等级').fire('input');
+    all(skillRows[1]).find(n => n.tag === 'input').value = '剑术';
+    btnOf('保存修改').fire('click');
+    eq(store.named.人.char00001.edited.技能, ['盘查', '剑术'], '加的项存上了');
+    const pick = all(box).find(n => n.tag === 'select' && n.attrs['aria-label'] === '参考哪个模板');
+    eq(pick.value, 'dex00004', '参考模板的下拉框停在现在参考的那个');
+    pick.value = ''; pick.fire('change');
+    eq(store.named.人.char00001.template, '', '清空参考模板');
+    btnOf('写进输入框').fire('click');
+    eq(calls.input, ['【演变史：char00001 约翰】'], '写进输入框：演变史的触发词');
+    btnOf('看演变史').fire('click');
+    ok(all(box).some(n => n.tag === 'pre' && String(n.textContent).includes('<演变史>') && String(n.textContent).includes('约翰（char00001）')), '看演变史：就是放进提示词的那一段');
+    btnOf('去存档里看').fire('click');
+    eq(calls.archive, 'char00001', '去存档里看：交给资料库切到「存档」');
+
+    // 卡作者预置的模板：改了存成镜像，能还原
+    page.open('dex00003');
+    ok(texts().some(t => t.startsWith('这是卡作者预置的模板。改了会存成这张卡通用里的一份镜像')), '写明改的是镜像');
+    inputOf('等级').value = '6'; inputOf('等级').fire('input');
+    btnOf('保存').fire('click');
+    eq([card.templates.dex00003.data.等级, config.dex.templates.dex00003.data.等级], [6, 3], '存成这张卡通用里的镜像，卡里配置不动');
+    ok(all(box).some(n => n.className === 'mvk-badge' && n.textContent === '改过') && btnOf('还原成卡作者的'), '列表标「改过」，出现「还原成卡作者的」');
+    btnOf('还原成卡作者的').fire('click');
+    await new Promise(r => setTimeout(r, 0));
+    eq([card.templates.dex00003.data.等级, !!btnOf('还原成卡作者的')], [3, false], '还原：用备份盖回');
+
+    // 勾选做成模板
+    const picks = all(box).filter(n => n.className === 'mvk-dex-pick');
+    eq(picks.length, 2, '这段聊天的具名前面有勾选框');
+    for (const p of picks) { p.checked = true; p.fire('change'); }
+    btnOf('把勾选的 2 条做成模板').fire('click');
+    ok(texts().includes('做成模板') && texts().some(t => t.includes('杰克（char00002）')), '草稿：第一条做底，别的放下面对照');
+    all(box).find(n => n.attrs['aria-label'] === '模板名字').value = '北门守卫';
+    btnOf('存成模板').fire('click');
+    eq([store.dex.dex00006 && store.dex.dex00006.name, store.named.人.char00002.template], ['北门守卫', 'dex00006'], '存成模板，编号接着预置的往下排；勾选的具名改成参考它');
+    ok(calls.notes.some(t => t.startsWith('success：模板已保存')), '提示保存好了');
+
+    // 这张卡通用的具名
+    page.open('card:人/老王');
+    inputOf('等级').value = '2'; inputOf('等级').fire('input');
+    btnOf('保存修改').fire('click');
+    eq([card.named.人.老王.data.等级, card.named.人.老王.edited], [2, true], '这张卡通用的具名也能改');
+
+    btnOf('导出成世界书条目').fire('click');
+    eq([calls.exported.length, calls.exported.filter(e => e.comment.startsWith('图鉴·模板')).length], [7, 4], '导出：4 个模板 + 3 条具名');
+    const searchBox = all(box).find(n => n.className === 'mvk-search');
+    searchBox.value = '王叔'; searchBox.fire('input');
+    eq(all(box).filter(n => n.className === 'mvk-group-title').map(n => n.textContent), ['具名 · 这张卡通用 · 1'], '按别名找');
+    eq(calls.notes.filter(t => t.startsWith('error')), [], '过程中没有报错');
+    page.destroy();
+    eq(box.children.length, 0, '收走');
+  } finally {
+    globalThis.document = savedDoc;
+  }
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

@@ -18,6 +18,7 @@
 
 import { inspectCard, planInjection, removeInjection, makeBackup, restoreBackup, META_KEY, ENTRY_MARK } from '../core/cardkit.mjs';
 import { MVU_PRESETS, buildMvuComponents, checkMvuInjection, readPresetFiles } from '../core/mvupreset.mjs';
+import { presetBackup } from '../core/dex.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -250,6 +251,10 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   const worldName = (oldShell && str(oldShell.world)) || worldNameFor(target);
   const versionBefore = oldShell ? (oldShell.versionBefore ?? null) : (typeof card.data.character_version === 'string' ? card.data.character_version : null);
   ext[META_KEY].shell = { world: worldName, previousWorld: pre.world.previousWorld, hadWorldKey: pre.world.hadWorldKey, versionBefore };
+  // 卡作者预置的图鉴模板完整备份一份（编号 backup 前缀，只读，只在玩家要还原时读；§9.28.12 第 3 条）
+  const dexBackup = presetBackup(built.adapterConfig);
+  if (Object.keys(dexBackup).length) ext[META_KEY].dexBackup = dexBackup;
+  else delete ext[META_KEY].dexBackup;
   // 原卡有没有内嵌世界书、叫什么。重装时沿用第一次记下的；老版本装的副本没记，就保持「不知道」
   if (!oldShell) Object.assign(ext[META_KEY].shell, { hadBook: isObj(card.data.character_book), bookName: str(card.data.character_book && card.data.character_book.name) });
   else if ('hadBook' in oldShell) Object.assign(ext[META_KEY].shell, { hadBook: !!oldShell.hadBook, bookName: str(oldShell.bookName) });

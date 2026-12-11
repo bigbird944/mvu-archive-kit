@@ -568,3 +568,78 @@ export function exportWorldEntries({ templates = {}, named = [] } = {}) {
   return out;
 }
 
+// ───────── 卡作者预置的模板：备份、镜像、还原（§9.28.12 第 3 条，驾驶员 12-11 定） ─────────
+// 装插件（复制副本）时，把卡里预置的模板完整备份一份，编号前缀 backup（dex00001 → backup00001），存在副本卡的安装记录里，只读。
+// 玩家改预置的模板时，改的是「这张卡通用」里编号相同的镜像（allTemplates 先用镜像）；还原 = 用备份的内容盖回镜像。
+// 镜像在第一次改的时候才建：没改过时镜像和预置的一模一样，用预置的那份就行。
+// 老副本没有备份时，拿卡里那份配置（config.dex.templates）当备份来源（那份本来就没人动过）。
+
+const BACKUP_ID = /^backup(\d{5})$/;
+
+/** 装插件时用：适配配置里预置的模板 → 备份（编号换成 backup 前缀，of 记原来的编号）。没有预置模板返回空对象 */
+export function presetBackup(adapterConfig) {
+  const src = isObj(adapterConfig) && isObj(adapterConfig.dex) && isObj(adapterConfig.dex.templates) ? adapterConfig.dex.templates : {};
+  const out = {};
+  for (const [id, t] of Object.entries(src)) {
+    const m = DEX_ID.exec(id);
+    if (!m || !isObj(t)) continue;
+    out[`backup${m[1]}`] = { ...clone(t), of: id };
+  }
+  return out;
+}
+
+/** 预置模板 id 的原样：先找备份（of 等于它的），没有备份就用卡里配置的那份；都没有返回 null */
+export function presetOriginal({ backup, config, id }) {
+  if (isObj(backup)) {
+    for (const [bid, t] of Object.entries(backup)) if (BACKUP_ID.test(bid) && isObj(t) && t.of === id) { const { of: _of, ...rest } = clone(t); return rest; }
+  }
+  const t = config && config.dex && isObj(config.dex.templates) ? config.dex.templates[id] : null;
+  return isObj(t) ? clone(t) : null;
+}
+
+/** 这个模板是不是卡作者预置的（有备份或卡里配置写了它） */
+export function isPresetTemplate({ backup, config, id }) {
+  return presetOriginal({ backup, config, id }) !== null;
+}
+
+/** 这张卡通用里有没有改过的镜像（和预置的原样不一样） */
+export function presetChanged({ backup, config, card, id }) {
+  const orig = presetOriginal({ backup, config, id });
+  const mirror = card && isObj(card.templates) ? card.templates[id] : null;
+  if (!orig || !isObj(mirror)) return false;
+  const pick = t => JSON.stringify([t.name, t.keywords || [], t.collection || '', t.data || {}, t.hints || {}]);
+  return pick(orig) !== pick(mirror);
+}
+
+/** 还原：用备份（或卡里配置）的内容盖回这张卡通用里的镜像。@returns {{ ok, reason? }} */
+export function restorePresetTemplate({ backup, config, card, id }) {
+  const orig = presetOriginal({ backup, config, id });
+  if (!orig) return { ok: false, reason: '这个模板不是卡作者预置的，没有可以还原的原样' };
+  repairCardDex(card).templates[id] = { ...orig, source: 'preset', from: Array.isArray(orig.from) ? orig.from : [] };
+  return { ok: true };
+}
+
+/**
+ * 具名改参考的模板（重选或清空）。scope 'chat'：这段聊天的（按编号 key）；'card'：这张卡通用的（按名字 key）。
+ * template 是模板编号，'' = 不参考模板。@returns {{ ok, reason?, cardChanged? }}
+ */
+export function setNamedTemplate({ store, card, scope, collection, key, template }) {
+  const id = typeof template === 'string' ? template : '';
+  if (scope === 'card') {
+    const e = card && card.named && card.named[collection] && card.named[collection][key];
+    if (!isObj(e)) return { ok: false, reason: '这张卡的图鉴里没有这个对象' };
+    e.template = id;
+    return { ok: true, cardChanged: true };
+  }
+  const meta = store && store.named && store.named[collection] && store.named[collection][key];
+  if (!isObj(meta)) return { ok: false, reason: '这个对象没有具名图鉴' };
+  meta.template = id;
+  return { ok: true };
+}
+
+/** 具名和它参考的模板比：第一层字段里值不一样的（模板没有这个字段的也算），给图鉴页面标出来 */
+export function diffFromTemplate(data, templateData) {
+  if (!isObj(data) || !isObj(templateData)) return [];
+  return Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(templateData[k]));
+}
+

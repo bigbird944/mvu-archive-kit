@@ -44,9 +44,21 @@
 .mvk-con-page .mvk-con-tab:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor, #e1a35a); outline-offset: -2px; }
 .mvk-con-pagebody { flex: 1; min-height: 0; overflow-y: auto; }
 .mvk-con-panel { padding: 12px 18px 24px; max-width: 760px; }
-.mvk-con-panel-archive { max-width: none; height: 100%; padding: 8px 10px 10px; display: flex; flex-direction: column; }
-.mvk-con-panel-archive > .mvk-con-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.mvk-con-viewer { flex: 1; min-height: 0; }
+/* 资料库（5c）的四个页签都占满整页：上面一行「当前聊天的…」，下面是查看页、变量面板或图鉴 */
+.mvk-con-panel-archive, .mvk-con-panel-backup, .mvk-con-panel-dex, .mvk-con-panel-panel { max-width: none; height: 100%; padding: 8px 10px 10px; display: flex; flex-direction: column; }
+.mvk-con-panel-archive > .mvk-con-pane, .mvk-con-panel-backup > .mvk-con-pane, .mvk-con-panel-dex > .mvk-con-pane, .mvk-con-panel-panel > .mvk-con-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mvk-con-viewer, .mvk-lib-mount { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mvk-lib-mount > .mvk-root { flex: 1; min-height: 0; }
+.mvk-lib-floor { align-items: center; margin: 0 4px 6px; }
+.mvk-con-page .mvk-lib-floor .mvk-btn { width: auto; }
+/* 控制台（5c）：最上面二选一「这张卡 | 通用」，下面一排是这一组的页签 */
+.mvk-con-groups { display: inline-flex; border: 1px solid var(--mvk-line); border-radius: 6px; overflow: hidden; }
+.mvk-con-page .mvk-con-group { font: inherit; padding: 4px 16px; cursor: pointer; background: none; color: inherit; border: 0; opacity: .7; }
+.mvk-con-page .mvk-con-group + .mvk-con-group { border-left: 1px solid var(--mvk-line); }
+.mvk-con-page .mvk-con-group[aria-pressed="true"] { opacity: 1; background: color-mix(in srgb, var(--SmartThemeQuoteColor, #e1a35a) 22%, transparent); font-weight: 600; }
+.mvk-con-page .mvk-con-group:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor, #e1a35a); outline-offset: -2px; }
+.mvk-con-page .mvk-con-tab[hidden] { display: none; }
+.mvk-con-page .mvk-con-pickbox { margin-bottom: 10px; }
 .mvk-con-whose { margin: 0 4px 6px; }
 .mvk-con-page .mvk-con-sec:first-child, .mvk-con-page [hidden] + .mvk-con-sec { border-top: 0; padding-top: 0; }
 .mvk-con-page .mvk-con-pick > span { white-space: nowrap; }
@@ -56,7 +68,9 @@
 @media (max-width: 640px) {
   .mvk-con-dialog { width: 100vw; height: 100dvh; border-radius: 0; margin: 0; }
   .mvk-con-panel { padding: 10px 12px 20px; }
-  .mvk-con-panel-archive { padding: 6px 0 0; }
+  .mvk-con-panel-archive, .mvk-con-panel-backup, .mvk-con-panel-dex, .mvk-con-panel-panel { padding: 6px 0 0; }
+  .mvk-con-pagetitle { flex: 1 1 100%; }
+  .mvk-con-page .mvk-con-group { padding: 4px 12px; }
   .mvk-con-whose { margin: 0 12px 6px; }
   .mvk-con-pagehead { padding: 10px 8px 0; }
   .mvk-con-page .mvk-con-tab { padding: 7px 10px; }
@@ -81,6 +95,21 @@
 @media (prefers-reduced-motion: no-preference) {
   .mvk-ball:not(.mvk-ball-drag) { transition: left .18s, right .18s, opacity .18s; }
 }
+/* 菜单打开时球整个露出来 */
+.mvk-ball-open { opacity: 1; }
+.mvk-ball-left.mvk-ball-open { left: 6px; }
+.mvk-ball-right.mvk-ball-open { right: 6px; }
+.mvk-ball-open .mvk-ball-icon { transform: none; }
+/* 点球弹出的子入口：摆在球朝屏幕里的那一边 */
+.mvk-ball-menu { position: fixed; z-index: 3006; display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 8px;
+  background: var(--SmartThemeBlurTintColor, #1c1d21); border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 25%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .5); }
+.mvk-ball-menu[hidden] { display: none !important; }
+.mvk-ball-menu-left { left: calc(var(--mvk-ball-size, 44px) + 14px); }
+.mvk-ball-menu-right { right: calc(var(--mvk-ball-size, 44px) + 14px); }
+.mvk-ball-item { font: inherit; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 14px; white-space: nowrap; cursor: pointer;
+  color: var(--SmartThemeBodyColor, #dcdcd2); background: transparent; border: 1px solid transparent; border-radius: 6px; text-align: left; }
+.mvk-ball-item:hover, .mvk-ball-item:focus-visible { border-color: var(--SmartThemeQuoteColor, #e1a35a); outline: none; }
 
 /* 楼层里的入口条（ui/inline.mjs） */
 .mvk-bar { margin: 8px 0 2px; display: flex; flex-direction: column; gap: 6px; }
@@ -91,3 +120,49 @@
 .mvk-bar-panel > summary { cursor: pointer; font-size: .85em; opacity: .78; padding: 2px 0; }
 .mvk-bar-mount { height: min(440px, 62vh); margin-top: 4px; }
 .mvk-bar-mount .mvk-root { min-height: 0; }
+
+/* 资料库的「图鉴」页签（ui/dexpage.mjs）：列表 + 表单。空着的项标黄，提醒补上 */
+.mvk-dex .mvk-dex-editable { color: var(--mvk-accent); border-color: color-mix(in srgb, var(--mvk-accent) 50%, transparent); }
+.mvk-dex .mvk-dex-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.mvk-dex .mvk-dex-state { margin: 6px 14px 0; }
+.mvk-dex .mvk-dex-item { display: flex; align-items: flex-start; gap: 4px; }
+.mvk-dex .mvk-dex-item > .mvk-item { flex: 1; min-width: 0; }
+.mvk-dex .mvk-dex-pick { margin: 12px 0 0 10px; flex: none; }
+.mvk-dex .mvk-dex-btn { font: inherit; font-size: .9em; padding: 3px 12px; cursor: pointer; color: inherit; background: var(--mvk-raise);
+  border: 1px solid var(--mvk-line); border-radius: 4px; white-space: nowrap; }
+.mvk-dex .mvk-dex-btn:hover:not(:disabled) { border-color: var(--mvk-accent); }
+.mvk-dex .mvk-dex-btn:disabled { opacity: .5; cursor: default; }
+.mvk-dex .mvk-dex-primary { border-color: var(--mvk-accent); }
+.mvk-dex .mvk-dex-del { padding: 2px 8px; font-size: .82em; }
+.mvk-dex .mvk-dex-meta, .mvk-dex .mvk-dex-form { display: grid; gap: 8px; margin: 10px 0; }
+.mvk-dex .mvk-dex-line, .mvk-dex .mvk-dex-tpl { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.mvk-dex .mvk-dex-line > .mvk-dex-key, .mvk-dex .mvk-dex-tpl > span { flex: none; min-width: 4em; color: var(--mvk-dim); }
+.mvk-dex .mvk-dex-input { flex: 1; min-width: 0; width: 100%; margin: 0; box-sizing: border-box; }
+.mvk-dex textarea.mvk-dex-input { resize: vertical; }
+.mvk-dex .mvk-dex-num { max-width: 12em; }
+.mvk-dex .mvk-dex-top { padding: 8px 10px; border: 1px solid var(--mvk-line); border-radius: 5px; background: var(--mvk-raise); }
+.mvk-dex .mvk-dex-top-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.mvk-dex .mvk-dex-top-head > .mvk-dex-key { font-weight: 600; }
+.mvk-dex .mvk-dex-diff { white-space: normal; overflow-wrap: anywhere; }
+.mvk-dex .mvk-dex-hint { margin-top: 6px; font-size: .9em; }
+.mvk-dex .mvk-dex-list { display: grid; gap: 4px; }
+.mvk-dex .mvk-dex-row { display: flex; align-items: flex-start; gap: 6px; }
+.mvk-dex .mvk-dex-row > .mvk-dex-field { flex: 1; min-width: 0; }
+.mvk-dex .mvk-dex-kv > .mvk-dex-key { flex: none; min-width: 3em; max-width: 40%; padding-top: 4px; color: var(--mvk-dim); overflow-wrap: anywhere; }
+.mvk-dex .mvk-dex-array > .mvk-dex-list, .mvk-dex .mvk-dex-object > .mvk-dex-list { padding-left: 8px; border-left: 2px solid var(--mvk-line); }
+.mvk-dex .mvk-dex-add { margin-top: 4px; }
+.mvk-dex .mvk-dex-addkey { display: flex; gap: 6px; margin-top: 4px; }
+/* 空着的项：黄底提醒（不拦着保存） */
+.mvk-dex .mvk-dex-blank > .mvk-dex-input { background: color-mix(in srgb, #e6c24a 22%, transparent); border-color: color-mix(in srgb, #e6c24a 70%, transparent); }
+.mvk-dex .mvk-dex-blank.mvk-dex-array > .mvk-dex-list:empty, .mvk-dex .mvk-dex-blank.mvk-dex-object > .mvk-dex-list:empty { min-height: 1.6em; background: color-mix(in srgb, #e6c24a 22%, transparent); border-left-color: #e6c24a; }
+.mvk-dex .mvk-dex-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.mvk-dex .mvk-dex-issues { margin: 8px 0; padding: 8px 10px; border-left: 3px solid #d9534f; background: color-mix(in srgb, #d9534f 12%, transparent); font-size: .9em; }
+.mvk-dex .mvk-dex-issues-h { margin: 0 0 4px; font-weight: 600; }
+.mvk-dex .mvk-dex-warn { color: var(--mvk-dim); }
+.mvk-dex .mvk-dex-evo { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; padding: 8px 10px; border: 1px solid var(--mvk-line); border-radius: 4px; background: var(--mvk-raise); max-height: 360px; overflow-y: auto; }
+@container (max-width: 560px) {
+  .mvk-dex .mvk-dex-line, .mvk-dex .mvk-dex-tpl { flex-wrap: wrap; }
+  .mvk-dex .mvk-dex-kv { flex-wrap: wrap; }
+  .mvk-dex .mvk-dex-kv > .mvk-dex-key { max-width: none; }
+  .mvk-dex .mvk-dex-tools { width: 100%; }
+}

@@ -13,26 +13,29 @@
 //   9. 打开控制台的入口：扩展页的抽屉是默认入口、一直在；魔法棒菜单的「MVU 控制台」和悬浮球（ui/ball.mjs，能拖、松手贴边、平时缩进去一半）
 //      可选、能在抽屉里关；另有 /mvk 斜杠命令（能写进快速回复 QR 的按钮）
 //      和 mvu_archive_kit_open 事件（酒馆助手脚本的按钮里 eventEmit 它）。
+//  10. （5c）资料库单独一个窗口：变量面板、存档（只读）、图鉴（能改）、备份（只读），只看当前聊天。控制台只管设置和卡，
+//      分「这张卡」（角色卡、卡设置）、「通用」（默认设置、模型接口）两组。抽屉两个按钮；魔法棒两项；悬浮球点开弹两个子入口。
 // 还没做什么：AI 助手界面（所以卡自己带 MVU 变量的卡还没法自动写出适配配置）、适配配置的编辑界面。
 // 状态：第一步（1～3）和第二步（4）驾驶员在真实酒馆里试过（第二步的撤回修过一次，修后驾驶员反馈没问题）；
 //       第三步（5）驾驶员反馈能正常运作（口头结论）；楼层里的入口条（6）只做过离线测试。
 // 只用 SillyTavern.getContext() 提供的公开内容，不直接引用酒馆内部模块。
 
 import { createAutoUpdater, extensionNameFromUrl } from './core/updater.mjs';
-import { inspectCard, removeInjection, SUMMARY_MODE_LABELS } from './core/cardkit.mjs';
+import { inspectCard, removeInjection, SUMMARY_MODE_LABELS, META_KEY } from './core/cardkit.mjs';
 import { normalizeConfig } from './core/core.mjs';
 import * as settings from './core/settings.mjs';
-import { openViewerDialog, mountViewer } from './ui/viewer.mjs';
+import { mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
 import { createFloatBall, normalizeBallPos } from './ui/ball.mjs';
-import { openStatusDialog } from './ui/status.mjs';
+import { mountStatusPanel } from './ui/status.mjs';
 import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel } from './shell/host.mjs';
 import { createRuntime } from './shell/runtime.mjs';
 import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
 import { statAt } from './shell/host.mjs';
 import { createInlineBars } from './ui/inline.mjs';
-import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall } from './shell/cardio.mjs';
+import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry } from './shell/cardio.mjs';
+import { mountDexPage } from './ui/dexpage.mjs';
 import { MVU_PRESETS } from './core/mvupreset.mjs';
 
 const BASE = new URL('.', import.meta.url);
@@ -130,10 +133,8 @@ const bars = createInlineBars({
   getOptions: () => ({ panel: !!(state.cardId && state.panel && state.panel.enabled), archive: !!(state.cardId && state.archive && state.archive.enabled) }),
   getStat: floor => statAt(ctx().chat, floor),
   getLayout: () => state.layout || null,
-  openPanel(floor) { // 看指定那一层的变量；不跟着新消息刷新
-    Promise.resolve().then(() => openStatusDialog({ data: statAt(ctx().chat, floor) || {}, layout: state.layout || null })).catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); });
-  },
-  openViewer() { openViewer().catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); }); },
+  openPanel(floor) { openLibrary('panel', { floor }); }, // 看指定那一层的变量；不跟着新消息刷新
+  openViewer() { openLibrary('archive'); },
   isCollapsed: () => !!(ctx().extensionSettings[EXTENSION_ID] || {}).inlineCollapsed,
   setCollapsed(value) {
     profiles(); // 确保设置对象在
@@ -352,19 +353,89 @@ async function panelLayout() {
   } catch { return null; }
 }
 
-// ───────── 两个只读页面 ─────────
-let statusDialog = null;
-async function openStatus() {
-  await refreshState();
-  const layout = await panelLayout();
-  statusDialog = openStatusDialog({ data: state.stat || {}, layout });
+// ───────── 资料库（5c，驾驶员 12-11、12-12 定）：只看当前聊天——变量面板、存档（只读）、图鉴（能改）、备份（只读） ─────────
+const lib = {};
+let libraryPage = null;
+let libViewer = null; // 存档、备份两个页签共用一个查看页（不画它自己的页签行），切页签时挪过去
+let libStatus = null;
+let libFloor = null; // 变量面板在看哪一层；null = 最新一层，跟着新消息刷新
+const fail = e => { console.error(LOG, e); toast('error', e.message || String(e)); };
+function buildLibrary() {
+  lib.whose = el('div', 'mvk-con-note mvk-con-whose');
+  lib.floorLine = el('div', 'mvk-con-row mvk-lib-floor');
+  lib.floorText = el('span', 'mvk-con-note');
+  lib.floorLine.append(lib.floorText, button('回到最新一层', () => { libFloor = null; onLibraryTab('panel').catch(fail); }));
+  lib.panelMount = el('div', 'mvk-lib-mount');
+  lib.viewerBox = el('div', 'mvk-con-viewer');
+  lib.dexMount = el('div', 'mvk-lib-mount');
+  const pane = () => el('div', 'mvk-con-pane');
+  lib.panes = { panel: pane(), archive: pane(), dex: pane(), backup: pane() };
+  lib.panes.panel.append(lib.floorLine, lib.panelMount);
+  lib.panes.dex.append(lib.dexMount);
+  return [
+    { id: 'panel', label: '变量面板', panel: lib.panes.panel },
+    { id: 'archive', label: '存档', panel: lib.panes.archive },
+    { id: 'dex', label: '图鉴', panel: lib.panes.dex },
+    { id: 'backup', label: '备份', panel: lib.panes.backup },
+  ];
 }
-async function refreshStatusDialog() {
-  if (!statusDialog) return;
-  if (!document.querySelector('dialog.mvk-dialog[open]')) { statusDialog = null; return; }
-  await refreshState();
-  statusDialog.update({ data: state.stat || {}, layout: await panelLayout() });
+/**
+ * 打开资料库；tab 不给就回到上次看的页签。
+ * target：{ floor }（变量面板看指定那一层）、{ archive: 编号 }（存档里打开那个对象）、{ dex: 编号 }（图鉴里打开那个条目）
+ */
+function openLibrary(tab, target) {
+  if (!libraryPage) {
+    libraryPage = createConsoleDialog({ title: 'MVU 变量库管理 · 资料库', tabs: buildLibrary(), onShow: id => { onLibraryTab(id).catch(fail); } });
+    cleanups.push(() => {
+      if (libViewer) libViewer.destroy();
+      if (libStatus) libStatus.destroy();
+      if (dexPage) dexPage.destroy();
+      libViewer = libStatus = dexPage = null;
+      libraryPage.close(); libraryPage.dialog.remove(); libraryPage = null;
+    });
+  }
+  if (target && Number.isInteger(target.floor)) libFloor = target.floor;
+  else if (tab === 'panel') libFloor = null;
+  if (target && target.archive) lib.pendingArchive = target.archive;
+  if (target && target.dex) lib.pendingDex = target.dex;
+  libraryPage.open(tab);
 }
+async function onLibraryTab(id) {
+  if (!libraryPage) return;
+  lib.panes[id].prepend(lib.whose);
+  const name = state.card ? `「${state.card.name || '未命名'}」` : '';
+  lib.whose.textContent = !state.card ? '还没有打开聊天。'
+    : id === 'dex' ? `当前聊天（${name}）的图鉴：可以改值，改了不回写变量。`
+    : id === 'panel' ? `当前聊天（${name}）的变量，只能看。`
+    : `当前聊天（${name}）的${id === 'archive' ? '存档' : '备份'}，只能看，不改变量。`;
+  if (id === 'panel') {
+    await refreshState();
+    const chat = ctx().chat;
+    if (libFloor !== null && !(libFloor >= 0 && libFloor < chat.length)) libFloor = null;
+    const data = (libFloor === null ? state.stat : statAt(chat, libFloor)) || {};
+    const opts = { data, layout: await panelLayout() };
+    if (!libraryPage || libraryPage.tab() !== 'panel') return;
+    lib.floorLine.hidden = libFloor === null;
+    lib.floorText.textContent = libFloor === null ? '' : `这是第 ${libFloor} 层的变量，不跟着新消息刷新。`;
+    if (libStatus) libStatus.update(opts); else libStatus = mountStatusPanel(lib.panelMount, opts);
+  } else if (id === 'archive' || id === 'backup') {
+    const opts = await viewerOpts();
+    if (!libraryPage || libraryPage.tab() !== id) return;
+    lib.panes[id].append(lib.viewerBox);
+    if (libViewer) libViewer.update(opts);
+    else libViewer = mountViewer(lib.viewerBox, { ...opts, tabs: ['archive', 'backup'], showTabs: false, title: '存档与备份', onOutside: x => openLibrary('dex', { dex: x.id }) });
+    libViewer.setTab(id);
+    if (lib.pendingArchive && id === 'archive') { libViewer.open(lib.pendingArchive); lib.pendingArchive = null; }
+  } else if (id === 'dex') {
+    await renderDexPage();
+  }
+}
+/** 新消息、换聊天之后：资料库开着就按最新的数据重画现在这个页签 */
+function refreshLibrary() {
+  if (libraryPage && libraryPage.isOpen()) return onLibraryTab(libraryPage.tab());
+  return undefined;
+}
+
 /** 查看页要的数据（当前这段聊天的仓库）。楼层里的「存档」入口和控制台的「存档」页签都用它 */
 async function viewerOpts() {
   runtime.flushDeleted();
@@ -376,8 +447,55 @@ async function viewerOpts() {
   const presetDex = { ...((config.dex && config.dex.templates) || {}), ...(card.templates || {}) };
   return { store: readStore(ctx().chatMetadata), config, presetDex, activeKeys: activeKeysOf(state.stat || {}, config) };
 }
-async function openViewer() {
-  openViewerDialog(await viewerOpts());
+
+// 图鉴页签（ui/dexpage.mjs）：资料库里唯一能改东西的一页；改图鉴经 runtime.editDex 写回（仓库在 runtime 手里）
+let dexPage = null;
+/** 最新一层带变量的楼层里 MVU 存的变量结构（改图鉴时核对哪些列表、对象能扩展） */
+function latestSchema() {
+  const chat = ctx().chat || [];
+  for (let i = chat.length - 1; i >= 0; i--) {
+    const m = chat[i];
+    const vars = m && Array.isArray(m.variables) ? m.variables[m.swipe_id ?? 0] : null;
+    if (vars && vars.stat_data && typeof vars.stat_data === 'object') return vars.schema && typeof vars.schema === 'object' ? vars.schema : null;
+  }
+  return null;
+}
+const dexHost = {
+  load() {
+    const active = archiveConfig();
+    const meta = state.card && state.card.data && state.card.data.extensions ? state.card.data.extensions[META_KEY] : null;
+    return {
+      store: readStore(ctx().chatMetadata), active: !!active,
+      config: active || (state.profile && settings.effectiveConfig(state.profile)) || null,
+      card: runtime.cardDex() || {}, backup: meta && meta.dexBackup && typeof meta.dexBackup === 'object' ? meta.dexBackup : null,
+      schema: latestSchema(), stat: state.stat || null,
+    };
+  },
+  edit(fn) { return runtime.editDex(fn); },
+  toInput(text) {
+    const ta = document.getElementById('send_textarea');
+    if (!ta) { toast('error', '没找到聊天输入框。'); return; }
+    ta.value = ta.value ? `${ta.value}\n${text}` : text;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+  exportEntries(entries) {
+    if (!entries.length) { toast('info', '没有可以导出的图鉴。'); return; }
+    const world = { entries: Object.fromEntries(entries.map((e, i) => [String(i), toWorldEntry(e, i)])) };
+    const name = state.card ? String(state.card.name || '未命名') : '未命名';
+    saveFile(`图鉴-${name}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.json`, JSON.stringify(world, null, 2));
+    toast('success', `导出了 ${entries.length} 条世界书条目（交给浏览器下载了）。要用的话在酒馆的世界书页面导入，插件没有改任何世界书。`);
+  },
+  confirm: lines => confirmBox(lines),
+  notify: (level, text) => toast(level, text),
+  openArchive(key) { openLibrary('archive', { archive: key }); },
+};
+async function renderDexPage() {
+  runtime.flushDeleted();
+  runtime.syncManual();
+  await refreshState();
+  if (!libraryPage || libraryPage.tab() !== 'dex') return;
+  if (dexPage) dexPage.update(); else dexPage = mountDexPage(lib.dexMount, dexHost);
+  if (lib.pendingDex) { dexPage.open(lib.pendingDex); lib.pendingDex = null; }
 }
 
 // ───────── 控制台 ─────────
@@ -428,55 +546,53 @@ function buildDrawer() {
   const entry = el('div', 'mvk-con-sec');
   ui.drawerStatus = el('div', 'mvk-con-line');
   const row = el('div', 'mvk-con-row');
-  row.append(button('打开控制台', () => openConsole()));
+  row.append(button('打开控制台', () => openConsole()), button('打开资料库', () => openLibrary()));
   // 别的入口（可选，全局）：抽屉这里一直在；魔法棒、悬浮球可以关
   const entries = el('div', 'mvk-con-entries');
   entries.append(el('div', 'mvk-con-h2', '别的入口'));
-  const wandCheck = check('魔法棒菜单里的「MVU 控制台」', () => setEntry('wand', !!ui.wandToggle.checked));
+  const wandCheck = check('魔法棒菜单里的「MVU 控制台」「MVU 资料库」', () => setEntry('wand', !!ui.wandToggle.checked));
   ui.wandToggle = wandCheck.input;
-  const ballCheck = check('悬浮球（按住可以拖，松手贴边）', () => setEntry('ball', !!ui.ballToggle.checked));
+  const ballCheck = check('悬浮球（点一下选控制台或资料库；按住可以拖，松手贴边）', () => setEntry('ball', !!ui.ballToggle.checked));
   ui.ballToggle = ballCheck.input;
   entries.append(wandCheck.label, ballCheck.label);
-  entry.append(ui.drawerStatus, row, entries, help(['这里的「打开控制台」一直在。魔法棒菜单和悬浮球是另外的入口，打开的都是同一个控制台，不用的可以关掉。',
-    '还可以：聊天框里输入 /mvk（也可以写进快速回复 QR 的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。/mvk 后面写「存档」「设置」这些可以直接打开那个页签，写「面板」打开变量面板。']));
+  entry.append(ui.drawerStatus, row, entries, help(['控制台管设置和卡（装预设、撤回、备份、按卡和所有卡的设置）；资料库看当前聊天的变量面板、存档、图鉴、备份。这里的两个按钮一直在。魔法棒菜单和悬浮球是另外的入口，不用的可以关掉。',
+    '还可以：聊天框里输入 /mvk（也可以写进快速回复 QR 的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。/mvk 后面写「资料库」「存档」「图鉴」「面板」打开资料库的那一页，写「卡设置」「默认设置」「模型接口」这些打开控制台的那一页。']));
   body.append(ver, entry);
   drawer.append(head, body);
   return drawer;
 }
 
-/** 控制台页面（弹窗）的五个页签。里面的节点只建一次，弹窗关掉也留着，renderConsole 照常刷新它们 */
+/** 控制台页面（弹窗）的两组四个页签。里面的节点只建一次，弹窗关掉也留着，renderConsole 照常刷新它们 */
+const CONSOLE_GROUPS = [{ id: 'card', label: '这张卡' }, { id: 'common', label: '通用' }];
 function buildPage() {
   const notes = settings.SETTING_NOTES;
 
-  // 角色卡：选卡 + 名字 + 一句话结论；逐条的检查结果收起来
-  const card = section('角色卡');
+  // 选卡：「这张卡」一组的两个页签共用，切页签时挪到那一页最上面
+  ui.pickBox = el('div', 'mvk-con-sec mvk-con-pickbox');
   const pickLine = el('label', 'mvk-con-num mvk-con-pick');
   ui.cardPick = el('select', 'text_pole mvk-con-select');
   ui.cardPick.setAttribute('aria-label', '看哪张角色卡');
   ui.cardPick.addEventListener('change', () => { pickedId = ui.cardPick.value; ui.result.replaceChildren(); refreshAll(); });
   pickLine.append(el('span', '', '看哪张卡'), ui.cardPick);
+  ui.pickBox.append(pickLine);
+  // 角色卡：名字 + 一句话结论；逐条的检查结果收起来
+  const card = section('角色卡');
   ui.cardName = el('div', 'mvk-con-line');
   ui.cardBrief = el('div', 'mvk-con-note');
   ui.cardInfo = el('div', 'mvk-con-list');
   ui.otherCard = el('div', 'mvk-con-note');
-  card.append(pickLine, ui.cardName, ui.cardBrief, ui.otherCard, help([ui.cardInfo, notes.scope.note], '检查结果'));
+  card.append(ui.cardName, ui.cardBrief, ui.otherCard, help([ui.cardInfo, notes.scope.note], '检查结果'));
   ui.otherNote = el('div', 'mvk-note mvk-con-other');
 
-  // 设置分两层（5b）：「这张卡」和「所有卡的默认」。记事的数量、隐藏楼层、自动补写两层都能设；变量面板、自动存档只按卡
+  // 设置分两层（5b）：「这张卡」和「所有卡的默认」。记事的数量、隐藏楼层、自动补写两层都能设；变量面板、自动存档只按卡。
+  // 5c 起两层各一个页签（「这张卡 · 卡设置」「通用 · 默认设置」），下面这一整块共用，切页签时挪过去
   ui.layerBox = el('div', 'mvk-con-sec mvk-con-layer');
-  const layerLine = el('label', 'mvk-con-num mvk-con-pick');
-  ui.layerSelect = el('select', 'text_pole mvk-con-select');
-  ui.layerSelect.setAttribute('aria-label', '改哪一层');
-  for (const [value, text] of [['card', '只改这张卡'], ['global', '所有卡的默认（全局）']]) { const o = el('option', '', text); o.value = value; ui.layerSelect.append(o); }
-  ui.layerSelect.value = 'card';
-  ui.layerSelect.addEventListener('change', () => renderConsole());
-  layerLine.append(el('span', '', '改哪一层'), ui.layerSelect);
   ui.layerNote = el('div', 'mvk-con-note');
   ui.overrideLine = el('div', 'mvk-con-line');
   ui.resetBtn = button('这几项改回跟着默认', () => doResetOverrides());
   const resetRow = el('div', 'mvk-con-row');
   resetRow.append(ui.resetBtn);
-  ui.layerBox.append(layerLine, ui.layerNote, ui.overrideLine, resetRow);
+  ui.layerBox.append(ui.layerNote, ui.overrideLine, resetRow);
   // 卡作者设的项：单独列出来，只随这张卡；改之前再确认一次，可以一键还原
   ui.authorBox = el('div', 'mvk-con-author');
   ui.authorList = el('div', 'mvk-con-list');
@@ -489,6 +605,7 @@ function buildPage() {
 
   // 设置：两个开关、一个入口、一行状态
   const show = section('显示与存档');
+  ui.showSec = show;
   const panel = check('在回复楼层下面显示变量面板', onPanelToggle);
   ui.panelToggle = panel.input;
   const archive = check('自动存档：离场的对象存起来，提到时读回', () => saveToggle('archive', !!ui.archiveToggle.checked));
@@ -516,7 +633,7 @@ function buildPage() {
     ui.notesBox.append(line);
   }
   const row = el('div', 'mvk-con-row');
-  row.append(button('打开变量面板', openStatus));
+  row.append(button('打开变量面板', () => openLibrary('panel')));
   // 隐藏楼层：只在自动存档打开时出现
   ui.hideBox = el('div', 'mvk-con-hide');
   const hide = check('隐藏楼层：只把最近几层聊天记录发给模型', () => saveToggle('hide.enabled', !!ui.hideToggle.checked));
@@ -619,46 +736,38 @@ function buildPage() {
   if (shelved.length) presets.append(help(shelved.map(o => `${o.label}：${o.note}`), `备选预设（${shelved.length} 套，暂时不能装）`));
 
   const pane = (...nodes) => { const box = el('div', 'mvk-con-pane'); box.append(...nodes.filter(Boolean)); return box; };
-  // 存档：就是只读的查看页（存档、图鉴、备份），看的是当前这段聊天；切到这个页签时按最新的数据重画
-  ui.archiveMount = el('div', 'mvk-con-viewer');
-  ui.archiveWhose = el('div', 'mvk-con-note mvk-con-whose');
-  const dex = pane(section('图鉴'),
-    el('div', 'mvk-con-line', '图鉴的编辑、手动做模板、看一个对象的演变史放在后面做（第 5 步的 5c）。'),
-    el('div', 'mvk-con-note', '现在可以在「存档」页签里切到「图鉴」看（只读）。'));
+  ui.noCardNote = el('div', 'mvk-con-line', '还没有选中角色卡：先在上面选一张卡；要改所有卡共用的默认，到「通用 · 默认设置」。');
+  ui.settingsBlock = pane(ui.otherNote, ui.noCardNote, ui.layerBox, show);
+  ui.slots = { card: pane(card, presets), settings: pane(), defaults: pane() };
   const model = pane(section('模型接口'),
     el('div', 'mvk-con-line', '还没做（第 5 步的 5d）。现在插件单独写大总结时，用的是酒馆当前连着的模型。'),
     el('div', 'mvk-con-note', '定下来的做法：默认直接用酒馆里保存的连接配置（Connection Profiles），选一个就行；也可以选「自己填写」，填接口地址、模型和密钥。自己填的密钥只存在这个浏览器里，不写进扩展设置，也不写进角色卡和日志。'));
   return [
-    { id: 'card', label: '角色卡', panel: pane(card, presets) },
-    { id: 'settings', label: '设置', panel: pane(ui.otherNote, ui.layerBox, show) },
-    { id: 'archive', label: '存档', panel: pane(ui.archiveWhose, ui.archiveMount) },
-    { id: 'dex', label: '图鉴', panel: dex },
-    { id: 'model', label: '模型接口', panel: model },
+    { id: 'card', group: 'card', label: '角色卡', panel: ui.slots.card },
+    { id: 'settings', group: 'card', label: '卡设置', panel: ui.slots.settings },
+    { id: 'defaults', group: 'common', label: '默认设置', panel: ui.slots.defaults },
+    { id: 'model', group: 'common', label: '模型接口', panel: model },
   ];
 }
 
 let consolePage = null;
-let archiveView = null;
 /** 打开控制台页面；tab 不给就回到上次看的页签 */
 function openConsole(tab) {
   if (!consolePage) {
-    consolePage = createConsoleDialog({ title: 'MVU 变量库管理 · 控制台', tabs: buildPage(), onShow: onConsoleTab });
-    cleanups.push(() => { if (archiveView) archiveView.destroy(); archiveView = null; consolePage.close(); consolePage.dialog.remove(); consolePage = null; });
-    renderConsole();
+    consolePage = createConsoleDialog({ title: 'MVU 变量库管理 · 控制台', tabs: buildPage(), groups: CONSOLE_GROUPS, onShow: onConsoleTab });
+    cleanups.push(() => { consolePage.close(); consolePage.dialog.remove(); consolePage = null; });
   }
   consolePage.open(tab);
 }
 function onConsoleTab(id) {
-  if (id === 'settings' && ui.freshenHide) ui.freshenHide();
-  if (id !== 'archive') return;
-  viewerOpts().then(opts => {
-    if (!consolePage || consolePage.tab() !== 'archive') return;
-    ui.archiveWhose.textContent = state.card ? `这里是当前聊天（「${state.card.name || '未命名'}」）的存档，只能看，不改变量。` : '还没有打开聊天。';
-    if (archiveView) archiveView.update(opts); else archiveView = mountViewer(ui.archiveMount, opts);
-  }).catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); });
+  if (id === 'card' || id === 'settings') ui.slots[id].prepend(ui.pickBox);
+  if (id === 'settings' || id === 'defaults') ui.slots[id].append(ui.settingsBlock);
+  renderConsole();
+  if ((id === 'settings' || id === 'defaults') && ui.freshenHide) ui.freshenHide();
 }
+/** 设置页改的是哪一层：「通用 · 默认设置」= 所有卡的默认；别的 = 这张卡 */
+const settingsLayer = () => (consolePage && consolePage.tab() === 'defaults' ? 'global' : 'card');
 
-let layerForced = false; // 「改哪一层」是因为没选中卡才被切到全局的
 function renderConsole() {
   // 菜单入口和抽屉跟着当前聊天的卡走（不管控制台里在看哪张卡）
   const cur = state.panel || { enabled: false };
@@ -680,17 +789,18 @@ function renderConsole() {
   ui.otherCard.textContent = other ? '这张卡不是当前聊天用的卡。这里装、撤回、改设置都可以，用它聊天时生效。' : '';
   ui.otherCard.hidden = !other;
   ui.otherNote.textContent = other ? `正在看「${v.card.name || '未命名'}」的设置（不是当前聊天用的卡）：改了以后用它聊天时生效；最近一次存档、隐藏楼层、补写的状态只显示当前聊天的。` : '';
-  // 改哪一层：没选中卡时只能改所有卡的默认；之后有了卡（比如刷新页面后进了聊天），自动回到「只改这张卡」
-  if (!v.cardId) { if (ui.layerSelect.value !== 'global') layerForced = true; ui.layerSelect.value = 'global'; }
-  else if (layerForced) { ui.layerSelect.value = 'card'; layerForced = false; }
-  ui.layerSelect.disabled = !v.cardId;
-  const global = ui.layerSelect.value === 'global';
+  const global = settingsLayer() === 'global';
   ui.otherNote.hidden = !other || global;
+  // 「卡设置」没选中卡时：只留一句话，指到「默认设置」
+  const noCard = !global && !v.cardId;
+  ui.noCardNote.hidden = !noCard;
+  ui.layerBox.hidden = noCard;
+  ui.showSec.hidden = noCard;
   ui.cardOnly.hidden = global;
   const ov = !global && v.profile && Array.isArray(v.profile.overrides) ? v.profile.overrides : [];
   ui.layerNote.textContent = global
-    ? '这里改的是所有卡共用的默认：记事的数量、隐藏楼层、自动补写。某张卡单独设过的项照那张卡的。变量面板、自动存档只能按卡设。'
-    : '这里改的只对这张卡。没单独设过的项跟着「所有卡的默认」走。';
+    ? '这里改的是所有卡共用的默认：记事的数量、隐藏楼层、自动补写。某张卡单独设过的项照那张卡的。变量面板、自动存档只能按卡设（在「这张卡 · 卡设置」）。'
+    : '这里改的只对这张卡。没单独设过的项跟着「通用 · 默认设置」走。';
   const hasAuthor = !global && v.profile && Array.isArray(v.profile.author) && v.profile.author.length > 0;
   ui.overrideLine.textContent = global ? '' : ov.length
     ? `你在这张卡上单独设了：${ov.map(k => settings.GLOBAL_KEY_LABELS[k] || k).join('、')}。`
@@ -921,7 +1031,7 @@ const doRestore = () => guarded(async () => {
 function onPanelToggle() { saveToggle('statusPanel', !!ui.panelToggle.checked); }
 /** 保存一项按卡的设置（变量面板、自动存档的开关；记事的数量写成 notes.xxx）。卡作者设的项先再确认一次 */
 function saveToggle(key, value) {
-  const author = ui.layerSelect && ui.layerSelect.value !== 'global' && view.profile && Array.isArray(view.profile.author)
+  const author = settingsLayer() !== 'global' && view.profile && Array.isArray(view.profile.author)
     ? view.profile.author.find(a => a.key === key) : null;
   if (!author) { commitSetting(key, value); return; }
   confirmBox([
@@ -937,7 +1047,7 @@ function showValue(v) {
 }
 function commitSetting(key, value) {
   const all = profiles();
-  if (ui.layerSelect && ui.layerSelect.value === 'global' && settings.GLOBAL_KEYS.includes(key)) {
+  if (settingsLayer() === 'global' && settings.GLOBAL_KEYS.includes(key)) {
     // 改的是所有卡共用的默认
     const g = settings.setGlobalSetting(all, key, value, { now: new Date().toISOString() });
     if (!g.ok) toast('error', `没能保存：${(g.errors || []).join('；')}`);
@@ -1036,7 +1146,7 @@ async function refreshAll() {
 let refreshTimer = 0;
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => { refreshAll().then(refreshStatusDialog).then(() => { if (consolePage && consolePage.isOpen() && consolePage.tab() === 'archive') onConsoleTab('archive'); }); }, 300);
+  refreshTimer = setTimeout(() => { refreshAll().then(refreshLibrary).catch(fail); }, 300);
 }
 
 function mount() {
@@ -1051,7 +1161,7 @@ function mount() {
 }
 
 // ───────── 可选的入口（驾驶员 12-11 定）：扩展页的抽屉是默认入口、一直在；魔法棒菜单、悬浮球都能在抽屉里关掉 ─────────
-// 都只打开控制台（同一个页面），所以魔法棒里只放一项。开关是全局的，存在扩展设置里。
+// 5c 起两个窗口：控制台、资料库。魔法棒里两项（一个开关管），悬浮球点一下弹两个子入口。开关是全局的，存在扩展设置里。
 function entrySetting(name) {
   profiles(); // 确保设置对象在
   const own = ctx().extensionSettings[EXTENSION_ID];
@@ -1066,14 +1176,19 @@ function mountWand() {
   if (!menu || wandItem) return;
   wandItem = el('div', 'extension_container');
   wandItem.id = `${EXTENSION_ID}-wand`;
-  const n = el('div', 'list-group-item flex-container flexGap5 interactable');
-  n.tabIndex = 0;
-  n.setAttribute('role', 'listitem');
-  n.title = '打开 MVU 变量库管理的控制台';
-  n.append(el('div', 'fa-fw fa-solid fa-box-archive extensionsMenuExtensionButton'), el('span', '', 'MVU 控制台'));
-  n.addEventListener('click', () => openConsole());
-  n.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openConsole(); } });
-  wandItem.append(n);
+  for (const [text, tip, icon, open] of [
+    ['MVU 控制台', '打开 MVU 变量库管理的控制台（设置和卡）', 'fa-sliders', () => openConsole()],
+    ['MVU 资料库', '打开 MVU 变量库管理的资料库（变量面板、存档、图鉴、备份）', 'fa-box-archive', () => openLibrary()],
+  ]) {
+    const n = el('div', 'list-group-item flex-container flexGap5 interactable');
+    n.tabIndex = 0;
+    n.setAttribute('role', 'listitem');
+    n.title = tip;
+    n.append(el('div', `fa-fw fa-solid ${icon} extensionsMenuExtensionButton`), el('span', '', text));
+    n.addEventListener('click', open);
+    n.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    wandItem.append(n);
+  }
   menu.append(wandItem);
 }
 function setEntry(name, on) {
@@ -1084,15 +1199,21 @@ function setEntry(name, on) {
 
 // ───────── 别处打开控制台：斜杠命令（快速回复 QR 的按钮可以直接写它）、事件（酒馆助手脚本的按钮用） ─────────
 /** 「/mvk」后面写什么 → 打开哪里 */
-const OPEN_TARGETS = { '': 'last', 控制台: 'last', console: 'last', 角色卡: 'card', card: 'card', 设置: 'settings', settings: 'settings', 存档: 'archive', archive: 'archive', 图鉴: 'dex', dex: 'dex', 模型接口: 'model', model: 'model', 面板: 'panel', 变量面板: 'panel', panel: 'panel' };
+/** 「/mvk」后面写什么 → 打开哪个窗口的哪个页签（null：回到上次看的页签） */
+const OPEN_TARGETS = {
+  '': ['console', null], 控制台: ['console', null], console: ['console', null],
+  角色卡: ['console', 'card'], card: ['console', 'card'], 设置: ['console', 'settings'], 卡设置: ['console', 'settings'], settings: ['console', 'settings'],
+  默认设置: ['console', 'defaults'], 全局: ['console', 'defaults'], defaults: ['console', 'defaults'], 模型接口: ['console', 'model'], model: ['console', 'model'],
+  资料库: ['library', null], library: ['library', null], 面板: ['library', 'panel'], 变量面板: ['library', 'panel'], panel: ['library', 'panel'],
+  存档: ['library', 'archive'], archive: ['library', 'archive'], 图鉴: ['library', 'dex'], dex: ['library', 'dex'], 备份: ['library', 'backup'], backup: ['library', 'backup'],
+};
 /** 打开事件的名字：酒馆助手脚本里 eventEmit('mvu_archive_kit_open', '存档') 就能打开（第二个参数和 /mvk 后面写的一样，可以不写） */
 export const OPEN_EVENT = 'mvu_archive_kit_open';
 function openByName(name) {
   const key = String(name ?? '').trim();
   const target = OPEN_TARGETS[key] ?? OPEN_TARGETS[key.toLowerCase()];
-  if (!target) { toast('error', `「/mvk ${key}」认不出要打开哪里。可以写：控制台、设置、存档、图鉴、模型接口、面板。`); return false; }
-  if (target === 'panel') openStatus().catch(e => { console.error(LOG, e); toast('error', e.message || String(e)); });
-  else openConsole(target === 'last' ? undefined : target);
+  if (!target) { toast('error', `「/mvk ${key}」认不出要打开哪里。可以写：控制台、卡设置、默认设置、模型接口、资料库、面板、存档、图鉴、备份。`); return false; }
+  if (target[0] === 'library') openLibrary(target[1] || undefined); else openConsole(target[1] || undefined);
   return true;
 }
 function registerCommand() {
@@ -1104,10 +1225,10 @@ function registerCommand() {
     name: 'mvk',
     callback: (_args, value) => { openByName(value); return ''; },
     unnamedArgumentList: SlashCommandArgument && ARGUMENT_TYPE ? [SlashCommandArgument.fromProps({
-      description: '打开哪里：控制台（不写也是）、设置、存档、图鉴、模型接口、面板', typeList: [ARGUMENT_TYPE.STRING], isRequired: false,
-      enumList: ['控制台', '设置', '存档', '图鉴', '模型接口', '面板'],
+      description: '打开哪里：控制台（不写也是）、卡设置、默认设置、模型接口、资料库、面板、存档、图鉴、备份', typeList: [ARGUMENT_TYPE.STRING], isRequired: false,
+      enumList: ['控制台', '卡设置', '默认设置', '模型接口', '资料库', '面板', '存档', '图鉴', '备份'],
     })] : [],
-    helpString: '打开 MVU 变量库管理的控制台。<code>/mvk</code> 打开控制台；<code>/mvk 存档</code> 直接看存档；<code>/mvk 面板</code> 打开变量面板。可以写进快速回复（QR）的按钮里。',
+    helpString: '打开 MVU 变量库管理的控制台或资料库。<code>/mvk</code> 打开控制台；<code>/mvk 资料库</code> 打开资料库；<code>/mvk 存档</code>、<code>/mvk 图鉴</code>、<code>/mvk 面板</code> 直接打开资料库的那一页。可以写进快速回复（QR）的按钮里。',
   }));
 }
 
@@ -1119,8 +1240,11 @@ function mountBall() {
   if (!s.enabled) { if (ball) { ball.destroy(); ball = null; } return; }
   if (ball) return;
   ball = createFloatBall({
-    document, window: globalThis, pos: s, title: '打开 MVU 控制台',
-    onOpen: () => openConsole(),
+    document, window: globalThis, pos: s, title: 'MVU 变量库管理',
+    items: [
+      { label: '控制台', icon: 'fa-sliders', onClick: () => openConsole() },
+      { label: '资料库', icon: 'fa-box-archive', onClick: () => openLibrary() },
+    ],
     onMove(pos) { Object.assign(ballSettings(), pos); saveSettings(); },
   });
 }

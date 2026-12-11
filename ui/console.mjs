@@ -10,16 +10,33 @@ function el(tag, cls, txt) {
 }
 
 /**
- * @param opts { title, tabs: [{ id, label, panel: 元素 }], onShow?(id): 切到某个页签、或打开弹窗时调用, parent? }
+ * @param opts { title, tabs: [{ id, label, panel: 元素, group? }], groups?: [{ id, label }], onShow?(id): 切到某个页签、或打开弹窗时调用, parent? }
+ *   给了 groups 时（5c）：最上面一排是分组的二选一（如「这张卡 | 通用」），下面一排只露出这一组的页签。
  * @returns {{ open(id?): void, close(): void, show(id): void, isOpen(): boolean, tab(): string, dialog }}
  */
 export function createConsoleDialog(opts) {
   const { title, tabs, onShow } = opts;
+  const groups = Array.isArray(opts.groups) && opts.groups.length ? opts.groups : null;
+  const lastOf = {}; // 每一组上次看的页签
   const dlg = el('dialog', 'mvk-con-dialog');
   dlg.setAttribute('aria-label', title);
   const root = el('section', 'mvk-console mvk-con-page');
   const head = el('header', 'mvk-con-pagehead');
   head.append(el('strong', 'mvk-con-pagetitle', title));
+  let groupRow = null;
+  const groupBtns = [];
+  if (groups) {
+    groupRow = el('div', 'mvk-con-groups');
+    groupRow.setAttribute('role', 'group');
+    groupRow.setAttribute('aria-label', '哪一组');
+    for (const g of groups) {
+      const b = el('button', 'mvk-con-group', g.label);
+      b.type = 'button';
+      b.addEventListener('click', () => show(lastOf[g.id] || (tabs.find(t => t.group === g.id) || {}).id));
+      groupBtns.push(b);
+    }
+    groupRow.append(...groupBtns);
+  }
   const tablist = el('div', 'mvk-con-tabs');
   tablist.setAttribute('role', 'tablist');
   const body = el('div', 'mvk-con-pagebody');
@@ -40,13 +57,16 @@ export function createConsoleDialog(opts) {
   }
   tablist.addEventListener('keydown', ev => {
     if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
-    const i = tabs.findIndex(t => t.id === current);
-    const n = (i + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
-    show(tabs[n].id);
-    btns[n].focus();
+    const g = tabs.find(t => t.id === current).group;
+    const same = tabs.filter(t => !groups || t.group === g); // 方向键只在这一组的页签里转
+    const i = same.findIndex(t => t.id === current);
+    const n = same[(i + (ev.key === 'ArrowRight' ? 1 : same.length - 1)) % same.length];
+    show(n.id);
+    btns[tabs.indexOf(n)].focus();
     ev.preventDefault();
   });
   tablist.append(...btns);
+  if (groupRow) head.append(groupRow);
   head.append(tablist);
   body.append(...panes);
   const closeBtn = el('button', 'mvk-dialog-close', '关闭');
@@ -60,12 +80,16 @@ export function createConsoleDialog(opts) {
   function show(id) {
     if (!tabs.some(t => t.id === id)) return;
     current = id;
+    const g = tabs.find(t => t.id === id).group;
+    if (groups) lastOf[g] = id;
     tabs.forEach((t, i) => {
       const on = t.id === id;
       btns[i].setAttribute('aria-selected', String(on));
       btns[i].tabIndex = on ? 0 : -1;
+      btns[i].hidden = !!groups && t.group !== g;
       panes[i].hidden = !on;
     });
+    groups && groups.forEach((x, i) => groupBtns[i].setAttribute('aria-pressed', String(x.id === g)));
     if (onShow) onShow(id);
   }
   let mounted = false;

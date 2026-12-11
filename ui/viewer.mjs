@@ -7,7 +7,7 @@ import {
   buildViewModel, filterItems, getSnapshot, getDexEntry, getBackupData, describeValue, REASON_LABELS,
 } from './viewer-data.mjs';
 
-const TABS = [
+const ALL_TABS = [
   { id: 'archive', label: '存档' },
   { id: 'dex', label: '图鉴' },
   { id: 'backup', label: '备份' },
@@ -101,18 +101,22 @@ export function renderNode(node, depth, ctx) {
 /**
  * 把查看页挂到 container 里。
  * @param opts { store, config, presetDex?, activeKeys? } —— 没有 MVU 变量这一项，也不需要
- * @returns {{ update(next): void, open(target): boolean, destroy(): void }}
+ *   5c 资料库用的几项：tabs（只要哪几个页签，如 ['archive', 'backup']）、showTabs（false：不画自己的页签行，由外面 setTab 切）、
+ *   title、onOutside(target)（跳到不在 tabs 里的页签时交给外面，如存档里点图鉴编号 → 资料库的「图鉴」）
+ * @returns {{ update(next): void, open(target): boolean, setTab(id): void, tab(): string, destroy(): void }}
  */
 export function mountViewer(container, opts = {}) {
-  let data = { ...opts };
-  const state = { tab: 'archive', query: '', selected: { archive: null, dex: null, backup: null }, floor: null, history: [] };
+  const { tabs: only, showTabs = true, title: titleText = '存档与图鉴', onOutside, ...rest } = opts;
+  let data = { ...rest };
+  const TABS = ALL_TABS.filter(x => !Array.isArray(only) || only.includes(x.id));
+  const state = { tab: TABS[0].id, query: '', selected: { archive: null, dex: null, backup: null }, floor: null, history: [] };
 
   const root = el('section', 'mvk-root');
-  root.setAttribute('aria-label', '存档与图鉴');
+  root.setAttribute('aria-label', titleText);
 
   const head = el('header', 'mvk-head');
   const title = el('div', 'mvk-title');
-  title.append(el('strong', 'mvk-title-main', '存档与图鉴'), el('span', 'mvk-readonly', '只读 · 不改动变量'));
+  title.append(el('strong', 'mvk-title-main', titleText), el('span', 'mvk-readonly', '只读 · 不改动变量'));
   const tablist = el('div', 'mvk-tabs');
   tablist.setAttribute('role', 'tablist');
   const switchTab = id => { state.tab = id; state.floor = null; state.history = []; render(); };
@@ -131,6 +135,7 @@ export function mountViewer(container, opts = {}) {
     switchTab(TABS[n].id); tabBtns[n].focus(); ev.preventDefault();
   });
   tablist.append(...tabBtns);
+  tablist.hidden = !showTabs;
   const search = el('input', 'mvk-search');
   search.type = 'search';
   search.placeholder = '按名字或编号查找';
@@ -155,6 +160,7 @@ export function mountViewer(container, opts = {}) {
   }
   /** 跳转：记下从哪来，方便「返回上一条」 */
   function go(target) {
+    if (!TABS.some(x => x.id === target.tab)) { if (onOutside) onOutside(target); return; }
     const from = current();
     if (from.id !== null) state.history.push({ ...from, floor: state.floor });
     state.tab = target.tab; state.selected[target.tab] = target.id; state.floor = null; state.query = ''; search.value = '';
@@ -263,7 +269,7 @@ export function mountViewer(container, opts = {}) {
   function renderDex(vm, ctx) {
     const items = filterItems(vm.dex.items, state.query);
     if (!vm.dex.total) {
-      empty(listPane, '图鉴还是空的', '这里列出角色卡作者预置的、这张卡通用的模板。游玩中自动建的具名图鉴已经在记，但还没有地方显示（放在控制台的「图鉴」页签，第 5 步的 5c）。');
+      empty(listPane, '图鉴还是空的', '这里列出角色卡作者预置的、这张卡通用的模板。游玩中自动建的具名图鉴在资料库的「图鉴」页签里看、改。');
     } else if (!items.length) empty(listPane, '没有找到', `没有名字或编号里带「${state.query}」的图鉴。`);
     let cat = null, sec = null;
     for (const it of items) {
@@ -341,10 +347,12 @@ export function mountViewer(container, opts = {}) {
     /** 从外面直接打开某个条目：open('char00057') 或 open({ tab: 'dex', id: 'dex00001' }) */
     open(target) {
       const t = typeof target === 'string' ? buildViewModel(data).links[target] : target;
-      if (!t || !TABS.some(x => x.id === t.tab)) return false;
+      if (!t || (!TABS.some(x => x.id === t.tab) && !onOutside) || !ALL_TABS.some(x => x.id === t.tab)) return false;
       go(t);
       return true;
     },
+    setTab(id) { if (TABS.some(x => x.id === id) && id !== state.tab) switchTab(id); },
+    tab: () => state.tab,
     destroy() { if (root.parentNode === container) container.replaceChildren(); },
   };
 }

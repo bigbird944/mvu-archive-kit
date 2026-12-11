@@ -549,6 +549,23 @@ export function createRuntime(host) {
     cardDex() { return guard('读取图鉴时出错', getCard); },
     saveCardDex() { return guard('保存图鉴时出错', saveCard); },
 
+    /**
+     * 资料库的图鉴页面改图鉴（§9.28.2b、§9.28.12）：fn(仓库, 配置, 这张卡通用) 在这里面改，改完存仓库；
+     * fn 返回 { ok: false } 时什么都不存；返回 { cardChanged: true } 时也存「这张卡通用」。
+     * 自动存档关着（没有配置）时只能改「这张卡通用」，仓库给一个空的、不存。返回 fn 的结果；出错返回 null。
+     */
+    editDex(fn) {
+      return guard('改图鉴时出错', () => {
+        const config = host.getConfig();
+        const s = config ? getStore() : core.createStore();
+        const r = fn(s, config, getCard()) || {};
+        if (r.ok === false) return r;
+        if (config) host.writeStore(s);
+        if (r.cardChanged) saveCard();
+        return r;
+      });
+    },
+
     /** 记事现在各有多少条（没有记事的卡返回 null） */
     notes() { flushDeleted(); return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
 
