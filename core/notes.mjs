@@ -17,7 +17,7 @@
 // 摘要按楼层编号：id = f + 写它的那一层在「原来的楼层顺序」里的号（f00042；同一层有两条时第二条是 f00042-2）。
 // 删了中间楼层以后，楼层号会变，编号不变（offset 记着已经往前挪了几层）；那几层的摘要标 gone，编号断开的地方就是删掉的那一段。
 
-import { getPath, repairStore, makeMatcher, latestOf, amendLatest } from './core.mjs';
+import { getPath, repairStore, makeMatcher, latestOf, amendLatest, isAbsent } from './core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = v => (typeof v === 'string' ? v : '');
@@ -39,6 +39,8 @@ export function repairNotes(store) {
   if (!Array.isArray(store.notes.summaries)) store.notes.summaries = [];
   if (!Array.isArray(store.notes.marks)) store.notes.marks = [];
   if (!Number.isInteger(store.notes.offset) || store.notes.offset < 0) store.notes.offset = 0;
+  // 等着写大总结的事（§9.28.5 第 4 步「交材料的两步」）：{ open: 未了结编号, name, from: 开始的楼层, to: 了结的楼层 }
+  if (!Array.isArray(store.notes.pending)) store.notes.pending = [];
   if (store.notes.summaries.some(s => isObj(s) && !s.id)) { // 旧仓库的摘要没有编号：按它所在的楼层补上
     const taken = new Set(store.notes.summaries.map(s => isObj(s) && s.id).filter(Boolean));
     for (const s of store.notes.summaries) if (isObj(s) && !s.id) { s.id = summaryId(s.floor, taken); taken.add(s.id); }
@@ -87,6 +89,9 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
     } else if (a.collection === nc.event) {
       out.events++;
       const snap = last(store.objects[nc.event] && store.objects[nc.event][a.key]);
+      // 写了大总结，对应的那件事不用再等了
+      const fromKey = snap && isObj(snap.data) ? str(snap.data.来自) : '';
+      if (fromKey) notes.pending = notes.pending.filter(p => p.open !== fromKey);
       if (snap && isObj(snap.data)) {
         // 这件事从哪一层开始：它来自某条未了结时，用那条未了结第一次出现的楼层；否则不猜
         const from = str(snap.data.来自);
@@ -103,6 +108,50 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
         }
       }
     }
+  }
+  return out;
+}
+
+/** 未了结重复时，关掉的那条 进度 写「并入 open00003」（记事规则），这种不是了结，不要大总结 */
+const MERGED_INTO = /并入\s*[A-Za-z]{2,8}\d{5}/;
+
+/**
+ * 交材料的两步，第一步：模型把一条未了结的 活跃 改成 false（= 声明「这件事了结了」），记进 notes.pending，
+ * 接下来几轮（eventAsk）在 <记事> 里要它写大总结并给出这件事从开始到了结的材料（buildNotesBlock）。
+ * 同一轮已经写了「来自」它的大总结就不记。超过 eventAsk 轮还没写的不再要（模型可能觉得不值得写）。
+ * 在 core.onUpdateEnded、collectNotes 之后调用。before = 这一层处理前的变量（看哪些未了结原来还活跃）。
+ * @returns {{ added: { open, name, from, to }[], expired: { open, name }[] }}
+ */
+export function trackClosures({ store, config, before, floor }) {
+  const out = { added: [], expired: [] };
+  const nc = config && config.notes;
+  if (!nc || !Number.isInteger(floor)) return out;
+  const notes = repairNotes(store);
+  notes.pending = notes.pending.filter(p => {
+    if (!isObj(p) || typeof p.open !== 'string') return false;
+    if (nc.eventAsk > 0 && floor - p.to <= nc.eventAsk * 2) return true;
+    out.expired.push({ open: p.open, name: str(p.name) });
+    return false;
+  });
+  const col = config.collections.find(c => c.id === nc.open);
+  if (!col || !col.presence || !(nc.eventAsk > 0)) return out;
+  const items = getPath(before, col.path);
+  if (!isObj(items)) return out;
+  const written = new Set(); // 这一层已经写了大总结的未了结
+  for (const e of Object.values(store.objects[nc.event] || {})) {
+    const s = last(e);
+    if (s && s.floor === floor && isObj(s.data) && str(s.data.来自)) written.add(s.data.来自);
+  }
+  for (const [key, item] of Object.entries(items)) {
+    if (!isObj(item) || isAbsent(col, item)) continue; // 处理前就不活跃了
+    const s = last(store.objects[col.id] && store.objects[col.id][key]);
+    if (!s || s.floor !== floor || !isAbsent(col, s.data)) continue; // 这一层没把它改成了结
+    if (MERGED_INTO.test(str(s.data.进度))) continue; // 和别的重复、并进去了，不是了结
+    if (written.has(key) || notes.pending.some(p => p.open === key)) continue;
+    const seen = store.seen && store.seen[col.id] ? store.seen[col.id][key] : undefined;
+    const p = { open: key, name: str(s.data[col.nameField]) || key, from: Number.isInteger(seen) ? seen : floor, to: floor };
+    notes.pending.push(p);
+    out.added.push(p);
   }
   return out;
 }
@@ -130,7 +179,7 @@ function entriesOf(store, id) {
  */
 export function buildNotesBlock({ store, config, text = '', sent = null, latest = '' }) {
   const nc = config && config.notes;
-  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0 };
+  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0, event: '' };
   if (!nc) return out;
   const notes = repairNotes(store);
   const name = namer(store, config);
@@ -272,12 +321,55 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
     all.slice(from).forEach((s, i) => lines.push(`${from + i < merged ? '已合并' : '未合并'}｜${sumLine(s)}`));
   }
 
+  // 三之二、该写大总结了（交材料的两步，第二步）：一次只要一件，最早了结的先写
+  const pending = notes.pending.filter(isObj);
+  if (pending.length) {
+    const p = pending[0];
+    out.event = p.open;
+    const openCol = config.collections.find(c => c.id === nc.open);
+    const openSnap = openCol ? last(store.objects[openCol.id] && store.objects[openCol.id][p.open]) : null;
+    lines.push(`【本轮请写一条大总结】未了结「${p.name}」（${p.open}）在第 ${p.to} 层有了结果。照记事规则写一条大总结，「来自」写 ${p.open}；只根据下面的材料和聊天记录写，材料里没有的不要编。${pending.length > 1 ? `（还有 ${pending.length - 1} 件等着写，之后几轮会再给材料）` : ''}`);
+    if (openSnap && isObj(openSnap.data)) lines.push(`这条未了结最后的样子｜${JSON.stringify(openSnap.data)}`);
+    const mat = eventMaterials({ store, nc, from: p.from, to: p.to, digests });
+    if (mat.digests.length) lines.push(`材料·总结（第 ${p.from}–${p.to} 层之间合并过的）：`, ...mat.digests.map(digestLine));
+    if (mat.summaries.length) lines.push(`材料·摘要（第 ${p.from}–${p.to} 层，共 ${mat.total} 条${mat.total > mat.summaries.length ? `，放了 ${mat.summaries.length} 条，没放的已经合并进上面的总结` : ''}）：`, ...mat.summaries.map(sumLine));
+  }
+
   // 四、未了结太多时提醒（未了结本身在变量里，模型看得到）
   const open = getPathSafe(store, config, nc);
   if (nc.openWarn > 0 && open > nc.openWarn) lines.push(`【提醒】未了结已经有 ${open} 条。已经了结的把 活跃 改成 false；说的是同一件事的并成一条。`);
 
   if (lines.length) out.text = `<记事>\n下面是插件整理的剧情记录，只用来保持前后一致，不要复述。\n${lines.join('\n')}\n</记事>`;
   return out;
+}
+
+/**
+ * 写大总结的材料：第 from–to 层的摘要；超过 eventMaterials 条时，被总结合并过的那几段用总结代替（先去掉已合并的，再从早的去掉）。
+ * 总结：合并的那一批摘要和这一段有重叠的都给。
+ * @returns {{ summaries: object[], digests: object[], total: number }}
+ */
+function eventMaterials({ store, nc, from, to, digests }) {
+  const notes = store.notes;
+  const all = notes.summaries;
+  const inRange = all.map((s, i) => [s, i]).filter(([s]) => isObj(s) && s.floor >= from && s.floor <= to);
+  const covered = new Set();
+  const usedDigests = [];
+  for (const d of digests) {
+    const at = notes.marks.findIndex(m => m.floor === d.snap.floor);
+    if (at < 0) continue;
+    const lo = at ? notes.marks[at - 1].count : 0;
+    const hi = notes.marks[at].count;
+    if (!inRange.some(([, i]) => i >= lo && i < hi)) continue;
+    usedDigests.push(d);
+    for (let i = lo; i < hi; i++) covered.add(i);
+  }
+  let picked = inRange;
+  const cap = nc.eventMaterials;
+  if (inRange.length > cap) {
+    const fresh = inRange.filter(([, i]) => !covered.has(i));
+    picked = fresh.slice(-cap);
+  }
+  return { summaries: picked.map(([s]) => s), digests: usedDigests, total: inRange.length };
 }
 
 /** 还活跃的未了结有几条（按仓库里「还在变量里」的那一份算） */

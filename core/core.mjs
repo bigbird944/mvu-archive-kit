@@ -327,6 +327,8 @@ export const NOTE_DEFAULTS = Object.freeze({
   recallSummaries: 20, // 提到旧对象、旧事时，最多调出几条相关的旧摘要（对象、大总结、总结各成一队轮流挑，见 core/notes.mjs）
   recallDigests: 10,   // 最多调出几条相关的旧总结（旧的大总结不限）
   openWarn: 12,        // 未了结超过几条时提醒模型清理
+  eventAsk: 3,         // 未了结了结后，接下来几轮在提示词里要模型写大总结并给材料（§9.28.5 第 4 步）；过了还没写就不再要；0 = 不要（模型当轮自己写）
+  eventMaterials: 30,  // 给大总结的材料最多几条摘要（多出来的、已经合并进总结的，用总结代替）
 });
 function normalizeNotes(raw, errors) {
   if (raw === undefined || raw === null || raw === false) return null;
@@ -434,6 +436,7 @@ export function rollback(store, floor) {
   if (isObj(store.notes)) { // 记事（core/notes.mjs）：摘要和「合并到第几条」的记号一起回退
     if (Array.isArray(store.notes.summaries)) store.notes.summaries = store.notes.summaries.filter(x => x.floor < floor);
     if (Array.isArray(store.notes.marks)) store.notes.marks = store.notes.marks.filter(x => x.floor < floor);
+    if (Array.isArray(store.notes.pending)) store.notes.pending = store.notes.pending.filter(x => isObj(x) && x.to < floor); // 等着写大总结的：在撤销范围里了结的不算了
   }
   return store;
 }
@@ -527,6 +530,7 @@ export function reconcileFloors(store, sigs, chatLength, config) {
       s.floor = map(s.floor);
     }
     if (Array.isArray(store.notes.marks)) store.notes.marks = dedupeByFloor(store.notes.marks.map(m => ({ ...m, floor: map(m.floor) })));
+    if (Array.isArray(store.notes.pending)) for (const p of store.notes.pending) if (isObj(p)) { if (isNonNegInt(p.from)) p.from = map(p.from); if (isNonNegInt(p.to)) p.to = map(p.to); }
     // 之后新摘要的编号接着原来的楼层往下排，所以编号断开的地方就是删掉的那一段
     store.notes.offset = (isNonNegInt(store.notes.offset) ? store.notes.offset : 0) + (surv.length ? maxSurv - survMap.get(maxSurv) : 0);
   }
@@ -543,7 +547,7 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   return result;
 }
 
-function isAbsent(col, item) {
+export function isAbsent(col, item) {
   if (!col.presence || !isObj(item)) return false;
   const v = item[col.presence.field];
   return col.presence.absentValues.some(a => a === v);

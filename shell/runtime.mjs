@@ -16,7 +16,7 @@
 
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget } from '../core/uid.mjs';
-import { collectNotes, buildNotesBlock, notesStatus } from '../core/notes.mjs';
+import { collectNotes, buildNotesBlock, notesStatus, trackClosures } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, DEX_HEAD } from '../core/dex.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
@@ -319,6 +319,10 @@ export function createRuntime(host) {
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
+        // 未了结这一层了结了：接下来几轮要模型写大总结并给材料（交材料的两步）
+        const closed = trackClosures({ store: s, config, before: prev, floor });
+        if (closed.added.length) host.log('info', `第 ${floor} 层：未了结 ${closed.added.map(p => `${p.name}（${p.open}）`).join('、')} 了结了，接下来几轮在提示词里要模型写大总结并给材料`);
+        if (closed.expired.length) host.log('warn', `${closed.expired.map(p => `${p.name}（${p.open}）`).join('、')} 要了几轮大总结，模型一直没写，不再要`);
         touched = [];
         host.writeStore(s);
         Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });

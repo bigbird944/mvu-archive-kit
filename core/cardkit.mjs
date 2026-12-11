@@ -102,6 +102,55 @@ export function inspectCard(card, { statData, extraEntries } = {}) {
   };
 }
 
+// ───────── 认出原生卡的记事字段（§9.28.5 第 4 步；给「核心记事三选一」的①②用） ─────────
+
+// 按字段名猜它像核心记事的哪一样，从上往下比，先比中的算：「大总结」要排在「总结」前面（里面也有「总结」两个字）；
+// 「近期事件」「event_log」这种是一条条往后加的记录，算摘要，所以摘要排在单独的「事件」前面。
+const NOTE_KINDS = [
+  ['open', /未了结|伏笔|悬念|线索|待办|未解|谜团|(^|_)open(_|s?$)|pending|thread/i],
+  ['event', /大总结|大事记|里程碑|chronicle|milestone/i],
+  ['summary', /摘要|日志|记录|近期|history|summar|(^|_)logs?$|memor|memo/i],
+  ['event', /事件|event/i],
+  ['digest', /总结|小结|纪要|回顾|recap|digest/i],
+];
+// 记事一类的「容器」：名字像、里面又是对象时，往里面找
+const NOTE_BOX = /记事|笔记|备忘|档案|notes?$|journal/i;
+export const NOTE_KIND_LABELS = Object.freeze({ summary: '摘要', digest: '总结', event: '大总结', open: '未了结' });
+
+const shapeOf = v => {
+  if (Array.isArray(v)) return v.every(x => typeof x === 'string') ? 'list' : 'array';
+  if (isObj(v)) return Object.values(v).length && Object.values(v).every(isObj) ? 'records' : 'object';
+  return typeof v === 'string' ? 'text' : 'other';
+};
+
+/**
+ * 在原生 MVU 卡的变量里找像核心记事（摘要、总结、大总结、未了结）的字段，并列出世界书里提到这个字段名的条目
+ * （①「停用原卡的相关总结字段」时，更新规则要用户自己改，插件只能把条目和字段名列出来，§9.25）。只按名字猜，由用户确认。
+ * @param statData  卡的变量（stat_data）
+ * @param entries   卡的世界书条目（内嵌的，外壳可以再加绑定的独立世界书的）
+ * @returns {{ path, key, kind: 'summary'|'digest'|'event'|'open', label, shape: 'list'|'records'|'text'|'array'|'object'|'other', mentionedIn: { ref, name, enabled }[] }[]}
+ */
+export function guessNoteFields(statData, entries = []) {
+  const out = [];
+  if (!isObj(statData)) return out;
+  const walk = (node, path, depth) => {
+    for (const [k, v] of Object.entries(node)) {
+      if (k.startsWith('$') || k.startsWith('_')) continue; // MVU 的元数据、模板
+      const p = path ? `${path}.${k}` : k;
+      const hit = NOTE_KINDS.find(([, re]) => re.test(k));
+      if (hit) { out.push({ path: p, key: k, kind: hit[0], label: NOTE_KIND_LABELS[hit[0]], shape: shapeOf(v) }); continue; }
+      if (isObj(v) && depth < 3 && (NOTE_BOX.test(k) || depth < 1)) walk(v, p, depth + 1);
+    }
+  };
+  walk(statData, '', 0);
+  const list = Array.isArray(entries) ? entries.filter(e => isObj(e) && !isOurEntry(e)) : [];
+  for (const f of out) {
+    f.mentionedIn = list.filter(e => str(e.content).includes(f.key) || str(e.content).includes(f.path))
+      .map(e => ({ ref: entryRef(e), name: str(e.comment) || (Array.isArray(e.keys) ? e.keys.join('、') : '') || '（无名条目）', enabled: e.enabled !== false && e.disable !== true }));
+  }
+  return out;
+}
+
 export const SUMMARY_MODE_LABELS = Object.freeze({
   'replace-original': '停用原卡的摘要/总结，改用本插件的',
   'keep-original': '保留原卡的摘要/总结，本插件的摘要功能不装',

@@ -2521,6 +2521,93 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   h.user = false;
 });
 
+await test('认出原生卡的记事字段：按名字猜是摘要、总结、大总结还是未了结，列出世界书里提到它的条目（§9.28.5 第 4 步）', () => {
+  const stat = {
+    世界: { 时间: '第一天', 大事记: { e1: { 名称: '开战' } }, 近期事件: ['昨天下雨'] },
+    剧情: { 剧情总结: '一段文字', 伏笔: ['钥匙的来历'] },
+    主角: { 名字: '甲', 状态: '健康' },
+    角色: { char00001: { 名字: '乙', 记录: '不该被当成记事' } },
+    记事: { 摘要: [], 未了结: {} },
+    event_log: [], $meta: { 摘要: [] }, catalog: {},
+  };
+  const entries = [
+    { id: 1, comment: '变量更新规则', content: '每轮在 世界.近期事件 末尾追加一条；结束时更新大事记。', enabled: true },
+    { id: 2, comment: '总结规则', content: '剧情总结 写一段。', enabled: false },
+    { id: 3, comment: '插件自己的', content: '摘要', extensions: { [kit.ENTRY_MARK]: 'x' } },
+  ];
+  const got = kit.guessNoteFields(stat, entries);
+  eq(got.map(f => [f.path, f.kind, f.shape]), [
+    ['世界.大事记', 'event', 'records'], ['世界.近期事件', 'summary', 'list'],
+    ['剧情.剧情总结', 'digest', 'text'], ['剧情.伏笔', 'open', 'list'],
+    ['记事.摘要', 'summary', 'list'], ['记事.未了结', 'open', 'object'], ['event_log', 'summary', 'list'],
+  ], '顶层下面一层都找；「记事」这类容器往里找；某个对象自己的字段（角色.char00001.记录）不算；$ 开头的不看；catalog 里的 log 不算；「近期事件」「event_log」算摘要');
+  eq(got.find(f => f.path === '世界.近期事件').mentionedIn, [{ ref: 'id:1', name: '变量更新规则', enabled: true }], '列出提到这个字段名的世界书条目');
+  eq(got.find(f => f.path === '剧情.剧情总结').mentionedIn.map(e => [e.name, e.enabled]), [['总结规则', false]], '停用的条目也列，标出来');
+  eq(got.find(f => f.path === '记事.摘要').mentionedIn, [], '本插件自己加的条目不算');
+  eq(kit.guessNoteFields(null), [], '没有变量：空');
+});
+
+await test('记事：大总结交材料的两步——未了结了结后下一轮要大总结并给材料；写了就不要了；并入的、同轮写了的不要；几轮不写就放弃；撤销跟着撤（§9.28.5 第 4 步）', () => {
+  const config = core.normalizeConfig(JSON.parse(readPreset('简易').adapter)).config;
+  const init = JSON.parse(readPreset('简易').initVar);
+  init.角色 = { char00001: { 名称: '艾莉娅', 活跃: true } };
+  const h = fakeHost(config, init);
+  let floor = 0;
+  const say = text => ({ type: 'insert', args: ['["记事"]["摘要"]', '-', JSON.stringify(text)], reason: 'json_patch' });
+  const set = (path, v) => ({ type: 'set', args: [path, JSON.stringify(v)], reason: 'json_patch' });
+  const round = (text, cmds = [], apply = () => {}) => {
+    h.send(++floor);
+    return h.turn(++floor, [...cmds, say(text)], s => { apply(s); s.记事.摘要.push(text); });
+  };
+  const open = (key, name) => s => { s.记事.未了结[key] = { 名称: name, 起因: '起因', 进度: '刚开头', 关键点: '没人知道', 关键对象: [], 活跃: true }; };
+  const close = (key, progress) => s => { s.记事.未了结[key].活跃 = false; s.记事.未了结[key].进度 = progress; };
+  const prompt = () => { h.user = true; h.messages = ['继续']; const t = String(h.rt.onGenerate().text || ''); h.user = false; return t; };
+  const ask = /【本轮请写一条大总结】未了结「(.+?)」（(open\d{5})）在第 (\d+) 层/;
+
+  round('灰衣人带走了账本', [{ type: 'insert', args: ['["记事"]["未了结"]', '"open00001"', '{}'], reason: 'json_patch' }], open('open00001', '账本的下落'));
+  round('艾莉娅在码头打听灰衣人');
+  round('账本在灯塔下找到了', [set('["记事"]["未了结"]["open00001"]["活跃"]', false)], close('open00001', '在灯塔下找到'));
+  eq(h.saved.notes.pending, [{ open: 'open00001', name: '账本的下落', from: 2, to: 6 }], '第 6 层把未了结改成了结：记下要写大总结，范围从它第一次出现的第 2 层到第 6 层');
+  ok(h.logs.some(l => l.includes('未了结 账本的下落（open00001） 了结了')), '日志写明');
+  const t1 = prompt();
+  eq((ask.exec(t1) || []).slice(1), ['账本的下落', 'open00001', '6'], '下一轮的 <记事> 里要模型写大总结，「来自」写它');
+  ok(t1.includes('这条未了结最后的样子｜') && t1.includes('在灯塔下找到') && /材料·摘要（第 2–6 层，共 3 条）：\n第 2 层｜灰衣人带走了账本\n第 4 层｜艾莉娅在码头打听灰衣人\n第 6 层｜账本在灯塔下找到了/.test(t1), '材料：未了结最后的样子 + 这一段的全部摘要');
+
+  const ev = { 名称: '码头账本案', 别称: [], 时间范围: '三天', 关键对象: [], 来自: 'open00001', 起因: 'a', 经过: 'b', 结果: 'c', 影响: '' };
+  round('主角把账本交了出去', [{ type: 'insert', args: ['["记事"]["大总结"]', '"新#1"', JSON.stringify(ev)], reason: 'json_patch' }], s => { s.记事.大总结.evt00001 = clone(ev); });
+  eq(h.saved.notes.pending, [], '写了「来自」它的大总结：不用再等了');
+  ok(!ask.test(prompt()), '提示词里不再要');
+
+  // 并入别的未了结：不是了结
+  round('又冒出一条重复的', [], s => { open('open00002', '账本下落之二')(s); open('open00003', '灯塔守夜人')(s); });
+  round('两条说的是一件事', [], close('open00002', '并入 open00001'));
+  eq(h.saved.notes.pending, [], '进度写「并入 open00001」的：不要大总结');
+  // 同一轮自己写了大总结：不要
+  const ev3 = { ...ev, 名称: '守夜人之谜', 来自: 'open00003' };
+  round('守夜人的秘密揭开了', [], s => { close('open00003', '揭开了')(s); s.记事.大总结.evt00002 = clone(ev3); });
+  eq(h.saved.notes.pending, [], '同一轮已经写了「来自」它的大总结：不要');
+
+  // 几轮不写就放弃
+  round('新的谜团', [], open('open00004', '沉船'));
+  round('沉船的事有了结果', [], close('open00004', '找到了沉船'));
+  const at = floor;
+  eq(h.saved.notes.pending.map(p => [p.open, p.to]), [['open00004', at]], '又一件了结');
+  round('闲聊一');
+  round('闲聊二');
+  round('闲聊三');
+  eq(h.saved.notes.pending.map(p => p.open), ['open00004'], '三轮之内还在要');
+  round('闲聊四');
+  eq(h.saved.notes.pending, [], '过了三轮还没写：不再要');
+  ok(h.logs.some(l => l.startsWith('warn:') && l.includes('沉船（open00004） 要了几轮大总结')), '日志提醒');
+
+  // 撤销（换 swipe、重新生成）：了结的那一层被撤掉，等着写的也撤
+  round('又一个谜', [], open('open00005', '信鸽'));
+  round('信鸽的事了结', [], close('open00005', '信送到了'));
+  eq(h.saved.notes.pending.length, 1, '记下了');
+  h.rt.onSwiped(floor);
+  eq(h.saved.notes.pending, [], '换 swipe 撤掉了结的那一层：不再等');
+});
+
 await test('自动存档：回复里写了变量更新、变量却没变时认得出来（更新块格式坏了，MVU 没执行）', () => {
   const config = core.normalizeConfig(JSON.parse(readPreset('仅记录').adapter)).config;
   const h = fakeHost(config, JSON.parse(readPreset('仅记录').initVar));
