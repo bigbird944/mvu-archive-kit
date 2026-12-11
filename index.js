@@ -155,6 +155,8 @@ const runtime = createRuntime({
   },
   writeCardDex: () => saveSettings(),
   getFloorText: floor => { const m = ctx().chat[floor]; return m && typeof m.mes === 'string' ? m.mes : ''; },
+  // 单独写大总结（§9.28.10）：用酒馆当前连着的模型发一次请求，不带聊天记录、不生成楼层（1.19.1 public/script.js 的 generateRaw）
+  generateRaw: ({ system, prompt }) => ctx().generateRaw({ systemPrompt: system, prompt }),
   getMessages: () => ctx().chat.slice(-10).map(m => (m && typeof m.mes === 'string' ? m.mes : '')),
   // 没被隐藏的楼层（别的隐藏脚本、/hide 会把旧楼层标成 is_system，酒馆不发它们）：推算这次会发哪些楼层用
   getVisibleFloors: () => ctx().chat.map((m, i) => (m && !m.is_system ? i : -1)).filter(i => i >= 0),

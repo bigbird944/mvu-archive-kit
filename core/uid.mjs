@@ -55,6 +55,17 @@ function usedMax(config, stat, store, prefix, floor) {
 }
 
 /**
+ * 给插件自己建的对象发一个编号（不经过更新指令；现在只有单独写的大总结用）。
+ * 和指令里的临时键一样往后排：变量、仓库里用过的、元信息.序号 里最大的再加 1。集合没有自动编号时返回 ''。
+ */
+export function nextUid({ config, stat, store, collection }) {
+  const col = config && Array.isArray(config.collections) ? config.collections.find(c => c.id === collection) : null;
+  const prefix = col && col.uid ? col.uid.prefix : '';
+  if (!prefix) return '';
+  return `${prefix}${pad(usedMax(config, isObj(stat) ? stat : {}, store, prefix) + 1)}`;
+}
+
+/**
  * 把这一轮指令里的临时键换成正式编号（会修改 commands 里的每条指令，以及 stat 里的 元信息.序号）。
  * @returns {{ assigned: { temp, uid, collection }[], dangling: string[] }}
  *   dangling = 出现了、但没有任何一条指令在编号集合里新建它的临时键（原样留着，由外壳记日志）

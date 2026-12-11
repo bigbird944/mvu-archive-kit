@@ -327,7 +327,7 @@ export const NOTE_DEFAULTS = Object.freeze({
   recallSummaries: 20, // 提到旧对象、旧事时，最多调出几条相关的旧摘要（对象、大总结、总结各成一队轮流挑，见 core/notes.mjs）
   recallDigests: 10,   // 最多调出几条相关的旧总结（旧的大总结不限）
   openWarn: 12,        // 未了结超过几条时提醒模型清理
-  eventAsk: 3,         // 未了结了结后，接下来几轮在提示词里要模型写大总结并给材料（§9.28.5 第 4 步）；过了还没写就不再要；0 = 不要（模型当轮自己写）
+  eventAsk: 3,         // 未了结了结后，插件单独调用一次模型写大总结（§9.28.10）；失败（没回、回的不是 JSON）最多试几次；0 = 不单独写
   eventMaterials: 30,  // 给大总结的材料最多几条摘要（多出来的、已经合并进总结的，用总结代替）
 });
 function normalizeNotes(raw, errors) {
@@ -574,6 +574,17 @@ function saveSnapshot(store, config, col, key, data, floor, reason) {
   } else if (!entry.name) entry.name = key;
   // 轨迹上记一个节点：live（还在变量里时的变化）只记改了哪几项；离场、删除、投递口这些关键时刻存整份
   return recordNode(entry, { floor, reason, data, forceFull: reason !== 'live', checkpointEvery: config.checkpointEvery });
+}
+
+/**
+ * 插件自己往仓库里记一个对象（不经过变量）：现在只有单独一轮写出来的大总结用（§9.28.10）。
+ * 和投递口收进来的一样存整份；记在哪一层，回退到那一层之前时就跟着撤。
+ */
+export function recordObject(store, config, collection, key, data, floor, reason = 'inbox') {
+  const col = config && Array.isArray(config.collections) ? config.collections.find(c => c.id === collection) : null;
+  if (!col || !isNonNegInt(floor)) return false;
+  repairStore(store);
+  return saveSnapshot(store, config, col, key, data, floor, reason);
 }
 
 /** 这个对象现在是不是只剩一个「桩」（真正的数据在仓库里） */

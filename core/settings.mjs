@@ -110,6 +110,7 @@ export const SETTING_NOTES = Object.freeze({
       ['showEvents', '固定放最新几条大总结（简版）'],
       ['recallSummaries', '提到旧对象、旧事时最多调出几条旧摘要'],
       ['recallDigests', '提到旧内容时最多调出几条旧总结'],
+      ['eventAsk', '一条未了结了结后，插件单独调用一次模型写大总结（用酒馆当前连着的模型，不生成楼层）；没写成最多试几次，填 0 就不写大总结'],
     ],
   },
   hide: {

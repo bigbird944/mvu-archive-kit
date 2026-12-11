@@ -4,7 +4,9 @@
 //
 //   摘要   每轮一条，记细节（选择、原话、暗语、伏笔、得失）。变量里是一个列表，只当投递口；收走时插件给它贴上这一轮动过的对象的编号。
 //   总结   没合并的摘要满 mergeAt 条时，插件在提示词里要求模型合并，并给出材料。记走向和变化。
-//   大总结 一件事了结时写。固定只放名称、关键对象、起因、结果、影响；提到事件名字时放全文。
+//   大总结 一件跨几轮的事了结时写。固定只放名称、关键对象、起因、结果、影响；提到事件名字时放全文。
+//          由插件单独调用一次模型来写（§9.28.10）：未了结改成不活跃 = 这件事了结了，插件把那一段的摘要、总结当材料交给模型，
+//          写出来的直接记进仓库（记在了结的那一层），不经过变量。正文、变量更新那两次请求不再写大总结。
 //
 // 放进提示词的内容：
 //   固定：较早的摘要（跳过这次发给模型的那些楼层上的，再往前 showSummaries 条；不知道发了哪些楼层时跳过最近 skipRecent 条）
@@ -17,7 +19,8 @@
 // 摘要按楼层编号：id = f + 写它的那一层在「原来的楼层顺序」里的号（f00042；同一层有两条时第二条是 f00042-2）。
 // 删了中间楼层以后，楼层号会变，编号不变（offset 记着已经往前挪了几层）；那几层的摘要标 gone，编号断开的地方就是删掉的那一段。
 
-import { getPath, repairStore, makeMatcher, latestOf, amendLatest, isAbsent } from './core.mjs';
+import { getPath, repairStore, makeMatcher, latestOf, amendLatest, isAbsent, recordObject, stripNonStory } from './core.mjs';
+import { nextUid } from './uid.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = v => (typeof v === 'string' ? v : '');
@@ -96,19 +99,25 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
         // 这件事从哪一层开始：它来自某条未了结时，用那条未了结第一次出现的楼层；否则不猜
         const from = str(snap.data.来自);
         const seen = from && store.seen && store.seen[nc.open] ? store.seen[nc.open][from] : undefined;
-        const start = Number.isInteger(seen) ? seen : null;
-        if (start !== null) {
-          const data = JSON.parse(JSON.stringify(snap.data));
-          const key = new Set(list(data.关键对象));
-          const related = new Set();
-          for (const s of notes.summaries) if (s.floor >= start) for (const u of s.uids || []) if (!key.has(u) && u !== a.key && u !== from) related.add(u);
-          data.关联对象 = Array.from(new Set([...list(data.关联对象), ...related]));
-          data.起止 = [start, floor];
-          amendLatest(store, nc.event, a.key, data); // 改的是存档轨迹上这一层的节点，head 跟着一起换
-        }
+        if (Number.isInteger(seen)) amendLatest(store, nc.event, a.key, fillEvent(store, nc, a.key, snap.data, seen, floor)); // 改的是存档轨迹上这一层的节点，head 跟着一起换
       }
     }
   }
+  return out;
+}
+
+/**
+ * 给大总结补上插件算的两项（返回新对象）：起止 = [开始的楼层, 了结的楼层]；
+ * 关联对象 = 这一段的摘要贴过的编号（关键对象、它自己、它来自的未了结除外），和模型写的合在一起。
+ */
+function fillEvent(store, nc, key, data, start, end) {
+  const out = JSON.parse(JSON.stringify(data));
+  const from = str(out.来自);
+  const keys = new Set(list(out.关键对象));
+  const related = new Set();
+  for (const s of store.notes.summaries) if (s.floor >= start && s.floor <= end) for (const u of s.uids || []) if (!keys.has(u) && u !== key && u !== from) related.add(u);
+  out.关联对象 = Array.from(new Set([...list(out.关联对象), ...related]));
+  out.起止 = [start, end];
   return out;
 }
 
@@ -116,23 +125,19 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
 const MERGED_INTO = /并入\s*[A-Za-z]{2,8}\d{5}/;
 
 /**
- * 交材料的两步，第一步：模型把一条未了结的 活跃 改成 false（= 声明「这件事了结了」），记进 notes.pending，
- * 接下来几轮（eventAsk）在 <记事> 里要它写大总结并给出这件事从开始到了结的材料（buildNotesBlock）。
- * 同一轮已经写了「来自」它的大总结就不记。超过 eventAsk 轮还没写的不再要（模型可能觉得不值得写）。
+ * 认出「一件事了结了」：模型把一条未了结的 活跃 改成 false，记进 notes.pending（{ open, name, from, to, tries }），
+ * 外壳接着单独调用一次模型写大总结（buildEventRequest → parseEventReply → recordEvent，§9.28.10）。
+ * 同一轮已经写了「来自」它的大总结（老规则的卡，模型照旧当轮写）就不记。eventAsk 为 0 时不记。
+ * 只认「处理前还活跃」的：同一轮新建又关掉的是一轮就完的小事，摘要里记着就够了（驾驶员 12-11 定）。
  * 在 core.onUpdateEnded、collectNotes 之后调用。before = 这一层处理前的变量（看哪些未了结原来还活跃）。
- * @returns {{ added: { open, name, from, to }[], expired: { open, name }[] }}
+ * @returns {{ added: { open, name, from, to }[] }}
  */
 export function trackClosures({ store, config, before, floor }) {
-  const out = { added: [], expired: [] };
+  const out = { added: [] };
   const nc = config && config.notes;
   if (!nc || !Number.isInteger(floor)) return out;
   const notes = repairNotes(store);
-  notes.pending = notes.pending.filter(p => {
-    if (!isObj(p) || typeof p.open !== 'string') return false;
-    if (nc.eventAsk > 0 && floor - p.to <= nc.eventAsk * 2) return true;
-    out.expired.push({ open: p.open, name: str(p.name) });
-    return false;
-  });
+  notes.pending = notes.pending.filter(p => isObj(p) && typeof p.open === 'string');
   const col = config.collections.find(c => c.id === nc.open);
   if (!col || !col.presence || !(nc.eventAsk > 0)) return out;
   const items = getPath(before, col.path);
@@ -149,7 +154,7 @@ export function trackClosures({ store, config, before, floor }) {
     if (MERGED_INTO.test(str(s.data.进度))) continue; // 和别的重复、并进去了，不是了结
     if (written.has(key) || notes.pending.some(p => p.open === key)) continue;
     const seen = store.seen && store.seen[col.id] ? store.seen[col.id][key] : undefined;
-    const p = { open: key, name: str(s.data[col.nameField]) || key, from: Number.isInteger(seen) ? seen : floor, to: floor };
+    const p = { open: key, name: str(s.data[col.nameField]) || key, from: Number.isInteger(seen) ? seen : floor, to: floor, tries: 0 };
     notes.pending.push(p);
     out.added.push(p);
   }
@@ -179,7 +184,7 @@ function entriesOf(store, id) {
  */
 export function buildNotesBlock({ store, config, text = '', sent = null, latest = '' }) {
   const nc = config && config.notes;
-  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0, event: '' };
+  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0 };
   if (!nc) return out;
   const notes = repairNotes(store);
   const name = namer(store, config);
@@ -321,19 +326,7 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
     all.slice(from).forEach((s, i) => lines.push(`${from + i < merged ? '已合并' : '未合并'}｜${sumLine(s)}`));
   }
 
-  // 三之二、该写大总结了（交材料的两步，第二步）：一次只要一件，最早了结的先写
-  const pending = notes.pending.filter(isObj);
-  if (pending.length) {
-    const p = pending[0];
-    out.event = p.open;
-    const openCol = config.collections.find(c => c.id === nc.open);
-    const openSnap = openCol ? last(store.objects[openCol.id] && store.objects[openCol.id][p.open]) : null;
-    lines.push(`【本轮请写一条大总结】未了结「${p.name}」（${p.open}）在第 ${p.to} 层有了结果。照记事规则写一条大总结，「来自」写 ${p.open}；只根据下面的材料和聊天记录写，材料里没有的不要编。${pending.length > 1 ? `（还有 ${pending.length - 1} 件等着写，之后几轮会再给材料）` : ''}`);
-    if (openSnap && isObj(openSnap.data)) lines.push(`这条未了结最后的样子｜${JSON.stringify(openSnap.data)}`);
-    const mat = eventMaterials({ store, nc, from: p.from, to: p.to, digests });
-    if (mat.digests.length) lines.push(`材料·总结（第 ${p.from}–${p.to} 层之间合并过的）：`, ...mat.digests.map(digestLine));
-    if (mat.summaries.length) lines.push(`材料·摘要（第 ${p.from}–${p.to} 层，共 ${mat.total} 条${mat.total > mat.summaries.length ? `，放了 ${mat.summaries.length} 条，没放的已经合并进上面的总结` : ''}）：`, ...mat.summaries.map(sumLine));
-  }
+  // 大总结不在这里要：插件单独调用一次模型写（buildEventRequest，§9.28.10）
 
   // 四、未了结太多时提醒（未了结本身在变量里，模型看得到）
   const open = getPathSafe(store, config, nc);
@@ -370,6 +363,112 @@ function eventMaterials({ store, nc, from, to, digests }) {
     picked = fresh.slice(-cap);
   }
   return { summaries: picked.map(([s]) => s), digests: usedDigests, total: inRange.length };
+}
+
+// ───────── 单独一轮写大总结（§9.28.10，驾驶员 12-11 定） ─────────
+// 实机发现模型不肯分两轮写（关未了结的同一轮就写了大总结），所以大总结从正文、变量更新里拿出来：
+// 未了结了结后，插件单独发一次请求（不生成楼层、不走 MVU），只做这一件事，写出来的直接记进仓库。
+// 大总结说的是「第 N 层到第 M 层」的一件事，本来就不属于哪一层的变量，所以不写回变量（§9.20「都能追溯到某一层的变量」的例外）。
+
+export const EVENT_SYSTEM = [
+  '你是剧情记录员。用户会给你角色扮演里一件刚了结的事的材料，你照模板写一条「大总结」：这件事从开始到了结的完整经过。',
+  '只输出一个 JSON 对象，不要输出别的文字，不要用代码块包起来。模板：',
+  '{"名称": "事件的正式名称", "别称": ["剧情里对这件事的其他叫法、代称"], "时间范围": "剧情里的时间，从何时到何时（例如「初五午后至初十早晨」），不要写楼层号", "关键对象": ["这件事特有的对象的编号：对手、地点、物品、任务。天天在场的同伴不要写"], "起因": "100 字以内", "经过": "350 字以内，只写关键转折，不重讲过程", "结果": "150 字以内，怎么收场，各方得失", "影响": "150 字以内，只写已经定下来的变化，还悬着的后果不要写"}',
+  '要求：只根据材料写，材料里没有的不要编；只写已经发生的事实，不写评价、感想、猜测和预测。关键对象只能用「对象表」里有的编号。',
+].join('\n');
+
+/** 等着写大总结的里面，下一件该写哪件（最早了结的先写）；没有返回 null */
+export function nextPendingEvent(store) {
+  const notes = repairNotes(store);
+  return notes.pending.find(p => isObj(p) && typeof p.open === 'string') || null;
+}
+
+/**
+ * 拼单独写大总结的那次请求。
+ * @param p          notes.pending 里的一件
+ * @param floorText  了结那一层的消息原文（外壳取；思维链、变量更新块会去掉）
+ * @returns {{ system: string, prompt: string }}
+ */
+export function buildEventRequest({ store, config, pending: p, floorText = '' }) {
+  const nc = config.notes;
+  repairNotes(store);
+  const name = namer(store, config);
+  const digests = entriesOf(store, nc.digest);
+  const sumLine = s => (s.gone ? `第 ${s.floor} 层附近（楼层已删除）｜${s.text}` : `第 ${s.floor} 层｜${s.text}`);
+  const digestLine = d => `${str(d.snap.data.名称) || d.key}｜${str(d.snap.data.时间范围) ? `${d.snap.data.时间范围}：` : ''}${str(d.snap.data.内容)}`;
+  const openCol = config.collections.find(c => c.id === nc.open);
+  const openSnap = openCol ? last(store.objects[openCol.id] && store.objects[openCol.id][p.open]) : null;
+  const mat = eventMaterials({ store, nc, from: p.from, to: p.to, digests });
+  // 对象表：这条未了结的关键对象、材料里的摘要贴过的编号，写上名字，模型填关键对象时照着用
+  const ids = new Set(openSnap && isObj(openSnap.data) ? list(openSnap.data.关键对象) : []);
+  for (const s of mat.summaries) for (const u of s.uids || []) ids.add(u);
+  const table = [...ids].filter(u => u !== p.open).map(name);
+  const lines = [`【这件事】未了结「${p.name}」（${p.open}）从第 ${p.from} 层开始，在第 ${p.to} 层了结。`];
+  if (openSnap && isObj(openSnap.data)) lines.push('', '【这条未了结最后的样子】', JSON.stringify(openSnap.data));
+  if (mat.digests.length) lines.push('', `【材料·总结】（合并过第 ${p.from}–${p.to} 层这一段的）`, ...mat.digests.map(digestLine));
+  if (mat.summaries.length) lines.push('', `【材料·摘要】（第 ${p.from}–${p.to} 层，共 ${mat.total} 条${mat.total > mat.summaries.length ? `，这里放了 ${mat.summaries.length} 条，没放的已经合并进上面的总结` : ''}）`, ...mat.summaries.map(sumLine));
+  const body = stripNonStory(String(floorText || ''));
+  if (body) lines.push('', '【了结那一层的正文】', body);
+  if (table.length) lines.push('', '【对象表】（关键对象只能用这里的编号）', table.join('、'));
+  lines.push('', '照模板写这件事的大总结，只输出 JSON。');
+  return { system: EVENT_SYSTEM, prompt: lines.join('\n') };
+}
+
+const EVENT_TEXT = ['名称', '时间范围', '起因', '经过', '结果', '影响'];
+const EVENT_LIST = ['别称', '关键对象'];
+
+/**
+ * 读模型回的大总结：认 JSON 对象（允许包在代码块里、前后有别的字）；没有名称算失败。只留模板里的字段。
+ * @returns {object|null}
+ */
+export function parseEventReply(text) {
+  const t = String(text || '');
+  const a = t.indexOf('{');
+  const b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  let raw;
+  try { raw = JSON.parse(t.slice(a, b + 1)); } catch { return null; }
+  if (!isObj(raw) || !str(raw.名称).trim()) return null;
+  const out = {};
+  for (const k of EVENT_TEXT) out[k] = str(raw[k]).trim();
+  for (const k of EVENT_LIST) out[k] = list(raw[k]).map(x => x.trim()).filter(Boolean);
+  return out;
+}
+
+/**
+ * 把写好的大总结记进仓库：发编号，来自 = 那条未了结，补起止（了结那一层为止）和关联对象，记在了结的那一层，从等着写的里去掉。
+ * 发请求期间这件事被撤销了（换 swipe、重新生成、删楼撤到了结那一层之前），就不记。
+ * @param stat  此刻的变量（发编号时也看变量里用过的号；不给就只看仓库）
+ * @returns {{ ok: boolean, key?: string, name?: string, reason?: string }}
+ */
+export function recordEvent({ store, config, pending: p, data, stat }) {
+  const nc = config && config.notes;
+  if (!nc || !isObj(p) || !isObj(data)) return { ok: false, reason: '参数不对' };
+  const notes = repairNotes(store);
+  const at = notes.pending.findIndex(x => isObj(x) && x.open === p.open && x.to === p.to);
+  if (at < 0) return { ok: false, reason: '这件事已经撤销或写过了' };
+  const key = nextUid({ config, stat, store, collection: nc.event });
+  if (!key) return { ok: false, reason: `「${nc.event}」没有自动编号` };
+  const known = new Set();
+  for (const col of config.collections) for (const k of Object.keys(store.objects[col.id] || {})) known.add(k);
+  const clean = { ...data, 关键对象: list(data.关键对象).filter(u => known.has(u)), 来自: p.open };
+  if (!recordObject(store, config, nc.event, key, fillEvent(store, nc, key, clean, p.from, p.to), p.to)) return { ok: false, reason: `没有「${nc.event}」这个集合` };
+  notes.pending.splice(at, 1);
+  return { ok: true, key, name: clean.名称 };
+}
+
+/**
+ * 这次没写成（请求出错、回的不是 JSON）：记一次失败；试满 eventAsk 次就不再写，从等着写的里去掉。
+ * @returns {{ dropped: boolean, tries: number }}
+ */
+export function failEvent({ store, config, pending: p }) {
+  const notes = repairNotes(store);
+  const x = notes.pending.find(y => isObj(y) && y.open === p.open && y.to === p.to);
+  if (!x) return { dropped: false, tries: 0 };
+  x.tries = (Number.isInteger(x.tries) ? x.tries : 0) + 1;
+  const limit = config && config.notes ? config.notes.eventAsk : 0;
+  if (x.tries >= limit) { notes.pending = notes.pending.filter(y => y !== x); return { dropped: true, tries: x.tries }; }
+  return { dropped: false, tries: x.tries };
 }
 
 /** 还活跃的未了结有几条（按仓库里「还在变量里」的那一份算） */

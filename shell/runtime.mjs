@@ -16,7 +16,7 @@
 
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget } from '../core/uid.mjs';
-import { collectNotes, buildNotesBlock, notesStatus, trackClosures } from '../core/notes.mjs';
+import { collectNotes, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, DEX_HEAD } from '../core/dex.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
@@ -134,6 +134,7 @@ export function createRuntime(host) {
   // MVU 这一次是不是在重跑旧楼层：「指令解析完」时按它带来的那段文字认出来，「变量更新结束」时用掉。两个事件在 MVU 的同一次更新里先后发出
   // （MagVarUpdate@571f5d6 bundle.js：同一个函数里先 COMMAND_PARSED 后 VARIABLE_UPDATE_ENDED）。{ floor, old }；没有就是 null
   let processing = null;
+  let eventsBusy = false; // 单独写大总结的请求正在跑（writeEvents）
   let card = null; // 这张卡通用的图鉴（换卡、换聊天时重新读）
   const getCard = () => {
     if (!card) card = repairCardDex(typeof host.readCardDex === 'function' ? host.readCardDex() : {});
@@ -319,10 +320,9 @@ export function createRuntime(host) {
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
-        // 未了结这一层了结了：接下来几轮要模型写大总结并给材料（交材料的两步）
+        // 未了结这一层了结了：等这一层处理完，单独调用一次模型写大总结（§9.28.10）
         const closed = trackClosures({ store: s, config, before: prev, floor });
-        if (closed.added.length) host.log('info', `第 ${floor} 层：未了结 ${closed.added.map(p => `${p.name}（${p.open}）`).join('、')} 了结了，接下来几轮在提示词里要模型写大总结并给材料`);
-        if (closed.expired.length) host.log('warn', `${closed.expired.map(p => `${p.name}（${p.open}）`).join('、')} 要了几轮大总结，模型一直没写，不再要`);
+        if (closed.added.length) host.log('info', `第 ${floor} 层：未了结 ${closed.added.map(p => `${p.name}（${p.open}）`).join('、')} 了结了，接下来单独调用一次模型写大总结`);
         touched = [];
         host.writeStore(s);
         Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
@@ -331,7 +331,53 @@ export function createRuntime(host) {
         return { stale, floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, user: isUser };
       });
       if (res && res.user) guard('准备存档资料时出错', () => buildPrompt(variables.stat_data));
+      if (res && !res.stale) api.writeEvents();
       return res;
+    },
+
+    /**
+     * 单独写大总结（§9.28.10）：有等着写的就一件一件发请求，写好的记进仓库。在后台跑、不挡变量更新；同时只跑一份。
+     * 失败的记一次，下一次变量更新结束时再试，试满 eventAsk 次放弃。外壳没给 host.generateRaw 时什么都不做。
+     * 请求回来时聊天换了（仓库不是同一份）就不记；这件事被撤销了（换 swipe 等）recordEvent 自己会认出来。
+     * @returns {Promise<{ written: { key, name, open }[], failed: { open, dropped }[] }>}
+     */
+    async writeEvents() {
+      const done = { written: [], failed: [] };
+      if (eventsBusy || typeof host.generateRaw !== 'function') return done;
+      eventsBusy = true;
+      try {
+        for (;;) {
+          const config = host.getConfig();
+          if (!config || !config.notes || !(config.notes.eventAsk > 0)) break;
+          const s = getStore();
+          const p = nextPendingEvent(s);
+          if (!p) break;
+          const ask = buildEventRequest({ store: s, config, pending: p, floorText: typeof host.getFloorText === 'function' ? host.getFloorText(p.to) : '' });
+          host.log('info', `单独写大总结：${p.name}（${p.open}，第 ${p.from}–${p.to} 层）`);
+          let reply = '';
+          let error = '';
+          try { reply = String(await host.generateRaw(ask) || ''); } catch (e) { error = e && e.message ? e.message : String(e); }
+          if (store !== s) break; // 换了聊天
+          const data = error ? null : parseEventReply(reply);
+          const r = data ? recordEvent({ store: s, config, pending: p, data, stat: host.getStat ? host.getStat() : null }) : null;
+          if (r && r.ok) {
+            host.writeStore(s);
+            done.written.push({ key: r.key, name: r.name, open: p.open });
+            host.log('info', `大总结写好了：${r.name}（${r.key}，来自 ${p.open}）`);
+            continue;
+          }
+          if (r && !r.ok && !s.notes.pending.includes(p)) { host.log('info', `${p.name}（${p.open}）的大总结回来时，这件事已经撤销了，不记`); continue; }
+          if (r && !r.ok) error = r.reason;
+          const f = failEvent({ store: s, config, pending: p });
+          host.writeStore(s);
+          done.failed.push({ open: p.open, dropped: f.dropped });
+          host.log('warn', `${p.name}（${p.open}）的大总结没写成（${error || '回的不是大总结的 JSON'}），${f.dropped ? `试了 ${f.tries} 次，不再写` : '下一次变量更新后再试'}`);
+          break;
+        }
+      } catch (e) {
+        try { host.log('error', `单独写大总结时出错：${e && e.message ? e.message : e}`, e); } catch { /* 记日志也失败就算了 */ }
+      } finally { eventsBusy = false; }
+      return done;
     },
 
     /**
