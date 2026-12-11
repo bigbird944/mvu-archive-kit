@@ -308,6 +308,7 @@ export function createRuntime(host) {
         const dx = dexOnUpdate({ store: s, config, stat, floor, card: getCard() });
         if (dx.cardChanged) saveCard();
         if (dx.created.length) host.log('info', `第 ${floor} 层：新建具名图鉴 ${dx.created.map(c => `${c.collection}/${c.key}${c.template ? `（参考 ${c.template}）` : ''}`).join('，')}`);
+        if (dx.restored && dx.restored.length) host.log('info', `第 ${floor} 层重新处理：接回玩家改过的具名图鉴 ${dx.restored.map(c => `${c.collection}/${c.key}`).join('，')}`);
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });

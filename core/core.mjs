@@ -20,6 +20,8 @@ export const DEFAULTS = Object.freeze({
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+/** dexMatch 默认在名称字段之外再看的字段（§9.28.3 比模板） */
+export const DEX_MATCH_EXTRA = ['身份', '类型', '类别'];
 const isNonNegInt = v => Number.isInteger(v) && v >= 0;
 const UID_LIKE = /^[A-Za-z]{2,}[-_]?\d{3,}$/; // 形如 char00057 的编号，扫描时总是可以按编号命中
 /** 备份里放摘要的那一栏的名字（摘要没有对象编号，按楼层编号 id 合并） */
@@ -160,9 +162,9 @@ export function normalizeConfig(raw) {
       else stubFields = Array.from(new Set([presence.field, ...c.stubFields]));
     }
     // 图鉴（规格书 §9.28）：dexNamed = 这个集合的对象第一次出现时建具名图鉴（默认：有自动编号、不是投递口的集合）；
-    // dexMatch = 拿哪几个字段去和模板的名字比（默认名称字段）；commonField = 「常见对象」栏（地点、情报这类，填模板编号或名字）
+    // dexMatch = 拿哪几个字段去和模板的名字比（默认名称字段 + 身份、类型、类别，对象里没有的字段不管）；commonField = 「常见对象」栏（地点、情报这类，填模板编号或名字）
     const nameField = str(c.nameField, `${at}.nameField`, false);
-    let dexMatch = nameField ? [nameField] : [];
+    let dexMatch = Array.from(new Set([...(nameField ? [nameField] : []), ...DEX_MATCH_EXTRA]));
     if (c.dexMatch !== undefined && c.dexMatch !== null) {
       if (!Array.isArray(c.dexMatch) || c.dexMatch.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.dexMatch 应为字段名数组`);
       else dexMatch = c.dexMatch.slice();
@@ -367,6 +369,7 @@ export function repairStore(store) {
   if (!Array.isArray(s.log)) s.log = [];
   if (!isObj(s.dex)) s.dex = {}; // 这段聊天的模板图鉴：{ dex00001: { name, keywords[], collection, data, hints, source, from[] } }（规格书 §9.28）
   if (!isObj(s.named)) s.named = {}; // 具名图鉴的记录：{ 集合id: { 键: { floor, template, refreshed, edited } } }；内容默认就是存档的第一个节点（core/dex.mjs）
+  if (!isObj(s.namedStash)) s.namedStash = {}; // 回退时暂存玩家改过、刷新过的具名（多一个 name），同一层重新处理后同名对象再出现就接回去
   if (!isObj(s.stubs)) s.stubs = {}; // 留桩：{ 集合id: { 键: 留桩时的楼层 } }
   if (!isObj(s.seen)) s.seen = {};   // { 集合id: { 键: 第一次见到它的楼层 } }
   if (!isObj(s.floorSigs)) s.floorSigs = {}; // { 楼层: 那一层消息的标识 }：删了中间楼层时靠它认出删的是哪几层（reconcileFloors）
@@ -386,6 +389,24 @@ function addLog(store, floor, level, message) {
  */
 export function rollback(store, floor) {
   repairStore(store);
+  // 具名：对象第一次出现的那一层被撤销，具名跟着没了；手动刷新的那一次在撤销范围里，就只撤刷新（玩家改过的内容不跟楼层走，留着）。
+  // 玩家改过、刷新过的具名先放进 namedStash（连同名字；要在下面截断存档前读名字）：同一层重新处理（重新生成、换 swipe、
+  // 再处理一次变量）时同名对象又出现，就接回去（core/dex.mjs 的 dexOnUpdate）
+  for (const [colId, t] of Object.entries(store.named)) {
+    if (!isObj(t)) { delete store.named[colId]; continue; }
+    for (const [key, m] of Object.entries(t)) {
+      if (!isObj(m) || (isNonNegInt(m.floor) && m.floor >= floor)) {
+        if (isObj(m) && (isObj(m.edited) || isObj(m.refreshed))) {
+          const entry = store.objects[colId] && store.objects[colId][key];
+          (store.namedStash[colId] ||= {})[key] = { ...clone(m), name: (isObj(entry) && entry.name) || '' };
+        }
+        delete t[key];
+        continue;
+      }
+      if (isObj(m.refreshed) && isNonNegInt(m.refreshed.floor) && m.refreshed.floor >= floor) m.refreshed = null;
+    }
+    if (!Object.keys(t).length) delete store.named[colId];
+  }
   for (const [colId, entries] of Object.entries(store.objects)) {
     for (const [key, entry] of Object.entries(entries)) {
       if (!isObj(entry) || !truncateEntry(entry, floor)) delete entries[key]; // 丢掉这一层及以后的节点，从整份存底重算最新的一份
@@ -404,15 +425,6 @@ export function rollback(store, floor) {
   }
   for (const [id, entry] of Object.entries(store.dex)) {
     if (isObj(entry) && Number.isInteger(entry.floor) && entry.floor >= floor) delete store.dex[id];
-  }
-  // 具名：对象第一次出现的那一层被撤销，具名跟着没了；手动刷新的那一次在撤销范围里，就只撤刷新（玩家改过的内容不跟楼层走，留着）
-  for (const [colId, t] of Object.entries(store.named)) {
-    if (!isObj(t)) { delete store.named[colId]; continue; }
-    for (const [key, m] of Object.entries(t)) {
-      if (!isObj(m) || (isNonNegInt(m.floor) && m.floor >= floor)) { delete t[key]; continue; }
-      if (isObj(m.refreshed) && isNonNegInt(m.refreshed.floor) && m.refreshed.floor >= floor) m.refreshed = null;
-    }
-    if (!Object.keys(t).length) delete store.named[colId];
   }
   for (const [colId, t] of Object.entries(store.seen)) {
     for (const [key, since] of Object.entries(t)) if (since >= floor) delete t[key];
@@ -501,7 +513,7 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   store.backups = dedupeByFloor(store.backups.map(b => ({ ...b, floor: map(b.floor) })));
   for (const l of store.log) if (isObj(l) && isNonNegInt(l.floor)) l.floor = map(l.floor);
   for (const e of Object.values(store.dex)) if (isObj(e) && isNonNegInt(e.floor)) e.floor = map(e.floor);
-  for (const t of Object.values(store.named)) if (isObj(t)) for (const m of Object.values(t)) {
+  for (const t of [...Object.values(store.named), ...Object.values(store.namedStash || {})]) if (isObj(t)) for (const m of Object.values(t)) {
     if (!isObj(m)) continue;
     if (isNonNegInt(m.floor)) m.floor = map(m.floor);
     if (isObj(m.refreshed) && isNonNegInt(m.refreshed.floor)) m.refreshed.floor = map(m.refreshed.floor);

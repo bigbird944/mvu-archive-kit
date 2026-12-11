@@ -112,7 +112,8 @@ const aliasesOf = (col, data) => {
  * 变量更新结束后（存档之后）：这一层第一次出现的对象，建具名图鉴（§9.28.2「对象第一次出现时插件自动建」）。
  * 「第一次出现」看存档的 seen（第一次见到它的楼层 = 这一层）。内容不另存（就是存档的第一个节点），只记楼层和参考的模板。
  * 存放范围是「这张卡通用」时，再按名字复制一份完整内容到 card（同名的已经有了就不动：那是它更早登场时的样子）。
- * @returns {{ created: { collection, key, template }[], cardChanged: boolean }}
+ * 同一层重新处理时（core 的 rollback 先撤掉这一层），玩家改过、刷新过的具名从 store.namedStash 按名字接回，不算新建。
+ * @returns {{ created: { collection, key, template }[], restored?: { collection, key }[], cardChanged: boolean }}
  */
 export function dexOnUpdate({ store, config, stat, floor, card }) {
   const out = { created: [], cardChanged: false };
@@ -128,18 +129,39 @@ export function dexOnUpdate({ store, config, stat, floor, card }) {
       if (seen[key] !== floor) continue;
       const metas = (store.named[col.id] ||= {});
       if (metas[key]) continue;
+      // 同一层重新处理：撤销前玩家改过、刷新过的具名在 namedStash 里，同名的接回去（先认同一个编号，再认同名）
+      const stash = isObj(store.namedStash) && isObj(store.namedStash[col.id]) ? store.namedStash[col.id] : null;
+      const name = nameOf(col, item, key);
+      if (stash) {
+        const fits = k => isObj(stash[k]) && stash[k].floor === floor && stash[k].name === name;
+        const sk = fits(key) ? key : Object.keys(stash).find(fits);
+        if (sk) {
+          const { name: _n, ...kept } = stash[sk];
+          metas[key] = kept;
+          delete stash[sk];
+          out.restored = (out.restored || []).concat({ collection: col.id, key });
+          continue;
+        }
+      }
       const template = matchTemplate({ col, item, templates });
       metas[key] = { floor, template, refreshed: null, edited: null };
       out.created.push({ collection: col.id, key, template });
       if (config.dex.scope === 'card' && card) {
         repairCardDex(card);
-        const name = nameOf(col, item, key);
         const bag = (card.named[col.id] ||= {});
         if (!bag[name]) {
           bag[name] = { name, aliases: aliasesOf(col, item), data: clone(item), template, from: { key, floor } };
           out.cardChanged = true;
         }
       }
+    }
+  }
+  // 这一层及更早的暂存没被接回去（重新处理后这个对象没再出现或改了名），就不要了
+  if (isObj(store.namedStash)) {
+    for (const [colId, bag] of Object.entries(store.namedStash)) {
+      if (!isObj(bag)) { delete store.namedStash[colId]; continue; }
+      for (const [k, m] of Object.entries(bag)) if (!isObj(m) || !isNonNegInt(m.floor) || m.floor <= floor) delete bag[k];
+      if (!Object.keys(bag).length) delete store.namedStash[colId];
     }
   }
   return out;
@@ -208,6 +230,7 @@ export function refreshNamed({ store, config, collection, key, data, floor, card
  * 在 MVU 的变量结构里找一个集合对象的结构（MagVarUpdate@571f5d6：{ type:'object', properties, extensible }、
  * { type:'array', elementType, extensible }、{ type:'string'|'number'|'boolean'|'any' }，每个属性带 required）。
  * 对象不在变量里（已经存档移出）时，用同一集合里任意一个对象的结构代替。找不到返回 null。
+ * 变量结构不是对象（比如卡用 MVU 的「随便写」标记，schema 是一段文字「没有用别管这个」）就当这张卡没有变量结构，返回 null，不去解析文字。
  */
 export function schemaFor(schema, config, collection, key) {
   const col = colOf(config, collection);
@@ -406,6 +429,7 @@ export function pickDex({ store, config, card, variables, text }) {
   const min = config.recall.minNameLength;
   const say = w => typeof w === 'string' && w.length >= min && hit(w);
   const vars = isObj(variables) ? variables : {};
+  const templatesAll = allTemplates({ store, config, card });
 
   // 具名：只看「这张卡通用」的
   if (card && isObj(card.named)) {
@@ -421,7 +445,7 @@ export function pickDex({ store, config, card, variables, text }) {
         if (!isObj(e) || here.has(e.name)) continue;
         const words = [e.name, ...(Array.isArray(e.aliases) ? e.aliases : [])];
         const matched = words.filter(say).sort((a, b) => b.length - a.length)[0];
-        if (matched) named.push({ collection: colId, name: e.name, data: e.data, template: e.template || '', matched });
+        if (matched) named.push({ collection: colId, name: e.name, data: e.data, template: e.template || '', templateName: (e.template && templatesAll[e.template] && templatesAll[e.template].name) || '', matched });
       }
     }
     named.sort((a, b) => b.matched.length - a.matched.length);
@@ -430,7 +454,7 @@ export function pickDex({ store, config, card, variables, text }) {
   }
 
   // 模板：跟着带「常见对象」栏的对象带出来
-  const templates = allTemplates({ store, config, card });
+  const templates = templatesAll;
   const byName = new Map();
   for (const [id, t] of Object.entries(templates)) if (!byName.has(t.name)) byName.set(t.name, id);
   const wanted = [];
@@ -479,6 +503,13 @@ export function templatesInText({ store, config, card, text }) {
   return out;
 }
 
+/** 具名后面的「｜参考模板：守卫（dex00001）」：有名字写名字带编号，查不到名字只写编号 */
+function templateLabel(n, templates) {
+  if (!n.template) return '';
+  const name = n.templateName || (isObj(templates) && isObj(templates[n.template]) && templates[n.template].name) || '';
+  return `｜参考模板：${name ? `${name}（${n.template}）` : n.template}`;
+}
+
 /** 插件放进提示词的 <图鉴> 段的开头一句（换掉、找它时靠这一句认） */
 export const DEX_HEAD = '下面是插件整理的图鉴资料';
 
@@ -499,7 +530,7 @@ export function formatDex(picked, config) {
     if (hints.length) { lines.push('填写建议：'); for (const [k, v] of hints) lines.push(`- ${k}：${v}`); }
   }
   if ((p.templatesTotal || 0) > templates.length) lines.push(`（模板还有 ${p.templatesTotal - templates.length} 个没放，共 ${p.templatesTotal} 个）`);
-  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${n.template ? `｜参考模板：${n.template}` : ''}｜第一次登场时：${JSON.stringify(n.data || {})}`);
+  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜第一次登场时：${JSON.stringify(n.data || {})}`);
   if ((p.namedTotal || 0) > named.length) lines.push(`（具名还有 ${p.namedTotal - named.length} 个没放，共 ${p.namedTotal} 个）`);
   lines.push('</图鉴>');
   const text = lines.join('\n');
@@ -530,7 +561,7 @@ export function exportWorldEntries({ templates = {}, named = [] } = {}) {
     if (!isObj(n) || !n.name) continue;
     out.push({
       keys: Array.from(new Set([n.name, ...(n.aliases || [])])), comment: `图鉴·具名：${n.name}`,
-      content: `【具名】${n.name}${n.template ? `｜参考模板：${n.template}` : ''}｜第一次登场时：${JSON.stringify(n.data || {})}`,
+      content: `【具名】${n.name}${templateLabel(n, templates)}｜第一次登场时：${JSON.stringify(n.data || {})}`,
       enabled: true, constant: false, selective: false, insertion_order: order++, extensions: {},
     });
   }
