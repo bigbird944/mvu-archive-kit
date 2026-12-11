@@ -21,6 +21,9 @@ import { inspectUpdate } from '../core/repair.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
+/** 删楼事件安静多久算删完（毫秒）。酒馆的 /del N 一条接一条删，中间几乎不停；留够余量 */
+export const DELETE_SETTLE_MS = 600;
+
 /**
  * 从 MVU 的更新指令里取出它们涉及的路径（相对于 stat_data，拆成一段一段）。
  * 点号、斜杠、MVU 的方括号写法都认；insert 指令把键拼上；move 的来源也算。认不出的指令跳过。
@@ -67,6 +70,7 @@ export function recallBlock(body, mode) {
  *   getFloorText(floor): string 可选。某一层消息的原文；用来认出「回复里写了变量更新，但变量没变」
  *   getVisibleFloors(): number[] 可选。聊天里没被隐藏（is_system）的楼层号，旧的在前；推算这次会发哪些楼层用
  *   setPrompt(text): void      放进提示词；空字符串表示撤掉
+ *   setTimer(fn, ms)/clearTimer(id) 可选。计时用（测试里换成手动的）；不提供就用 setTimeout/clearTimeout
  *   log(level, message, error?): void
  * }
  */
@@ -76,6 +80,10 @@ export function createRuntime(host) {
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
   let staleFloor = -1; // 哪一层的回复里写了变量更新、变量却没变（没有就是 -1）；之后有一层正常更新了、或者这一层被重来，就清掉
   let aligned = null; // 打开这段聊天时回退掉的那一段 { from, to }（已知问题 11）；没有就是 null
+  let pendingDelete = null; // 攒着还没对齐的删楼：删完以后的楼层数（已知问题 12）；没有就是 null
+  let deleteTimer = null;
+  const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
+  const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
   const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
   const last = blank();
 
@@ -102,6 +110,18 @@ export function createRuntime(host) {
     }
   };
   const clearPrompt = () => { if (prompted) { prompted = false; host.setPrompt(''); } };
+  const dropPendingDelete = () => {
+    if (deleteTimer !== null) clearTimer(deleteTimer);
+    deleteTimer = null;
+    pendingDelete = null;
+  };
+  let api = null;
+  /** 有攒着的删楼就马上按最后一次的楼层数对齐 */
+  const flushDeleted = () => {
+    if (pendingDelete === null) return null;
+    const len = pendingDelete;
+    return api.onDeleted(len); // onDeleted 自己会清掉攒着的
+  };
   /** 推算这次会发哪些楼层：聊天里没被隐藏的（host.getVisibleFloors），再按隐藏楼层设置截。外壳不提供就返回 null（按条数跳摘要） */
   const predictSent = config => {
     if (typeof host.getVisibleFloors !== 'function') return null;
@@ -130,9 +150,10 @@ export function createRuntime(host) {
     return { recalled: items.length, text: block, notes };
   };
 
-  return {
+  return (api = {
     /** 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量 */
     onCommandParsed(variables, commands) {
+      flushDeleted();
       return guard('读回存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
@@ -159,6 +180,7 @@ export function createRuntime(host) {
      * 生成前算的那一次看不到这条消息；到这里消息已经在聊天里，变量也是移出以后的样子，提示词还没组装。
      */
     onUpdateEnded(variables, before) {
+      flushDeleted();
       const res = guard('存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
@@ -195,6 +217,7 @@ export function createRuntime(host) {
      * 外壳在两个时机都调：酒馆的「生成前」（重新生成、换 swipe、继续写时用户消息早就在聊天里）和「用户消息已发出」。
      */
     onGenerate(stat) {
+      flushDeleted();
       return guard('准备存档资料时出错', () => buildPrompt(stat));
     },
 
@@ -208,6 +231,7 @@ export function createRuntime(host) {
      * @param floorOf  item → 这条消息在真聊天里的楼层号（认不出时 -1）
      */
     onIntercept(chat, type, floorOf) {
+      flushDeleted();
       return guard('隐藏楼层时出错', () => {
         const config = host.getConfig();
         if (!config || !Array.isArray(chat) || type === 'quiet') return null;
@@ -222,8 +246,25 @@ export function createRuntime(host) {
       });
     },
 
+    /**
+     * 删楼事件先攒着，等酒馆删完再对齐（已知问题 12）：酒馆的 /del N、/cut 是一条一条从前往后删的，每删一条发一次「消息已删除」。
+     * 删到一半那一刻，后面还没删的楼层看上去像是「中间少了一层」，马上对齐就会误记成删了中间楼层、编号也会错开。
+     * 所以每来一次只重新计时，安静 wait 毫秒后才按最后一次的楼层数对齐一次；在那之前插件要用仓库（生成、变量更新、换 swipe、
+     * 打开面板）就先 flushDeleted() 立刻对齐。换聊天时还没对齐的直接丢掉（那时聊天已经换了，对齐会写进别的聊天；
+     * 再打开原来那段聊天时，打开时的对齐会把末尾多出来的那段回退掉）。
+     */
+    onDeletedLater(chatLength, wait = DELETE_SETTLE_MS) {
+      pendingDelete = chatLength;
+      if (deleteTimer !== null) clearTimer(deleteTimer);
+      deleteTimer = setTimer(() => { deleteTimer = null; flushDeleted(); }, wait);
+      return { pending: true };
+    },
+    /** 有攒着的删楼就马上对齐（没有就什么都不做，返回 null） */
+    flushDeleted() { return flushDeleted(); },
+
     /** 删楼之后：chatLength 是删完以后的楼层数。只删了末尾就丢掉那之后的记录；删了中间的就对齐楼层号并记下哪一段没了 */
     onDeleted(chatLength) {
+      dropPendingDelete();
       return guard('回退存档时出错', () => {
         const config = host.getConfig();
         if (!config || !Number.isInteger(chatLength) || chatLength < 0) return null;
@@ -241,6 +282,7 @@ export function createRuntime(host) {
 
     /** 换 swipe：这一层要重来，丢掉这一层及之后的记录 */
     onSwiped(floor) {
+      flushDeleted();
       return guard('回退存档时出错', () => {
         if (!host.getConfig() || !Number.isInteger(floor) || floor < 0) return null;
         const s = getStore();
@@ -258,6 +300,7 @@ export function createRuntime(host) {
       touched = [];
       staleFloor = -1;
       aligned = null;
+      dropPendingDelete();
       guard('撤掉存档资料时出错', clearPrompt);
     },
 
@@ -271,9 +314,9 @@ export function createRuntime(host) {
     open() { return guard('读取存档时出错', () => { if (!host.getConfig()) return null; getStore(); return aligned; }); },
 
     /** 记事现在各有多少条（没有记事的卡返回 null） */
-    notes() { return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
+    notes() { flushDeleted(); return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
 
     /** 这段聊天里删掉过的中间楼层（最近的在后） */
-    gaps() { return guard('读取删楼记录时出错', () => (host.getConfig() ? getStore().gaps.map(g => ({ ...g })) : [])) || []; },
-  };
+    gaps() { flushDeleted(); return guard('读取删楼记录时出错', () => (host.getConfig() ? getStore().gaps.map(g => ({ ...g })) : [])) || []; },
+  });
 }

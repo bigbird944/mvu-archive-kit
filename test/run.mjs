@@ -305,6 +305,44 @@ await test('自动存档：外壳给了消息标识时，删中间楼层会对�
   eq([r.mode, r.deleted, h.rt.gaps().map(g => g.floors), core.getArchived(h.saved, '角色', '艾莉娅').data.好感], ['middle', [3, 4], [[3, 4]], 36], '删了第 3、4 层：对齐，记下缺口，存档不丢');
 });
 
+await test('删楼：/del N 一条一条删，等删完再对齐，不误记成删了中间楼层（已知问题 12）', () => {
+  const h = fakeHost(core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config, { 角色: { 艾莉娅: { 好感: 30 } } });
+  const timers = new Map();
+  let nextId = 1;
+  h.host.setTimer = (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; };
+  h.host.clearTimer = id => { timers.delete(id); };
+  h.rt = rt.createRuntime(h.host);
+  const fire = () => { const all = [...timers.values()]; timers.clear(); all.forEach(t => t.fn()); };
+  h.host.getFloorSig = f => `m${f}`;
+  for (let f = 1; f <= 6; f++) h.turn(f, [], s => { s.角色.艾莉娅.好感 = 30 + f; });
+  const sigsUpTo = n => Array.from({ length: n + 1 }, (_, i) => `m${i}`);
+  // 酒馆删第 5 层（从前往后）：这一刻第 6 层还在，看上去像中间少了一层
+  const mid = clone(h.saved);
+  eq(core.reconcileFloors(mid, [...sigsUpTo(4), 'm6'], 6, h.config).mode, 'middle', '（对照）删到一半那一刻马上对齐，就会当成删了中间楼层');
+  h.host.getChatSigs = () => [...sigsUpTo(4), 'm6'];
+  const writes = h.writes;
+  eq(h.rt.onDeletedLater(6), { pending: true }, '第一条删除：先攒着');
+  h.host.getChatSigs = () => sigsUpTo(4);
+  h.rt.onDeletedLater(5);
+  eq([h.writes - writes, timers.size, [...timers.values()][0].ms], [0, 1, rt.DELETE_SETTLE_MS], '第二条删除：只重新计时，仓库还没动');
+  fire();
+  eq([h.writes - writes, h.saved.gaps.length, (h.saved.notes && h.saved.notes.offset) || 0, core.getArchived(h.saved, '角色', '艾莉娅').data.好感, Math.max(...Object.keys(h.saved.floorSigs).map(Number))],
+    [1, 0, 0, 34, 4], '删完再对齐：当成只删了末尾，第 5、6 层撤销，没有假缺口、编号不错开');
+  ok(!h.logs.some(l => l.includes('中间楼层被删除')), '不提示「中间楼层被删除」');
+
+  // 还没到时间就要用仓库（生成、换 swipe、看控制台）：先对齐
+  for (let f = 5; f <= 6; f++) h.turn(f, [], s => { s.角色.艾莉娅.好感 = 40 + f; });
+  h.host.getChatSigs = () => sigsUpTo(5);
+  h.rt.onDeletedLater(6);
+  h.rt.onGenerate();
+  eq([timers.size, core.getArchived(h.saved, '角色', '艾莉娅').data.好感, h.rt.flushDeleted()], [0, 45, null], '生成前先把攒着的删楼对齐，计时取消；再 flush 没事可做');
+  h.host.getChatSigs = () => sigsUpTo(4);
+  h.rt.onDeletedLater(5);
+  const w2 = h.writes;
+  h.rt.reload();
+  eq([timers.size, h.writes - w2, h.rt.flushDeleted()], [0, 0, null], '换聊天：攒着的丢掉，不往新聊天里写');
+});
+
 await test('打开聊天时：仓库比聊天多出来的那一段回退掉（从别的聊天分出来的分支、检查点；已知问题 11）', () => {
   const { store, config } = floorsWithSigs(8);
   const branch = clone(store);

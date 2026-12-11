@@ -301,6 +301,7 @@ async function refreshStatusDialog() {
   statusDialog.update({ data: state.stat || {}, layout: await panelLayout() });
 }
 async function openViewer() {
+  runtime.flushDeleted();
   await refreshState();
   const config = settings.effectiveConfig(state.profile) || normalizeConfig({ collections: [] }).config;
   openViewerDialog({ store: readStore(ctx().chatMetadata), config, activeKeys: activeKeysOf(state.stat || {}, config) });
@@ -756,6 +757,7 @@ async function doUpdate() {
 
 // ───────── 启动 ─────────
 async function refreshAll() {
+  runtime.flushDeleted(); // 还攒着没对齐的删楼，先对齐再显示
   try { await refreshState(); } catch (e) { console.error(LOG, e); }
   renderConsole();
   try { bars.refresh(); } catch (e) { console.error(LOG, e); }
@@ -818,7 +820,8 @@ function start() {
   // 酒馆先发上面那个事件、后把用户这条消息加进聊天（1.19.1 public/script.js 的 Generate），所以消息加进来以后再算一次。
   // 装了 MVU 时它在同一个事件里处理用户楼层，runtime 会在「变量更新结束」里再算；这一条管没有 MVU 处理的情况。两次谁先谁后都一样。
   on(t.MESSAGE_SENT, () => { runtime.onGenerate(); });
-  on(t.MESSAGE_DELETED, () => { runtime.onDeleted(ctx().chat.length); });
+  // 删楼先攒着、等酒馆删完再对齐：/del N 一条一条删，每删一条发一次这个事件（已知问题 12，1.19.1 power-user.js 的 doMesCut）
+  on(t.MESSAGE_DELETED, () => { runtime.onDeletedLater(ctx().chat.length); });
   on(t.MESSAGE_SWIPED, id => { runtime.onSwiped(Number(id)); });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();
