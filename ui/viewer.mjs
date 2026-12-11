@@ -251,6 +251,9 @@ export function mountViewer(container, opts = {}) {
       chips.append(c);
     }
     detailPane.append(chips);
+    // 楼层按钮横着排、放不下时（手机上），把选中的那一层滚到看得见的地方
+    const pressed = chips.children ? [...chips.children].find(c => c.getAttribute && c.getAttribute('aria-pressed') === 'true') : null;
+    if (pressed && chips.scrollWidth > chips.clientWidth) chips.scrollLeft = Math.max(0, pressed.offsetLeft - chips.offsetLeft - 8);
     if (snap) {
       detailPane.append(el('p', 'mvk-reason', REASON_LABELS[snap.reason] || '存档'));
       detailPane.append(renderNode(describeValue(snap.data), 0, ctx));

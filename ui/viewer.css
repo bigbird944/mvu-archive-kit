@@ -124,6 +124,9 @@
   border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 30%, transparent); border-radius: 4px; }
 .mvk-dialog .mvk-head { padding-right: 86px; } /* 给右上角的「关闭」让出位置 */
 @media (max-width: 640px) {
+  /* 手机上楼层按钮多时排成一行横着滑，不往下堆一长串（选中的那一层由脚本滚到看得见的地方） */
+  .mvk-floors { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; }
+  .mvk-root .mvk-floor { flex: none; }
   .mvk-dialog { width: 100vw; height: 100dvh; border-radius: 0; margin: 0; }
   .mvk-dialog .mvk-root { border-radius: 0; border: 0; }
   .mvk-dialog .mvk-head { padding-right: 14px; }
