@@ -431,7 +431,7 @@ function buildConsole() {
   ui.hideBox.addEventListener('focusin', freshen);
   // 变量更新块写坏了自动补写：只在自动存档打开时出现
   ui.repairBox = el('div', 'mvk-con-hide');
-  const repair = check('变量更新块写坏了自动补写（每次多调用一次模型）', () => saveToggle('repair.enabled', !!ui.repairToggle.checked));
+  const repair = check('变量更新块写坏了自动补写（只在发现更新块没写完时才调用一次模型）', () => saveToggle('repair.enabled', !!ui.repairToggle.checked));
   ui.repairToggle = repair.input;
   const tagLine = el('label', 'mvk-con-num');
   ui.repairTags = el('input', 'text_pole');
