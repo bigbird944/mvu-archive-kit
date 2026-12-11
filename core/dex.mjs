@@ -4,9 +4,11 @@
 //         来源：卡作者预置（适配配置的 dex.templates）、手动添加、把具名「模板化」。
 //   具名  一个对象第一次登场时的样子（如「城门守卫·约翰」）。对象第一次出现时自动建，记它参考的模板编号。
 // 存在哪（§9.28.1 第 2 条）：
-//   随聊天     模板在 store.dex；具名只在 store.named 记 { floor, template, refreshed, edited }，内容默认就是存档的第一个节点，不另存一份。
-//   这张卡通用  card = { templates: {...}, named: { 集合id: { 名字: { name, aliases, data, template, from } } } }，由外壳存进扩展设置。
+//   随聊天     模板在 store.dex；具名在 store.named 记 { floor, template, original, edited }：original 是建具名时备份的原样
+//              （第一次登场时的样子；老数据没有就用存档的第一个节点），edited 是玩家改过、刷新过的现在的内容（和原样一样时为 null）。
+//   这张卡通用  card = { templates: {...}, named: { 集合id: { 名字: { name, aliases, data, template, from, original } } } }，由外壳存进扩展设置。
 //              跨聊天时编号会撞（每段聊天自己发编号），所以按名字认。
+// 玩家改具名、刷新具名不限次数（驾驶员 12-12 定）；不记改了什么、改了几次，只机械地比「现在的内容和原样的备份哪几个字段不一样」，标出来，能还原。
 // 插件不拿图鉴去改变量：图鉴只放进提示词（§9.28.2 最后一条）。
 
 import { getPath, splitPath, makeMatcher, latestOf, stateAt } from './core.mjs';
@@ -144,13 +146,13 @@ export function dexOnUpdate({ store, config, stat, floor, card }) {
         }
       }
       const template = matchTemplate({ col, item, templates });
-      metas[key] = { floor, template, refreshed: null, edited: null };
+      metas[key] = { floor, template, original: clone(item), edited: null };
       out.created.push({ collection: col.id, key, template });
       if (config.dex.scope === 'card' && card) {
         repairCardDex(card);
         const bag = (card.named[col.id] ||= {});
         if (!bag[name]) {
-          bag[name] = { name, aliases: aliasesOf(col, item), data: clone(item), template, from: { key, floor } };
+          bag[name] = { name, aliases: aliasesOf(col, item), data: clone(item), template, from: { key, floor }, original: clone(item) };
           out.cardChanged = true;
         }
       }
@@ -168,28 +170,54 @@ export function dexOnUpdate({ store, config, stat, floor, card }) {
 }
 
 /**
- * 一个具名现在的内容：玩家改过的 > 手动刷新的那一次 > 存档的第一个节点（第一次登场时的样子）。
- * @returns {{ collection, key, name, aliases, floor, template, data, source: 'edited'|'refreshed'|'first', refreshed: boolean } | null}
+ * 第一层字段里，现在的内容和原样不一样的那几个（机械比对：值的 JSON 不同就算；原样有、现在没有的也算）。
+ * 不记改了什么、改了几次。原样或现在的内容不是对象时返回空。
+ */
+export function changedFields(current, original) {
+  if (!isObj(current) || !isObj(original)) return [];
+  const keys = [...Object.keys(current), ...Object.keys(original).filter(k => !(k in current))];
+  return keys.filter(k => JSON.stringify(current[k]) !== JSON.stringify(original[k]));
+}
+
+/** 存档的第一个节点（第一次登场时的样子）；没有返回 null */
+function firstData(entry) {
+  const nodes = nodesOf(entry);
+  const first = nodes.length ? stateAt(entry, nodes[0].floor) : null;
+  return first && first.data !== undefined ? clone(first.data) : null;
+}
+
+/** 具名的原样：建具名时备份的那份；老数据没有备份，就用存档的第一个节点 */
+function namedOriginal(meta, entry) {
+  return isObj(meta.original) ? clone(meta.original) : firstData(entry);
+}
+
+/**
+ * 一个具名现在的内容：玩家改过、刷新过的（edited；旧版「刷新一次」存的 refreshed 也认）> 原样。
+ * changed = 和原样不一样的第一层字段；source：有不一样的字段就是 'edited'，否则 'first'。
+ * @returns {{ collection, key, name, aliases, floor, template, data, original, changed: string[], source: 'edited'|'first' } | null}
  */
 export function getNamed(store, config, collection, key) {
   const meta = store && store.named && store.named[collection] && store.named[collection][key];
   const entry = store && store.objects && store.objects[collection] && store.objects[collection][key];
   if (!isObj(meta)) return null;
   const col = colOf(config, collection);
-  let data = null;
-  let source = 'first';
-  if (isObj(meta.edited)) { data = clone(meta.edited); source = 'edited'; }
-  else if (isObj(meta.refreshed) && meta.refreshed.data !== undefined) { data = clone(meta.refreshed.data); source = 'refreshed'; }
-  else {
-    const nodes = nodesOf(entry);
-    const first = nodes.length ? stateAt(entry, nodes[0].floor) : null;
-    data = first ? first.data : null;
-  }
-  if (data === null) return null;
+  const original = namedOriginal(meta, entry);
+  let data = original;
+  if (isObj(meta.edited)) data = clone(meta.edited);
+  else if (isObj(meta.refreshed) && isObj(meta.refreshed.data)) data = clone(meta.refreshed.data);
+  if (data === null || data === undefined) return null;
+  const changed = changedFields(data, original);
   return {
     collection, key, name: nameOf(col, data, (entry && entry.name) || key), aliases: aliasesOf(col, data),
-    floor: meta.floor, template: typeof meta.template === 'string' ? meta.template : '', data, source, refreshed: isObj(meta.refreshed),
+    floor: meta.floor, template: typeof meta.template === 'string' ? meta.template : '', data, original, changed, source: changed.length ? 'edited' : 'first',
   };
+}
+
+/** 把具名现在的内容换成 data：先确保原样有备份；和原样一样就不另存（edited = null）。旧版的 refreshed 并进来、清掉 */
+function setNamedData(meta, entry, data) {
+  if (!isObj(meta.original)) { const o = firstData(entry); if (isObj(o)) meta.original = o; }
+  meta.refreshed = null;
+  meta.edited = isObj(meta.original) && JSON.stringify(data) === JSON.stringify(meta.original) ? null : clone(data);
 }
 
 /** 这段聊天的全部具名（给图鉴页面用） */
@@ -203,25 +231,65 @@ export function listNamed(store, config) {
 }
 
 /**
- * 手动刷新一次（§9.20 第四条：第一次登场常常写不全，允许之后刷新一次，取刷新时的样子）。data 由外壳给（变量里或存档最新的样子）。
- * 已经刷新过就不再刷新。存放范围是「这张卡通用」、card 里那份正是从这个对象来的，也跟着换。
+ * 手动刷新（§9.20 第四条：第一次登场常常写不全，可以之后取现在的样子）：data 由外壳给（变量里或存档最新的样子）。
+ * 不限次数（驾驶员 12-12 定）；原样有备份，刷新只换现在的内容，标出和原样不一样的字段，能还原。
+ * 「这张卡通用」里从这个对象复制来的那份，内容和这条具名刷新前一样（没被分开改过）就跟着换。
  * @returns {{ ok: boolean, reason?: string, cardChanged?: boolean }}
  */
-export function refreshNamed({ store, config, collection, key, data, floor, card }) {
+export function refreshNamed({ store, config, collection, key, data, card }) {
   const meta = store && store.named && store.named[collection] && store.named[collection][key];
   if (!isObj(meta)) return { ok: false, reason: '这个对象没有具名图鉴' };
-  if (isObj(meta.refreshed)) return { ok: false, reason: '已经手动刷新过一次了' };
   if (!isObj(data)) return { ok: false, reason: '没有可以用来刷新的内容' };
-  meta.refreshed = { floor: isNonNegInt(floor) ? floor : meta.floor, data: clone(data) };
+  const before = getNamed(store, config, collection, key);
+  setNamedData(meta, store.objects && store.objects[collection] && store.objects[collection][key], data);
   let cardChanged = false;
-  if (card && config && config.dex && config.dex.scope === 'card') {
+  if (card && config && config.dex && config.dex.scope === 'card' && before) {
     repairCardDex(card);
     const col = colOf(config, collection);
+    const was = JSON.stringify(before.data);
     for (const e of Object.values(card.named[collection] || {})) {
-      if (isObj(e) && isObj(e.from) && e.from.key === key && !e.edited) { e.data = clone(data); e.aliases = aliasesOf(col, data); cardChanged = true; }
+      if (isObj(e) && isObj(e.from) && e.from.key === key && JSON.stringify(e.data) === was) {
+        if (!isObj(e.original)) e.original = clone(e.data);
+        e.data = clone(data); e.aliases = aliasesOf(col, data); e.edited = changedFields(e.data, e.original).length > 0; cardChanged = true;
+      }
     }
   }
   return { ok: true, cardChanged };
+}
+
+/** 具名还原成原样（这段聊天的）。@returns {{ ok, reason? }} */
+export function restoreNamed({ store, collection, key }) {
+  const meta = store && store.named && store.named[collection] && store.named[collection][key];
+  if (!isObj(meta)) return { ok: false, reason: '这个对象没有具名图鉴' };
+  const entry = store.objects && store.objects[collection] && store.objects[collection][key];
+  const original = namedOriginal(meta, entry);
+  if (!isObj(original)) return { ok: false, reason: '找不到这条具名的原样' };
+  meta.original = original;
+  meta.edited = null;
+  meta.refreshed = null;
+  return { ok: true };
+}
+
+/**
+ * 「这张卡通用」的具名和原样比：changed = 不一样的第一层字段；known = 有没有原样的备份
+ * （旧版改过的没留原样：known 为 false，标不出哪几项、也不能还原，edited 照旧版的标记）。
+ */
+export function cardNamedChanges(e) {
+  if (!isObj(e)) return { changed: [], known: false, edited: false };
+  if (!isObj(e.original)) return { changed: [], known: false, edited: !!e.edited };
+  const changed = changedFields(e.data, e.original);
+  return { changed, known: true, edited: changed.length > 0 };
+}
+
+/** 「这张卡通用」的具名还原成原样。@returns {{ ok, reason?, cardChanged? }} */
+export function restoreCardNamed({ card, config, collection, name }) {
+  const e = card && card.named && card.named[collection] && card.named[collection][name];
+  if (!isObj(e)) return { ok: false, reason: '这张卡的图鉴里没有这个对象' };
+  if (!isObj(e.original)) return { ok: false, reason: '这条是旧版改过的，当时没留原样，没法还原' };
+  e.data = clone(e.original);
+  e.aliases = aliasesOf(colOf(config, collection), e.data);
+  e.edited = false;
+  return { ok: true, cardChanged: true };
 }
 
 // ───────── 改图鉴：能改什么、不能改什么（§9.28.2b） ─────────
@@ -315,24 +383,25 @@ export function checkDexEdit({ original, edited, schema = null, mode = 'named' }
 
 const errorsOf = issues => issues.filter(i => i.level === 'error');
 
-/** 玩家改具名（这段聊天的）：核对通过就另存一份（存档不动，§9.28.2b）。 */
+/** 玩家改具名（这段聊天的）：核对通过就存成现在的内容（存档不动，原样有备份，§9.28.2b）。不限次数。 */
 export function editNamed({ store, config, collection, key, data, schema = null }) {
   const now = getNamed(store, config, collection, key);
   if (!now) return { ok: false, issues: [{ path: '（整条）', level: 'error', message: '这个对象没有具名图鉴' }] };
   const issues = checkDexEdit({ original: now.data, edited: data, schema });
   if (errorsOf(issues).length) return { ok: false, issues };
-  store.named[collection][key].edited = clone(data);
+  setNamedData(store.named[collection][key], store.objects && store.objects[collection] && store.objects[collection][key], data);
   return { ok: true, issues };
 }
 
-/** 玩家改「这张卡通用」的具名（按名字认） */
+/** 玩家改「这张卡通用」的具名（按名字认）。第一次改时把改之前的样子备份成原样（旧版已经改过、没留原样的就备份不了） */
 export function editCardNamed({ card, collection, name, data, schema = null }) {
   const e = card && card.named && card.named[collection] && card.named[collection][name];
   if (!isObj(e)) return { ok: false, issues: [{ path: '（整条）', level: 'error', message: '这张卡的图鉴里没有这个对象' }] };
   const issues = checkDexEdit({ original: e.data, edited: data, schema });
   if (errorsOf(issues).length) return { ok: false, issues };
+  if (!isObj(e.original) && !e.edited) e.original = clone(e.data);
   e.data = clone(data);
-  e.edited = true;
+  e.edited = isObj(e.original) ? changedFields(e.data, e.original).length > 0 : true;
   return { ok: true, issues };
 }
 
@@ -445,7 +514,7 @@ export function pickDex({ store, config, card, variables, text }) {
         if (!isObj(e) || here.has(e.name)) continue;
         const words = [e.name, ...(Array.isArray(e.aliases) ? e.aliases : [])];
         const matched = words.filter(say).sort((a, b) => b.length - a.length)[0];
-        if (matched) named.push({ collection: colId, name: e.name, data: e.data, template: e.template || '', templateName: (e.template && templatesAll[e.template] && templatesAll[e.template].name) || '', matched });
+        if (matched) named.push({ collection: colId, name: e.name, data: e.data, template: e.template || '', templateName: (e.template && templatesAll[e.template] && templatesAll[e.template].name) || '', changed: cardNamedChanges(e).changed, matched });
       }
     }
     named.sort((a, b) => b.matched.length - a.matched.length);
@@ -510,6 +579,11 @@ function templateLabel(n, templates) {
   return `｜参考模板：${name ? `${name}（${n.template}）` : n.template}`;
 }
 
+/** 具名内容前面的说明：「第一次登场时」，玩家改过的字段写出来（「第一次登场时（玩家改过：好感、描述）」） */
+function firstLabel(n) {
+  return Array.isArray(n.changed) && n.changed.length ? `第一次登场时（玩家改过：${n.changed.join('、')}）` : '第一次登场时';
+}
+
 /** 插件放进提示词的 <图鉴> 段的开头一句（换掉、找它时靠这一句认） */
 export const DEX_HEAD = '下面是插件整理的图鉴资料';
 
@@ -530,7 +604,7 @@ export function formatDex(picked, config) {
     if (hints.length) { lines.push('填写建议：'); for (const [k, v] of hints) lines.push(`- ${k}：${v}`); }
   }
   if ((p.templatesTotal || 0) > templates.length) lines.push(`（模板还有 ${p.templatesTotal - templates.length} 个没放，共 ${p.templatesTotal} 个）`);
-  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜第一次登场时：${JSON.stringify(n.data || {})}`);
+  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜${firstLabel(n)}：${JSON.stringify(n.data || {})}`);
   if ((p.namedTotal || 0) > named.length) lines.push(`（具名还有 ${p.namedTotal - named.length} 个没放，共 ${p.namedTotal} 个）`);
   lines.push('</图鉴>');
   const text = lines.join('\n');
@@ -561,7 +635,7 @@ export function exportWorldEntries({ templates = {}, named = [] } = {}) {
     if (!isObj(n) || !n.name) continue;
     out.push({
       keys: Array.from(new Set([n.name, ...(n.aliases || [])])), comment: `图鉴·具名：${n.name}`,
-      content: `【具名】${n.name}${templateLabel(n, templates)}｜第一次登场时：${JSON.stringify(n.data || {})}`,
+      content: `【具名】${n.name}${templateLabel(n, templates)}｜${firstLabel(n)}：${JSON.stringify(n.data || {})}`,
       enabled: true, constant: false, selective: false, insertion_order: order++, extensions: {},
     });
   }
@@ -611,6 +685,22 @@ export function presetChanged({ backup, config, card, id }) {
   return pick(orig) !== pick(mirror);
 }
 
+/**
+ * 卡作者预置的模板改过哪几处（镜像和备份机械比对）：name、keywords 是否不一样；fields = 典型值或填写建议不一样的第一层字段。
+ * 不是预置的、或没有镜像（没改过）返回 null。
+ */
+export function presetChanges({ backup, config, card, id }) {
+  const orig = presetOriginal({ backup, config, id });
+  const mirror = card && isObj(card.templates) ? card.templates[id] : null;
+  if (!orig || !isObj(mirror)) return null;
+  const hintsDiff = Object.keys(isObj(mirror.data) ? mirror.data : {}).filter(k => JSON.stringify((mirror.hints || {})[k] || '') !== JSON.stringify((orig.hints || {})[k] || ''));
+  return {
+    name: mirror.name !== orig.name,
+    keywords: JSON.stringify(mirror.keywords || []) !== JSON.stringify(orig.keywords || []),
+    fields: Array.from(new Set([...changedFields(mirror.data, orig.data), ...hintsDiff])),
+  };
+}
+
 /** 还原：用备份（或卡里配置）的内容盖回这张卡通用里的镜像。@returns {{ ok, reason? }} */
 export function restorePresetTemplate({ backup, config, card, id }) {
   const orig = presetOriginal({ backup, config, id });
@@ -637,9 +727,13 @@ export function setNamedTemplate({ store, card, scope, collection, key, template
   return { ok: true };
 }
 
-/** 具名和它参考的模板比：第一层字段里值不一样的（模板没有这个字段的也算），给图鉴页面标出来 */
+/**
+ * 具名和它参考的模板比：第一层字段里值不一样的（模板没有这个字段的也算），给图鉴页面标出来。
+ * 模板里这一项空着（空文字、空列表、空对象、没有值）不算：那是模板没给参考值，不是不一样（驾驶员 12-12 定）。
+ */
 export function diffFromTemplate(data, templateData) {
   if (!isObj(data) || !isObj(templateData)) return [];
-  return Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(templateData[k]));
+  const blank = v => v === null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length) || (isObj(v) && !Object.keys(v).length);
+  return Object.keys(data).filter(k => !(k in templateData && blank(templateData[k])) && JSON.stringify(data[k]) !== JSON.stringify(templateData[k]));
 }
 

@@ -370,7 +370,7 @@ export function repairStore(store) {
   if (!Array.isArray(s.backups)) s.backups = [];
   if (!Array.isArray(s.log)) s.log = [];
   if (!isObj(s.dex)) s.dex = {}; // 这段聊天的模板图鉴：{ dex00001: { name, keywords[], collection, data, hints, source, from[] } }（规格书 §9.28）
-  if (!isObj(s.named)) s.named = {}; // 具名图鉴的记录：{ 集合id: { 键: { floor, template, refreshed, edited } } }；内容默认就是存档的第一个节点（core/dex.mjs）
+  if (!isObj(s.named)) s.named = {}; // 具名图鉴的记录：{ 集合id: { 键: { floor, template, original, edited } } }；original 是原样的备份，edited 是玩家改过、刷新过的内容（core/dex.mjs）
   if (!isObj(s.namedStash)) s.namedStash = {}; // 回退时暂存玩家改过、刷新过的具名（多一个 name），同一层重新处理后同名对象再出现就接回去
   if (!isObj(s.stubs)) s.stubs = {}; // 留桩：{ 集合id: { 键: 留桩时的楼层 } }
   if (!isObj(s.seen)) s.seen = {};   // { 集合id: { 键: 第一次见到它的楼层 } }
@@ -391,8 +391,9 @@ function addLog(store, floor, level, message) {
  */
 export function rollback(store, floor) {
   repairStore(store);
-  // 具名：对象第一次出现的那一层被撤销，具名跟着没了；手动刷新的那一次在撤销范围里，就只撤刷新（玩家改过的内容不跟楼层走，留着）。
-  // 玩家改过、刷新过的具名先放进 namedStash（连同名字；要在下面截断存档前读名字）：同一层重新处理（重新生成、换 swipe、
+  // 具名：对象第一次出现的那一层被撤销，具名跟着没了。玩家改过、刷新过的内容不跟楼层走（12-12 起刷新也算玩家改的，不限次数；
+  // 旧版「刷新一次」存的 refreshed 在撤销范围里就撤掉）。
+  // 玩家改过、刷新过的具名先放进 namedStash（连同原样的备份和名字；要在下面截断存档前读名字）：同一层重新处理（重新生成、换 swipe、
   // 再处理一次变量）时同名对象又出现，就接回去（core/dex.mjs 的 dexOnUpdate）
   for (const [colId, t] of Object.entries(store.named)) {
     if (!isObj(t)) { delete store.named[colId]; continue; }

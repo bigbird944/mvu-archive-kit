@@ -59,7 +59,7 @@
 .mvk-con-page .mvk-con-group:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor, #e1a35a); outline-offset: -2px; }
 .mvk-con-page .mvk-con-tab[hidden] { display: none; }
 .mvk-con-page .mvk-con-pickbox { margin-bottom: 10px; }
-.mvk-con-whose { margin: 0 4px 6px; }
+.mvk-con-page .mvk-con-whose { margin: 0 4px 6px; } /* 要写得比 .mvk-console .mvk-con-note（margin: 4px 0）具体，否则手机上贴着屏幕左边 */
 .mvk-con-page .mvk-con-sec:first-child, .mvk-con-page [hidden] + .mvk-con-sec { border-top: 0; padding-top: 0; }
 .mvk-con-page .mvk-con-pick > span { white-space: nowrap; }
 .mvk-con-page .mvk-con-pick > select { flex: 1; width: auto; min-width: 0; }
@@ -71,7 +71,7 @@
   .mvk-con-panel-archive, .mvk-con-panel-backup, .mvk-con-panel-dex, .mvk-con-panel-panel { padding: 6px 0 0; }
   .mvk-con-pagetitle { flex: 1 1 100%; }
   .mvk-con-page .mvk-con-group { padding: 4px 12px; }
-  .mvk-con-whose { margin: 0 12px 6px; }
+  .mvk-con-page .mvk-con-whose { margin: 0 12px 6px; }
   .mvk-con-pagehead { padding: 10px 8px 0; }
   .mvk-con-page .mvk-con-tab { padding: 7px 10px; }
 }
@@ -144,6 +144,8 @@
 .mvk-dex .mvk-dex-top-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
 .mvk-dex .mvk-dex-top-head > .mvk-dex-key { font-weight: 600; }
 .mvk-dex .mvk-dex-diff { white-space: normal; overflow-wrap: anywhere; }
+/* 和原样的备份不一样的字段（机械比对）：强调色的小标记 */
+.mvk-dex .mvk-dex-changed { color: var(--mvk-accent); border-color: var(--mvk-accent); }
 .mvk-dex .mvk-dex-hint { margin-top: 6px; font-size: .9em; }
 .mvk-dex .mvk-dex-list { display: grid; gap: 4px; }
 .mvk-dex .mvk-dex-row { display: flex; align-items: flex-start; gap: 6px; }

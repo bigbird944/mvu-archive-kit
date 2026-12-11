@@ -3228,25 +3228,71 @@ await test('图鉴：对象第一次出现时建具名，记参考的模板（�
   eq(dex.listNamed(store, config).map(x => x.key), ['char00001'], '第 3 层被撤销：在那一层第一次出现的具名跟着没了');
 });
 
-await test('图鉴：手动刷新只能一次；改具名另存一份，存档不动；删中间楼层时楼层号跟着对齐', () => {
+await test('图鉴：改具名、刷新都不限次数；原样有备份，机械比出和原样不一样的字段，能还原；存档不动；删中间楼层时楼层号跟着对齐', () => {
   const config = dexCfg();
   const store = core.createStore();
   const s1 = { 人: { char00001: { 名: '约翰', 身份: '守卫', 等级: 1, 技能: [], 在场: true } } };
   core.onUpdateEnded({ store, config, before: { 人: {} }, after: s1, floor: 1 });
   dex.dexOnUpdate({ store, config, stat: s1, floor: 1 });
+  eq(store.named.人.char00001.original, s1.人.char00001, '建具名时把原样备份一份');
+  eq([dex.getNamed(store, config, '人', 'char00001').source, dex.getNamed(store, config, '人', 'char00001').changed], ['first', []], '没改过：没有标记');
   const fresh = { 名: '约翰', 身份: '守卫', 等级: 2, 技能: ['巡逻'], 在场: true };
-  eq(dex.refreshNamed({ store, config, collection: '人', key: 'char00001', data: fresh, floor: 4 }).ok, true, '第一次刷新可以');
-  eq(dex.refreshNamed({ store, config, collection: '人', key: 'char00001', data: fresh, floor: 5 }).reason, '已经手动刷新过一次了', '第二次不行');
-  eq([dex.getNamed(store, config, '人', 'char00001').source, dex.getNamed(store, config, '人', 'char00001').data.等级], ['refreshed', 2], '用刷新时的样子');
+  eq(dex.refreshNamed({ store, config, collection: '人', key: 'char00001', data: fresh }).ok, true, '刷新');
+  eq(dex.refreshNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: 3 } }).ok, true, '再刷新也行（不限次数）');
+  let n = dex.getNamed(store, config, '人', 'char00001');
+  eq([n.source, n.data.等级, n.changed, n.original.等级], ['edited', 3, ['等级', '技能'], 1], '用最后一次的样子；标出和原样不一样的字段；原样还在');
   const bad = dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: '很高' } });
   eq([bad.ok, bad.issues[0].path], [false, '等级'], '数字字段填文字：不让存');
   const good = dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 技能: ['巡逻', '格斗'] } });
-  eq([good.ok, dex.getNamed(store, config, '人', 'char00001').source, core.getArchived(store, '人', 'char00001').data.技能], [true, 'edited', []], '改过的另存一份，存档原样');
+  eq([good.ok, dex.getNamed(store, config, '人', 'char00001').changed, core.getArchived(store, '人', 'char00001').data.技能], [true, ['等级', '技能'], []], '改过的另存一份，存档原样');
+  dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: 1, 技能: [] } });
+  eq([store.named.人.char00001.edited, dex.getNamed(store, config, '人', 'char00001').source], [null, 'first'], '改回和原样一样：不算改过（只比现在和原样，不记改过几次）');
+  dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: 9 } });
+  eq(dex.restoreNamed({ store, collection: '人', key: 'char00001' }).ok, true, '还原');
+  n = dex.getNamed(store, config, '人', 'char00001');
+  eq([n.data.等级, n.changed, store.named.人.char00001.edited], [1, [], null], '还原成原样');
+  dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: 9 } });
   store.floorSigs = { 1: 'm1', 2: 'm2', 3: 'm3', 4: 'm4' };
   core.reconcileFloors(store, ['m0', 'm1', 'm3', 'm4'], 4, config);
-  eq([store.named.人.char00001.floor, store.named.人.char00001.refreshed.floor], [1, 3], '删了第 2 层：刷新的楼层号 4 → 3');
+  eq(store.named.人.char00001.floor, 1, '删了第 2 层：登场的楼层号不变（在被删的前面）');
   core.rollback(store, 3);
-  eq([store.named.人.char00001.refreshed, !!store.named.人.char00001.edited], [null, true], '撤销到刷新之前：只撤刷新，玩家改的内容留着');
+  eq(store.named.人.char00001.edited.等级, 9, '撤销后面的楼层：玩家改的内容不跟楼层走，留着');
+  // 旧版的数据：没有原样的备份，只有「刷新一次」存的 refreshed
+  store.named.人.char00001 = { floor: 1, template: '', refreshed: { floor: 1, data: fresh }, edited: null };
+  n = dex.getNamed(store, config, '人', 'char00001');
+  eq([n.data.等级, n.changed], [2, ['等级', '技能']], '旧数据：refreshed 当现在的内容，原样用存档的第一个节点');
+  dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...fresh, 等级: 5 } });
+  eq([store.named.人.char00001.original.等级, store.named.人.char00001.refreshed, store.named.人.char00001.edited.等级], [1, null, 5], '旧数据第一次改：补上原样的备份，refreshed 并进现在的内容');
+});
+
+await test('图鉴：这张卡通用的具名第一次改时备份原样、标出不一样的字段、能还原；旧版改过没留原样的标不出；提示词、演变史写明改过哪几项', () => {
+  const config = dexCfg();
+  const card = { templates: {}, named: { 人: {
+    老王: { name: '老王', data: { 名: '老王', 身份: '商贩', 等级: 1, 技能: [], 在场: true }, template: '' },
+    老李: { name: '老李', data: { 名: '老李', 身份: '铁匠', 等级: 2, 技能: [], 在场: true }, template: '', edited: true },
+  } } };
+  eq(dex.cardNamedChanges(card.named.人.老王), { changed: [], known: false, edited: false }, '没改过、没备份');
+  eq(dex.editCardNamed({ card, collection: '人', name: '老王', data: { ...card.named.人.老王.data, 等级: 3 } }).ok, true, '改');
+  eq([card.named.人.老王.original.等级, dex.cardNamedChanges(card.named.人.老王)], [1, { changed: ['等级'], known: true, edited: true }], '第一次改时把改之前的样子备份成原样；标出改过的字段');
+  dex.editCardNamed({ card, collection: '人', name: '老王', data: { ...card.named.人.老王.data, 身份: '菜贩' } });
+  eq(dex.cardNamedChanges(card.named.人.老王).changed, ['身份', '等级'], '再改（不限次数）：原样不变，照样比');
+  eq(dex.restoreCardNamed({ card, config, collection: '人', name: '老王' }).ok, true, '还原');
+  eq([card.named.人.老王.data.等级, card.named.人.老王.data.身份, dex.cardNamedChanges(card.named.人.老王).edited], [1, '商贩', false], '还原成原样');
+  dex.editCardNamed({ card, collection: '人', name: '老李', data: { ...card.named.人.老李.data, 等级: 4 } });
+  eq([card.named.人.老李.original, dex.cardNamedChanges(card.named.人.老李)], [undefined, { changed: [], known: false, edited: true }], '旧版改过的：没有原样可备份，标不出，只记改过');
+  eq(dex.restoreCardNamed({ card, config, collection: '人', name: '老李' }).ok, false, '旧版改过的不能还原');
+  dex.editCardNamed({ card, collection: '人', name: '老王', data: { ...card.named.人.老王.data, 等级: 6 } });
+  const picked = dex.pickDex({ store: core.createStore(), config, card, variables: { 人: {} }, text: '老王来了' });
+  eq(picked.named.map(x => x.changed), [['等级']], '挑进提示词时带上改过的字段');
+  ok(dex.formatDex(picked, config).text.includes('【具名】老王｜集合：人｜第一次登场时（玩家改过：等级）：'), '提示词里写明玩家改过哪几项');
+  ok(dex.exportWorldEntries({ named: [{ name: '老王', data: {}, changed: ['等级'] }, { name: '老张', data: {}, changed: [] }] }).map(e => e.content.split('：')[0]).join('|') === '【具名】老王｜第一次登场时（玩家改过|【具名】老张｜第一次登场时', '导出：改过的写明，没改过的照旧');
+  const store = core.createStore();
+  const s = { 人: { char00001: { 名: '约翰', 身份: '守卫', 等级: 1, 技能: [], 在场: true } } };
+  core.onUpdateEnded({ store, config, before: { 人: {} }, after: s, floor: 1 });
+  dex.dexOnUpdate({ store, config, stat: s, floor: 1 });
+  dex.editNamed({ store, config, collection: '人', key: 'char00001', data: { ...s.人.char00001, 等级: 4, 在场: false } });
+  const evo = evolve.buildEvolution({ store, config, key: 'char00001' });
+  ok(evolve.formatEvolution(evo, config).text.includes('起点（第 1 层第一次登场，玩家改过：等级、在场）'), '演变史的起点写明改过哪几项');
 });
 
 await test('图鉴：同一层重新处理（重新生成、换 swipe）时，玩家改过的具名接回去；没改过的照常重建；对象没再出现就丢掉', () => {
@@ -3489,6 +3535,8 @@ await test('图鉴 5c：具名重选、清空参考模板；和模板比出不�
   eq([dex.setNamedTemplate({ card, scope: 'card', collection: '人', key: '老王', template: 'dex00005' }).cardChanged, card.named.人.老王.template], [true, 'dex00005'], '这张卡通用的具名按名字认');
   eq(dex.setNamedTemplate({ store, scope: 'chat', collection: '人', key: 'char00099', template: '' }).ok, false, '没有的具名');
   eq(dex.diffFromTemplate({ 名: '约翰', 身份: '城门守卫', 等级: 5, 技能: ['盘查'], 在场: true }, config.dex.templates.dex00004.data), ['名', '等级', '在场'], '值不一样、模板里没有的字段都标出来');
+  eq(dex.diffFromTemplate({ 名: '约翰', 技能: ['盘查'], 身份: '守卫', 备注: { a: 1 }, 等级: 2 }, { 名: '', 技能: [], 身份: '  ', 备注: {}, 等级: null }), [], '模板里空着的项不算不一样（模板没给参考值）');
+  eq(dex.diffFromTemplate({ 名: '约翰', 在场: false, 等级: 0 }, { 名: '', 在场: true, 等级: 3 }), ['在场', '等级'], '模板写了值（是／否、数字）照样比');
 });
 
 await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核对不过不存）、改预置模板存成镜像并能还原、勾选做成模板、写进输入框、导出', async () => {
@@ -3539,6 +3587,8 @@ await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核�
     inputOf('等级').value = '7'; inputOf('等级').fire('input');
     btnOf('保存修改').fire('click');
     eq([store.named.人.char00001.edited.等级, core.getArchived(store, '人', 'char00001').data.等级], [7, 5], '保存：另存一份，存档不动');
+    ok(all(row('等级')).some(n => n.className === 'mvk-badge mvk-dex-changed' && n.textContent === '改过') && !all(row('身份')).some(n => n.className === 'mvk-badge mvk-dex-changed'), '改过的字段标「改过」，没改的不标');
+    ok(btnOf('还原成原样') && btnOf('用现在的样子刷新'), '有「还原成原样」；刷新按钮不限次数');
     inputOf('等级').value = ''; inputOf('等级').fire('input');
     btnOf('保存修改').fire('click');
     eq(store.named.人.char00001.edited.等级, 7, '数字填空：不存');
@@ -3562,6 +3612,16 @@ await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核�
     ok(all(box).some(n => n.tag === 'pre' && String(n.textContent).includes('<演变史>') && String(n.textContent).includes('约翰（char00001）')), '看演变史：就是放进提示词的那一段');
     btnOf('去存档里看').fire('click');
     eq(calls.archive, 'char00001', '去存档里看：交给资料库切到「存档」');
+    btnOf('用现在的样子刷新').fire('click');
+    await new Promise(r => setTimeout(r, 0));
+    btnOf('用现在的样子刷新').fire('click');
+    await new Promise(r => setTimeout(r, 0));
+    eq([store.named.人.char00001.edited, !!btnOf('还原成原样')], [null, false], '刷新两次都行：变量里的样子和原样一样，就不算改过、没有还原按钮');
+    inputOf('等级').value = '8'; inputOf('等级').fire('input');
+    btnOf('保存修改').fire('click');
+    btnOf('还原成原样').fire('click');
+    await new Promise(r => setTimeout(r, 0));
+    eq([store.named.人.char00001.edited, inputOf('等级').value], [null, '5'], '还原成原样');
 
     // 卡作者预置的模板：改了存成镜像，能还原
     page.open('dex00003');
@@ -3589,7 +3649,8 @@ await test('图鉴 5c：资料库的图鉴页签——列表、改具名（核�
     page.open('card:人/老王');
     inputOf('等级').value = '2'; inputOf('等级').fire('input');
     btnOf('保存修改').fire('click');
-    eq([card.named.人.老王.data.等级, card.named.人.老王.edited], [2, true], '这张卡通用的具名也能改');
+    eq([card.named.人.老王.data.等级, card.named.人.老王.edited, card.named.人.老王.original.等级], [2, true, 1], '这张卡通用的具名也能改；第一次改时备份原样');
+    ok(all(row('等级')).some(n => n.className === 'mvk-badge mvk-dex-changed') && btnOf('还原成原样'), '标「改过」，能还原');
 
     btnOf('导出成世界书条目').fire('click');
     eq([calls.exported.length, calls.exported.filter(e => e.comment.startsWith('图鉴·模板')).length], [7, 4], '导出：4 个模板 + 3 条具名');

@@ -1,13 +1,15 @@
 // MVU 变量库管理插件 · 资料库的「图鉴」页签（v0.5 第 5 步 5c，插件规格书 §9.28.2a、§9.28.2b、§9.28.12）
 // 资料库里唯一能改东西的一页（驾驶员 12-11 定：存档只读、图鉴可以改）。改的规矩照 §9.28.2b：只能改值，字段、类型、编号锁住；
 // 数组、对象类型的字段里面可以加、删项；改了不回写变量（图鉴只放进提示词）。
-// 能做的：看、改模板和具名；具名重选或清空参考的模板；刷新一次；看演变史、把演变史的触发词写进输入框；
+// 能做的：看、改模板和具名（不限次数）；具名重选或清空参考的模板；用现在的样子刷新（不限次数）；还原成原样；看演变史、把演变史的触发词写进输入框；
 // 勾几条具名「做成模板」；把图鉴导出成世界书条目（只交给浏览器下载，不改世界书）；卡作者预置的模板改了能还原。
+// 改过的字段（驾驶员 12-12 定）：不记改了什么、改了几次，只机械地和原样的备份比，不一样的字段标「改过」。
 // 这里不碰酒馆：数据和写回都经 host（index.js）走，写仓库由 shell/runtime.mjs 管。所有内容用 textContent 写，不拼 HTML。
 
 import {
   allTemplates, listNamed, getNamed, schemaFor, kindOf, editNamed, editCardNamed, refreshNamed, templatizeDraft, saveTemplate,
-  exportWorldEntries, presetChanged, isPresetTemplate, restorePresetTemplate, setNamedTemplate, diffFromTemplate,
+  exportWorldEntries, presetChanged, presetChanges, isPresetTemplate, restorePresetTemplate, setNamedTemplate, diffFromTemplate,
+  restoreNamed, restoreCardNamed, cardNamedChanges,
 } from '../core/dex.mjs';
 import { buildEvolution, formatEvolution, evolveTrigger } from '../core/evolve.mjs';
 import { getPath, latestOf } from '../core/core.mjs';
@@ -45,7 +47,8 @@ export function blankLike(sample) {
 }
 
 const SCOPE_WORDS = { chat: '这段聊天', card: '这张卡通用', preset: '卡作者预置' };
-const SOURCE_WORDS = { edited: '你改过', refreshed: '手动刷新过', first: '第一次登场时的样子' };
+const SOURCE_WORDS = { edited: '你改过', first: '第一次登场时的样子' };
+const changedWord = n => (n ? `你改过 ${n} 项` : '');
 
 /**
  * 图鉴页面的列表（纯数据，测试也用）。
@@ -64,7 +67,7 @@ export function buildDexList({ store, config, card, backup }) {
   });
   const named = (store && config ? listNamed(store, config) : []).map(n => ({
     id: `${n.collection}/${n.key}`, kind: 'named', name: n.name, key: n.key, collection: n.collection, aliases: n.aliases, template: n.template,
-    keywords: n.aliases, sub: [n.key, `第 ${n.floor} 层登场`, n.source !== 'first' ? SOURCE_WORDS[n.source] : '', n.template ? `参考 ${n.template}` : ''].filter(Boolean).join(' · '),
+    keywords: n.aliases, sub: [n.key, `第 ${n.floor} 层登场`, changedWord(n.changed.length), n.template ? `参考 ${n.template}` : ''].filter(Boolean).join(' · '),
   }));
   const cardNamed = [];
   if (card && isObj(card.named)) {
@@ -72,8 +75,9 @@ export function buildDexList({ store, config, card, backup }) {
       if (!isObj(bag)) continue;
       for (const [name, e] of Object.entries(bag)) {
         if (!isObj(e)) continue;
+        const ch = cardNamedChanges(e);
         cardNamed.push({ id: `card:${col}/${name}`, kind: 'cardNamed', name, collection: col, keywords: Array.isArray(e.aliases) ? e.aliases : [],
-          template: typeof e.template === 'string' ? e.template : '', sub: [`集合：${col}`, e.edited ? '你改过' : '', e.template ? `参考 ${e.template}` : ''].filter(Boolean).join(' · ') });
+          template: typeof e.template === 'string' ? e.template : '', sub: [`集合：${col}`, ch.known ? changedWord(ch.changed.length) : ch.edited ? '你改过' : '', e.template ? `参考 ${e.template}` : ''].filter(Boolean).join(' · ') });
       }
     }
   }
@@ -181,10 +185,11 @@ function editorFor(value, opts) {
 }
 
 /**
- * 整条内容的表单：第一层字段一行一个（名字锁住），模板多一栏「填写建议」，具名标出和模板不一样的字段。
+ * 整条内容的表单：第一层字段一行一个（名字锁住），模板多一栏「填写建议」，具名标出和模板不一样的字段；
+ * changed（字段名的集合）里的字段标「改过」（和原样的备份机械比对出来的）。
  * @returns {{ node, getData(), getHints() }}
  */
-function buildForm(data, { hints = null, templateData = null, onChange }) {
+function buildForm(data, { hints = null, templateData = null, changed = null, onChange }) {
   const box = el('div', 'mvk-dex-form');
   const rows = [];
   const differs = templateData ? new Set(diffFromTemplate(data, templateData)) : null;
@@ -192,6 +197,7 @@ function buildForm(data, { hints = null, templateData = null, onChange }) {
     const row = el('div', 'mvk-dex-top');
     const head = el('div', 'mvk-dex-top-head');
     head.append(el('span', 'mvk-dex-key', k));
+    if (changed && changed.has(k)) head.append(el('span', 'mvk-badge mvk-dex-changed', '改过'));
     if (differs && differs.has(k)) {
       const tv = templateData[k];
       head.append(el('span', 'mvk-badge mvk-dex-diff', tv === undefined ? '模板里没有这一项' : `和模板不同（模板：${typeof tv === 'string' ? tv : JSON.stringify(tv)}）`));
@@ -424,15 +430,21 @@ export function mountDexPage(container, host) {
     const t = list.templates[it.id];
     detail.append(headBox(t.name, it.sub));
     if (it.preset) detail.append(el('p', 'mvk-note', it.changed
-      ? '这是卡作者预置的模板，你改过。改的是这张卡通用里的一份镜像；可以点「还原成卡作者的」改回来。'
+      ? '这是卡作者预置的模板，你改过（标「改过」的是和卡作者原样不一样的地方）。改的是这张卡通用里的一份镜像；可以点「还原成卡作者的」改回来。'
       : '这是卡作者预置的模板。改了会存成这张卡通用里的一份镜像（编号不变），卡作者的原样留着，随时能还原。'));
     const nameIn = el('input', 'text_pole mvk-dex-input');
     nameIn.type = 'text'; nameIn.value = t.name; nameIn.setAttribute('aria-label', '模板名字'); nameIn.addEventListener('input', touch);
     const kwIn = el('input', 'text_pole mvk-dex-input');
     kwIn.type = 'text'; kwIn.value = t.keywords.join('、'); kwIn.placeholder = '关键词，用顿号或逗号隔开'; kwIn.setAttribute('aria-label', '关键词'); kwIn.addEventListener('input', touch);
+    const pc = it.preset ? presetChanges({ backup: data.backup, config: data.config, card: data.card, id: it.id }) : null;
     const meta = el('div', 'mvk-dex-meta');
-    for (const [label, input] of [['名字', nameIn], ['关键词', kwIn]]) { const l = el('label', 'mvk-dex-line'); l.append(el('span', 'mvk-dex-key', label), input); meta.append(l); }
-    const form = buildForm(t.data, { hints: t.hints, onChange: touch });
+    for (const [label, input, diff] of [['名字', nameIn, pc && pc.name], ['关键词', kwIn, pc && pc.keywords]]) {
+      const l = el('label', 'mvk-dex-line');
+      l.append(el('span', 'mvk-dex-key', label), input);
+      if (diff) l.append(el('span', 'mvk-badge mvk-dex-changed', '改过'));
+      meta.append(l);
+    }
+    const form = buildForm(t.data, { hints: t.hints, changed: pc ? new Set(pc.fields) : null, onChange: touch });
     const box = issuesBox();
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('保存', () => {
@@ -458,20 +470,21 @@ export function mountDexPage(container, host) {
     const n = getNamed(data.store, data.config, it.collection, it.key);
     if (!n) { detail.append(el('p', 'mvk-note', '这条具名已经不在了（可能楼层被删、回退了）。')); return; }
     const tpl = n.template && list.templates[n.template] ? list.templates[n.template] : null;
-    detail.append(headBox(n.name, [`集合：${n.collection}`, `编号 ${n.key}`, `第 ${n.floor} 层登场`, SOURCE_WORDS[n.source]].join(' · ')));
+    detail.append(headBox(n.name, [`集合：${n.collection}`, `编号 ${n.key}`, `第 ${n.floor} 层登场`, n.changed.length ? changedWord(n.changed.length) : SOURCE_WORDS.first].join(' · ')));
     if (n.aliases.length) detail.append(el('p', 'mvk-detail-meta', `又名 ${n.aliases.join('、')}`));
+    if (n.changed.length) detail.append(el('p', 'mvk-note', '标「改过」的是和原样（第一次登场时的备份）不一样的项。改、刷新都不限次数，随时能「还原成原样」。'));
     detail.append(templatePicker({ collection: n.collection, template: n.template }, id => {
       commit((store, config, card) => setNamedTemplate({ store, card, scope: 'chat', collection: n.collection, key: n.key, template: id }), id ? '参考模板改好了。' : '已经不参考模板了。');
     }));
     const box = issuesBox();
-    const form = buildForm(n.data, { templateData: tpl ? tpl.data : null, onChange: touch });
+    const form = buildForm(n.data, { templateData: tpl ? tpl.data : null, changed: new Set(n.changed), onChange: touch });
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('保存修改', () => {
       const edited = form.getData();
       commit((store, config) => editNamed({ store, config, collection: n.collection, key: n.key, data: edited, schema: schemaOf(n.collection, n.key) }), '已保存（存档不动，变量不动）。');
     }, 'mvk-dex-btn mvk-dex-primary'));
-    const refresh = btn(n.refreshed ? '已经刷新过一次' : '刷新一次', () => {
-      host.confirm([`用「${n.name}」现在的样子刷新这条具名？`, '第一次登场时常常写不全，可以刷新一次（只能一次），取现在变量里（不在变量里就取存档最新）的样子。'])
+    const refresh = btn('用现在的样子刷新', () => {
+      host.confirm([`用「${n.name}」现在的样子替换这条具名的内容？`, '取现在变量里（不在变量里就取存档最新）的样子。刷新几次都行；原样有备份，随时能还原。'])
         .then(yes => {
           if (!yes) return;
           commit((store, config, card) => {
@@ -480,12 +493,20 @@ export function mountDexPage(container, host) {
             const entry = store.objects[n.collection] && store.objects[n.collection][n.key];
             const latest = entry ? latestOf(entry) : null;
             const now = isObj(inVars) ? clone(inVars) : latest ? latest.data : null;
-            return refreshNamed({ store, config, collection: n.collection, key: n.key, data: now, floor: latest ? latest.floor : n.floor, card });
+            return refreshNamed({ store, config, collection: n.collection, key: n.key, data: now, card });
           }, '刷新好了。');
         });
     });
-    refresh.disabled = n.refreshed;
-    actions.append(refresh,
+    actions.append(refresh);
+    if (n.changed.length) {
+      actions.append(btn('还原成原样', () => {
+        host.confirm([`把「${n.name}」还原成原样（第一次登场时的备份）？`, `标「改过」的 ${n.changed.length} 项会改回去。`]).then(yes => {
+          if (!yes) return;
+          commit(store => restoreNamed({ store, collection: n.collection, key: n.key }), '已还原成原样。');
+        });
+      }));
+    }
+    actions.append(
       btn(state.evo === n.key ? '收起演变史' : '看演变史', () => { state.evo = state.evo === n.key ? null : n.key; renderDetail(); }),
       btn('写进输入框', () => { host.toInput(evolveTrigger(n.key, n.name)); host.notify('info', '已把演变史的触发词写进输入框：发出去时插件会把它的演变史放进提示词。'); }),
       btn('去存档里看', () => host.openArchive(n.key)));
@@ -501,17 +522,28 @@ export function mountDexPage(container, host) {
     const e = data.card && data.card.named && data.card.named[it.collection] && data.card.named[it.collection][it.name];
     if (!isObj(e)) { detail.append(el('p', 'mvk-note', '这条具名已经不在了。')); return; }
     const tpl = e.template && list.templates[e.template] ? list.templates[e.template] : null;
+    const ch = cardNamedChanges(e);
     detail.append(headBox(it.name, it.sub), el('p', 'mvk-note', '这张卡通用的具名：换了聊天也在，提到它而这段聊天里还没有同名对象时放进提示词。'));
+    if (ch.known && ch.changed.length) detail.append(el('p', 'mvk-note', '标「改过」的是和原样（复制进来时的备份）不一样的项。改不限次数，随时能「还原成原样」。'));
+    if (!ch.known && ch.edited) detail.append(el('p', 'mvk-note', '这条是旧版改过的，当时没留原样：标不出改了哪几项，也不能还原。'));
     detail.append(templatePicker({ collection: it.collection, template: e.template || '' }, id => {
       commit((store, config, card) => setNamedTemplate({ store, card, scope: 'card', collection: it.collection, key: it.name, template: id }), id ? '参考模板改好了。' : '已经不参考模板了。');
     }));
     const box = issuesBox();
-    const form = buildForm(e.data, { templateData: tpl ? tpl.data : null, onChange: touch });
+    const form = buildForm(e.data, { templateData: tpl ? tpl.data : null, changed: new Set(ch.changed), onChange: touch });
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('保存修改', () => {
       const edited = form.getData();
       commit((store, config, card) => ({ ...editCardNamed({ card, collection: it.collection, name: it.name, data: edited, schema: schemaOf(it.collection, '') }), cardChanged: true }), '已保存。');
     }, 'mvk-dex-btn mvk-dex-primary'));
+    if (ch.known && ch.changed.length) {
+      actions.append(btn('还原成原样', () => {
+        host.confirm([`把「${it.name}」还原成原样（复制进来时的备份）？`, `标「改过」的 ${ch.changed.length} 项会改回去。`]).then(yes => {
+          if (!yes) return;
+          commit((store, config, card) => restoreCardNamed({ card, config: config || data.config, collection: it.collection, name: it.name }), '已还原成原样。');
+        });
+      }));
+    }
     detail.append(...[box, form.node, actions].filter(Boolean));
   }
 
@@ -561,9 +593,9 @@ export function mountDexPage(container, host) {
   // ───────── 导出成世界书条目（只下载） ─────────
   function doExport() {
     const named = [
-      ...listNamed(data.store || {}, data.config || { collections: [] }).map(n => ({ collection: n.collection, name: n.name, aliases: n.aliases, data: n.data, template: n.template })),
+      ...listNamed(data.store || {}, data.config || { collections: [] }).map(n => ({ collection: n.collection, name: n.name, aliases: n.aliases, data: n.data, template: n.template, changed: n.changed })),
       ...Object.entries((data.card && data.card.named) || {}).flatMap(([col, bag]) => Object.values(isObj(bag) ? bag : {}).filter(isObj)
-        .map(e => ({ collection: col, name: e.name, aliases: e.aliases || [], data: e.data, template: e.template || '' }))),
+        .map(e => ({ collection: col, name: e.name, aliases: e.aliases || [], data: e.data, template: e.template || '', changed: cardNamedChanges(e).changed }))),
     ];
     // 同名的具名只导出一条（这段聊天的优先）
     const seen = new Set();

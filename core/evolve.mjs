@@ -92,7 +92,7 @@ export function buildEvolution({ store, config, key, collection, limit = EVOLVE_
   const aliases = Array.from(new Set([...(named ? named.aliases : []), ...list(entry.aliases)])).filter(a => a !== name);
   const out = {
     collection: colId, key, name, aliases,
-    start: named ? { floor: named.floor, source: named.source, template: named.template, data: named.data } : null,
+    start: named ? { floor: named.floor, source: named.source, template: named.template, data: named.data, changed: named.changed || [] } : null,
     events: [], digests: [], summaries: [], summariesTotal: 0, summariesCovered: 0,
     changes: changeLines(entry), latest: latest ? { floor: latest.floor, reason: latest.reason, data: JSON.parse(JSON.stringify(latest.data)) } : null,
   };
@@ -160,7 +160,7 @@ export function formatEvolution(evos, config) {
   const sumLine = s => (s.gone ? `第 ${s.floor} 层附近（楼层已删除）｜${s.text}` : `第 ${s.floor} 层｜${s.text}`);
   for (const e of items) {
     lines.push(`【${e.name}（${e.key}）】${e.aliases.length ? `又叫：${e.aliases.join('、')}｜` : ''}集合：${e.collection}`);
-    if (e.start) lines.push(`起点（第 ${e.start.floor} 层第一次登场${e.start.source === 'edited' ? '，玩家改过' : e.start.source === 'refreshed' ? '，手动刷新过' : ''}）：${JSON.stringify(e.start.data)}`);
+    if (e.start) lines.push(`起点（第 ${e.start.floor} 层第一次登场${e.start.source === 'edited' ? `，玩家改过${Array.isArray(e.start.changed) && e.start.changed.length ? `：${e.start.changed.join('、')}` : ''}` : ''}）：${JSON.stringify(e.start.data)}`);
     if (e.events.length) {
       lines.push('大总结：');
       for (const v of e.events) {
