@@ -639,7 +639,8 @@ function collectOwned(config, lookup, rootKey) {
     for (const col of config.collections) {
       if (!col.ownerField) continue;
       for (const [key, item] of lookup(col)) {
-        if (seen.has(key) || !isObj(item) || item[col.ownerField] !== owner) continue;
+        // 归属可以是一个编号，也可以是列表（第 23 条起的新结构：归属是列表，物品一般只有一个）
+        if (seen.has(key) || !isObj(item) || !(Array.isArray(item[col.ownerField]) ? item[col.ownerField].includes(owner) : item[col.ownerField] === owner)) continue;
         seen.add(key);
         out.push({ col, key, item });
         queue.push(key);

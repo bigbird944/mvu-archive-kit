@@ -1137,6 +1137,14 @@ await test('MVU 预设：组装出的组件带记号、条目位置正确、正�
   const [strip, stripR] = re('mvk-mvu-strip');
   ok(stripR.promptOnly && !stripR.markdownOnly, '这条只作用于发给模型的内容');
   eq([done.replace(strip, ''), half.replace(strip, '')], ['正文。\n', '正文。\n'], '发给模型时去掉更新块（含没写完的）');
+  const [echo, echoR] = re('mvk-var-echo');
+  ok(echoR.markdownOnly && echoR.promptOnly && echoR.placement.join() === '2', '照抄的变量块：显示和发给模型时都去掉，只管模型回复，不改聊天记录原文（世界书里的「当前变量」不受影响）');
+  const copied = '<status_current_variables>\n角色:\n  钱掌柜: {}\n</status_current_variables>\n\n钱掌柜笑眯眯地接过铜钱。';
+  eq(copied.replace(echo, echoR.replaceString), '钱掌柜笑眯眯地接过铜钱。', '回复开头照抄的变量块去掉');
+  const open = '<status_current_variables>\n角色:';
+  eq(open.replace(echo, echoR.replaceString), open, '没写完整的不动（免得把整条回复吃掉）');
+  const cur = entries.find(e => e.comment === '[存档插件]当前变量').content;
+  ok(cur.includes('不要复述、不要照抄') && cur.includes('不要自己另写一份变量清单') && !cur.includes('变量更新规则写'), '「当前变量」后面写明只供参考、不要照抄、不要另写变量清单（不提「按规则改变量」：额外模型方式下正文模型会因此自己编一个更新块）');
 });
 
 await test('MVU 预设：MVU 本体和结构适配器主源失败时换备用镜像', async () => {
@@ -1176,7 +1184,7 @@ await test('MVU 预设：只给没有 MVU 的卡装；装上、撤回都不伤�
   const built = mvu.buildMvuComponents('简易', readPreset('简易'));
   const parts = { scripts: [...sampleParts().scripts, ...built.components.scripts], regexes: built.components.regexes, entries: built.components.entries };
   const r = kit.planInjection(original, { components: parts, inspection, mvuPreset: '简易', adapterConfig: built.adapterConfig });
-  eq(r.changes.added, { scripts: 4, regexes: 3, entries: 4 }, '插件组件和 MVU 预设一起装上');
+  eq(r.changes.added, { scripts: 4, regexes: 4, entries: 4 }, '插件组件和 MVU 预设一起装上');
   eq(r.card.data.character_book.entries[0], plainCard().data.character_book.entries[0], '原有条目不动');
   eq(kit.inspectCard(r.card).installed.mvuPreset, '简易', '安装记录里写明预设');
   eq(kit.removeInjection(r.card), plainCard(), '撤回后与原卡完全一致');
@@ -1256,7 +1264,7 @@ await test('MVU 预设「重型」：文件齐全，结构、初始变量、规�
   }
   ok(OUTPUT_FORMAT.includes('不要用 move') && OUTPUT_FORMAT.includes('都要有对应的修改'), '输出格式限定四种操作，分析与修改要对得上');
   const built = mvu.buildMvuComponents('重型', files);
-  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length], [2, 3, 5], '比基础预设多一条通用规则');
+  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length], [2, 4, 5], '比基础预设多一条通用规则');
   const plain = mvu.buildMvuComponents('重型', files, { withRules: false });
   eq([plain.components.entries.length, plain.hasRules, built.hasRules], [4, false, true], '通用规则可以不装');
   const rules = built.components.entries.find(e => e.comment === '[存档插件]通用规则');
@@ -1326,7 +1334,7 @@ await test('MVU 预设「UniPhone」（方案二）：照搬的部分完整，�
   checkAdapterFields(JSON.parse(files.adapter), files.schema, init);
   ok(files.schema.includes(mvu.PINNED.mvuZod) && !/cdn\.jsdelivr\.net/.test(files.schema), '结构适配器用的是固定版本');
   const built = mvu.buildMvuComponents('UniPhone', files, { allowShelved: true });
-  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length, built.hasRules], [2, 3, 4, false], '组件数量；没有附带规则');
+  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length, built.hasRules], [2, 4, 4, false], '组件数量；没有附带规则');
   const fmt = built.components.entries.find(e => e.comment === '[mvu_update][存档插件]变量输出格式').content;
   ok(fmt.includes('<UpdateVariable>') && fmt.includes('add 需 op') && fmt !== OUTPUT_FORMAT, '输出格式用小手机的写法（add / replace / remove）');
   ok(built.notes.some(n => n.includes('MTTT.Sir') && n.includes(mvu.UNIPHONE_CREDIT.post)), '装好后的提示里有原作者和原帖');
@@ -1408,10 +1416,10 @@ await test('MVU 预设「联动」（方案四）：小手机部分与方案二�
 
 await test('MVU 预设：四套方案都在清单里且都能装；用到小手机内容的两套带署名', () => {
   const list = mvu.listMvuPresets();
-  eq(list.map(p => [p.id, p.available]), [['简易', true], ['仅记录', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', true]], '清单与可用状态：小手机系两套列为备选');
-  eq(list.map(p => !!p.credit), [false, false, true, false, true, false], '只有用到小手机内容的两套带署名');
+  eq(list.map(p => [p.id, p.available]), [['必装', true], ['简易', true], ['仅记录', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', true]], '清单与可用状态：小手机系两套列为备选');
+  eq(list.map(p => !!p.credit), [false, false, false, true, false, true, false], '只有用到小手机内容的两套带署名');
   const d = set.describeSetting('mvuPreset', null);
-  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['简易', false], ['仅记录', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', false]], '控制台选项跟着清单走');
+  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['必装', false], ['简易', false], ['仅记录', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', false]], '控制台选项跟着清单走');
   ok(d.options.filter(o => o.disabled).every(o => /备选/.test(o.note) && /原作者/.test(o.note)), '不能装的选项写明原因');
   for (const id of ['UniPhone', '联动']) {
     const o = d.options.find(x => x.value === id);
@@ -1893,7 +1901,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
     eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；备选的预设单独列出');
-    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设');
+    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('必装（新结构，测试中）|基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设（新结构的必装排第一）');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 
     // 第 5 步 5a：控制台里选别的卡（这时当前聊天用的是「原卡.png」；假酒馆里几张卡的名字都叫「无变量卡」，按头像文件名认）
@@ -2363,7 +2371,7 @@ await test('安装：复制副本、只改副本、另建世界书；重装不�
   const w = Object.values(t.worlds[r.worldName].entries);
   eq(w.slice(0, 2).map(e => e.comment), ['人物', '世界观'], '原条目按原来的显示顺序搬过来');
   eq([w.length, w.filter(e => e.extensions[kit.ENTRY_MARK]).length, w.map(e => e.uid).join()], [7, 5, '0,1,2,3,4,5,6'], '后面接插件的条目（重型带通用规则，共 5 条），编号重排');
-  ok(copy.data.extensions.tavern_helper.scripts.some(x => x.id === 'mvk-mvu-schema') && copy.data.extensions.regex_scripts.length === 4, '脚本和正则写进了副本');
+  ok(copy.data.extensions.tavern_helper.scripts.some(x => x.id === 'mvk-mvu-schema') && copy.data.extensions.regex_scripts.length === 5, '脚本和正则写进了副本');
   ok(r.notes[0].includes('原卡没有被改动') && r.notes.some(n => n.includes('原来的 2 条 + 插件的 5 条')), '结果说明');
   eq(r.backup.data.extensions.world, '原书', '顺带给出副本改动前的备份');
 
@@ -3273,7 +3281,7 @@ await test('MVU 预设「仅记录」：只有记事四件套；三套预设的�
     ok(!/近期事件|阶段总结/.test(other.schema + other.updateRules + other.initVar + other.panel + other.adapter), `「${id}」不再有旧的近期事件、阶段总结`);
   }
   const built = mvu.buildMvuComponents('仅记录', files);
-  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length, built.hasRules], [2, 3, 4, false], '组件数量');
+  eq([built.components.scripts.length, built.components.regexes.length, built.components.entries.length, built.hasRules], [2, 4, 4, false], '组件数量');
   const rules = built.components.entries.find(e => e.comment === '[mvu_update][存档插件]变量更新规则').content;
   const record = files.recordRules.trim();
   ok(rules.includes(record) && !rules.includes('{{'), '共用的记事规则填进去了');
@@ -4130,6 +4138,201 @@ await test('5e 原生 MVU 卡：三选一（③还不能选）；让模型写适
   const many = Array.from({ length: 9 }, (_, i) => ({ name: `条目${i}`, enabled: i % 3 !== 0 }));
   eq(native.mentionText(many), '，世界书里写到它的条目：条目1、条目2、条目4、条目5、条目7、条目8 等，共 9 条（3 条停用中）', '写到字段的条目多了只列 6 条（开着的在前），说总数');
   eq([native.mentionText([]), native.mentionText([{ name: 'A', enabled: false }])], ['，世界书里没有条目写到它', '，世界书里写到它的条目：A（停用中）'], '没有、少的时候照常列');
+});
+
+
+// ───────── 第 23 条：必装（核心 + 基础字段），按版块组装 ─────────
+const readSections = id => mvu.readPresetFiles(id, p => readFileSync(plugin(p), 'utf8'));
+// 结构签名：规则里第一个代码块，每行「名字（类型）：record<编号,{ 字段; 字段:… }>」或「名字：{ … }」
+const signatureOf = rules => {
+  const block = /```\n([\s\S]*?)\n```/.exec(rules.replace(/\r/g, ''))[1];
+  const out = {};
+  for (const line of block.split('\n')) {
+    const m = /^([^（：]+)(?:（[^）]*）)?：(.*)$/.exec(line.trim());
+    if (!m) continue;
+    const body = /\{(.*)\}/.exec(m[2]);
+    if (!body) { out[m[1]] = null; continue; }
+    // 顶层按「;」分；字段名是冒号、括号之前那一段
+    let depth = 0, cur = '';
+    const parts = [];
+    for (const ch of body[1]) {
+      if (ch === '{' || ch === '(' || ch === '（') depth++;
+      if (ch === '}' || ch === ')' || ch === '）') depth--;
+      if (ch === ';' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+    }
+    parts.push(cur);
+    out[m[1]] = parts.map(p => p.trim().split(/[:(（]/)[0].trim()).filter(Boolean);
+  }
+  return out;
+};
+
+// 版块结构真跑（Zod 3 没有 prefault，用 default 顶替）
+const runSections = code => {
+  const proto = zodLib.ZodType.prototype;
+  if (!Object.prototype.hasOwnProperty.call(proto, 'prefault')) proto.prefault = proto.default;
+  let registered = null;
+  const body = code.replace(/^const \{ registerMvuSchema \} = await \(async \(\) => \{[\s\S]*?\n\}\)\(\);\n/m, '').replace(/^import [^\n]+\n/m, '');
+  new Function('z', 'registerMvuSchema', '$', body)(zodLib, s => { registered = s; }, fn => fn());
+  ok(registered, '结构注册了');
+  return registered;
+};
+
+await test('必装：按版块拼出结构、初始变量、面板；每个版块一条规则、一条关着的 [mvu_kit] 条目', async () => {
+  const files = await readSections('必装');
+  eq(files.sections.map(s => s.id), ['核心', '基础'], '清单里的两个版块');
+  const parts = mvu.assembleSections('必装', files);
+  checkSyntax(parts.schema, 'core23');
+  eq(Object.keys(parts.initVar), ['当前场景', '世界', '世界法则', '主角', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词', '记事'], '初始变量：基础在前、记事在最后');
+  eq(status.checkLayout(parts.panel), [], '拼出来的面板合格');
+  eq(parts.panel.sections.slice(-2).map(s => s.path), ['记事.未了结', '记事'], '核心的面板放最后');
+  for (const s of parts.panel.sections) ok(status.getPath(parts.initVar, s.path) !== undefined, `面板里的「${s.path}」在初始变量里`);
+  const built = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse });
+  const names = built.components.entries.map(e => e.comment);
+  eq(names, ['[InitVar][存档插件]初始变量', '[存档插件]当前变量', '[mvu_update][存档插件]变量更新规则·核心', '[mvu_update][存档插件]变量更新规则·基础字段', '[mvu_update][存档插件]变量输出格式', '[mvu_kit][存档插件]核心', '[mvu_kit][存档插件]基础字段'], '世界书条目');
+  const byName = n => built.components.entries.find(e => e.comment === n);
+  ok(byName('[mvu_kit][存档插件]核心').enabled === false && byName('[mvu_kit][存档插件]基础字段').enabled === false && byName('[mvu_kit][存档插件]核心').constant === false, '作者参数条目关着（不发给模型）');
+  const coreRules = byName('[mvu_update][存档插件]变量更新规则·核心').content;
+  ok(coreRules.includes(files.recordRules.trim()) && !coreRules.includes('{{'), '核心规则里填进了共用的记事规则');
+  ok(!byName('[mvu_update][存档插件]变量更新规则·基础字段').content.includes('{{'), '基础规则没有占位符');
+  eq([built.authorEntries, built.components.scripts.length, built.components.regexes.length], [true, 2, 4], '作者参数走条目；脚本、正则照旧');
+  ok(built.components.scripts[0].content.includes('await (async () =>') && !/^import /m.test(built.components.scripts[0].content), '结构适配器换成按镜像加载');
+  // 同一个版块在几套预设里一字不差：现在只有必装用；记事一段和旧三套一字不差
+  const block = text => /\/\/ @记事:begin[\s\S]*?\/\/ @记事:end/.exec(text.replace(/\r/g, ''))[0];
+  eq(block(files.sections[0].schema), block(readPreset('仅记录').schema), '核心版块的记事一段和「仅记录」一字不差');
+  eq(parts.initVar.记事, JSON.parse(readPreset('仅记录').initVar).记事, '记事的初始变量一样');
+  let bad = '';
+  try { mvu.buildMvuComponents('必装', { ...files, sections: files.sections.map(s => (s.id === '基础' ? { ...s, kit: '角色:\n  名字字段: 名称\n' } : s)) }, { parseYaml: kitParse }); } catch (e) { bad = e.message; }
+  ok(bad.includes('作者参数有问题') && bad.includes('名字字段'), `作者参数写错就不装：${bad}`);
+  let miss = '';
+  try { mvu.assembleSections('必装', { ...files, sections: files.sections.slice(0, 1) }); } catch (e) { miss = e.message; }
+  ok(miss.includes('版块文件不全'), '少了版块不组装');
+});
+
+await test('必装：作者参数（[mvu_kit]）解析出的配置——编号前缀、地点按层级、只有物品技能载具跟着持有者走', async () => {
+  const files = await readSections('必装');
+  const built = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse });
+  const c = core.normalizeConfig(built.adapterConfig);
+  eq(c.errors, [], '配置检查通过');
+  const cols = Object.fromEntries(c.config.collections.map(x => [x.id, x]));
+  eq(Object.keys(cols), ['总结', '大总结', '未了结', '世界', '世界法则', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词'], '集合');
+  eq(Object.fromEntries(Object.entries(cols).map(([k, x]) => [k, x.uid.prefix])), { 总结: 'sum', 大总结: 'evt', 未了结: 'open', 世界: 'world', 世界法则: 'law', 角色: 'char', 技能: 'skill', 物品: 'item', 事项: 'task', 地点: 'loc', 势力: 'fac', 据点: 'base', 群组: 'grp', 载具: 'veh', 特定名词: 'term' }, '编号前缀照 §9.25.9');
+  eq(cols.地点.uid.by, { field: '层级', map: { 洲际: 'cont', 疆域: 'terr', 省际: 'prov', 城市: 'city', 乡镇: 'town', 城区: 'area', 街道: 'street', 场所: 'loc', 位置: 'zone' } }, '地点按层级换前缀');
+  eq(Object.entries(cols).filter(([, x]) => x.ownerField).map(([k]) => k), ['技能', '物品', '载具'], '跟着持有者走的只有技能、物品、载具（角色、地点的归属只用来读关系）');
+  eq(Object.entries(cols).filter(([, x]) => x.presence).map(([k]) => k), ['未了结', '角色', '技能', '物品', '事项', '载具'], '常驻型才有活跃开关；按需型、引用型这一版留在变量里');
+  eq(cols.角色.aliasFields, ['公开名号', '私人称呼'], '角色用公开名号和私人称呼认人');
+  eq([c.config.sweep, c.config.mirror, c.config.notes.path, c.config.backupInterval], ['user', true, '记事', 20], '插件设置照旧预设');
+  if (!zodLib) return;
+  const S = runSections(built.components.scripts[0].content);
+  const obj = path => S.parse({ [path]: { x00001: {} } })[path].x00001;
+  for (const x of c.config.collections) {
+    const fields = x.path.startsWith('记事.') ? Object.keys(S.parse({ 记事: { [x.path.slice(3)]: { k: {} } } }).记事[x.path.slice(3)].k) : Object.keys(obj(x.path));
+    for (const f of [x.nameField, ...x.aliasFields, x.ownerField, x.presence && x.presence.field, ...(x.briefFields || []), x.uid.by && x.uid.by.field].filter(Boolean)) ok(fields.includes(f), `「${x.id}」用到的字段「${f}」在结构里`);
+  }
+});
+
+await test('必装：结构真跑一遍；结构签名、规则里的模板都和结构一字不差（本机有 Zod 时）', async () => {
+  if (!zodLib) return;
+  const files = await readSections('必装');
+  const parts = mvu.assembleSections('必装', files);
+  const S = runSections(parts.schema);
+  eq(S.parse(parts.initVar), parts.initVar, '初始变量通过校验且原样不变');
+  eq(Object.keys(S.parse({})), Object.keys(parts.initVar), '空变量会被补出每一块，记事在最后');
+  // 签名 ↔ 结构
+  const keysOf = name => {
+    if (name === '当前场景' || name === '主角') return Object.keys(S.parse({})[name]);
+    if (['总结', '大总结', '未了结'].includes(name)) return Object.keys(S.parse({ 记事: { [name]: { k: {} } } }).记事[name].k);
+    return Object.keys(S.parse({ [name]: { x00001: {} } })[name].x00001);
+  };
+  for (const s of files.sections) {
+    const sig = signatureOf(s.rules);
+    ok(Object.keys(sig).length > 0, `「${s.id}」规则开头有结构签名`);
+    for (const [name, fields] of Object.entries(sig)) {
+      if (fields === null) continue; // 摘要是列表，没有字段
+      eq(fields, keysOf(name), `「${s.id}」签名里的「${name}」和结构一字不差（顺序也一样）`);
+    }
+  }
+  eq(Object.keys(signatureOf(files.sections[1].rules)), ['当前场景', '世界', '世界法则', '主角', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词'], '基础版块每一块都有签名');
+  // 规则里的 insert 模板：照模板写出来的对象一项不多一项不少
+  const tpls = [...files.sections[1].rules.replace(/\r/g, '').matchAll(/^\{"op": "insert", "path": "\/([^/]+)\/新#1", "value": (\{.*\})\}$/gm)].map(m => [m[1], JSON.parse(m[2])]);
+  eq(tpls.map(t => t[0]), ['角色', '技能', '物品', '事项', '地点', '载具'], '有模板的几类');
+  for (const [name, value] of tpls) eq(Object.keys(S.parse({ [name]: { x00001: value } })[name].x00001), Object.keys(value), `「${name}」的模板和结构一一对应（顺序也一样）`);
+  // 写歪的值
+  const v = S.parse({ 角色: { char00001: { 名称: '老周', 活跃: '否', 好感: 500, 归属: 'fac00001', 装扮: '布衣' } }, 物品: { item00001: { 名称: '铜钱', 数量: 0, 归属: '主角' }, item00002: { 名称: '剑', 状况: '还行' } }, 地点: { loc00001: { 层级: '村子' } }, 群组: { grp00001: { 人数: '30' } } });
+  eq([v.角色.char00001.活跃, v.角色.char00001.好感, v.角色.char00001.归属, v.角色.char00001.装扮], [false, 100, ['fac00001'], { 整体: '' }], '角色：是／否认得、好感夹到 100、归属写成一个也收成列表、装扮写成一句话时回到默认');
+  eq([v.物品.item00001.活跃, v.物品.item00001.归属, v.物品.item00002.状况, v.物品.item00002.活跃], [false, ['主角'], '完好', true], '物品：数量归零当离场（活跃变 false，不删）；状况写歪回到完好');
+  eq([v.地点.loc00001.层级, v.群组.grp00001.人数], ['场所', 30], '地点层级写歪回到场所；人数写成文字也收');
+  ok(S.parse({ 角色: { c: { 外貌: '长'.repeat(400), 状态: '短'.repeat(100) } } }).角色.c.外貌.length === 300, '描述类最多 300 字');
+});
+
+await test('必装：装到副本上——卡里不另存适配配置，世界书里有关着的 [mvu_kit] 条目，插件读得回来', async () => {
+  const t = fakeTavern({ cards: { '白.png': plainCard() } });
+  const io = { ...t.io, readFile: async p => readFileSync(plugin(p), 'utf8'), parseYaml: kitParse };
+  const r = await cardio.installPreset(io, { avatar: '白.png', presetId: '必装', now: 'n' });
+  const card = t.cards[r.target];
+  const meta = card.data.extensions[kit.META_KEY];
+  eq([meta.mvuPreset, meta.adapterConfig], ['必装', null], '装上了；适配配置不写进卡（作者参数在条目里）');
+  const entries = Object.values(t.worlds[r.worldName].entries);
+  const kits = entries.filter(e => kitMod.isKitEntry(e.comment));
+  eq(kits.map(e => [e.comment, e.disable]), [['[mvu_kit][存档插件]核心', true], ['[mvu_kit][存档插件]基础字段', true]], '两条作者参数条目，关着');
+  const src = await kitMod.kitEntriesOf(card, async n => t.worlds[n] || null);
+  const got = kitMod.parseKitEntries({ entries: src.entries, parse: kitParse, variables: JSON.parse(entries.find(e => e.comment === '[InitVar][存档插件]初始变量').content) });
+  eq([src.source, got.found, got.errors, got.warnings, got.config.collections.length], ['world', 2, [], [], 15], '插件从副本世界书读回作者参数：没有错、没有提醒');
+  const p = set.createProfiles();
+  set.recordAuthorEntry(p, r.target, card, { config: got.config, hash: got.hash, world: r.worldName, source: 'world', names: got.names });
+  const prof = set.resolveProfile(p, r.target, card);
+  eq([prof.source, prof.profile.config.collections.find(x => x.id === '地点').uidPrefix], ['card', 'loc'], '记下来以后按卡作者的参数用');
+  ok(entries.filter(e => /变量更新规则·/.test(e.comment)).every(e => !e.disable) && entries.filter(e => /变量更新规则·/.test(e.comment)).length === 2, '两条版块规则开着');
+});
+
+await test('必装：角色离场时，归属（列表）是他的物品、技能、容器里的东西一起存档；势力离场不带走成员', async () => {
+  const files = await readSections('必装');
+  const cfg = core.normalizeConfig(mvu.buildMvuComponents('必装', files, { parseYaml: kitParse }).adapterConfig).config;
+  const init = mvu.assembleSections('必装', files).initVar;
+  init.角色 = { char00001: { 名称: '老周', 归属: ['fac00001'], 活跃: true } };
+  init.物品 = { item00001: { 名称: '钱袋', 归属: ['char00001'], 活跃: true, 数量: 1 }, item00002: { 名称: '铜钱', 归属: ['item00001'], 活跃: true, 数量: 30 }, item00003: { 名称: '玉佩', 归属: ['主角'], 活跃: true, 数量: 1 } };
+  init.技能 = { skill00001: { 名称: '擒拿', 归属: ['char00001'], 活跃: true } };
+  init.势力 = { fac00001: { 名称: '漕帮', 归属: [] } };
+  const ctx = { store: core.createStore(), config: { ...cfg, sweep: 'rounds' }, initial: init, floors: [] };
+  let r = runFloor(ctx, 1, v => { v.角色.char00001.活跃 = false; });
+  for (let f = 2; f <= 4 && !(r && r.res.evict.length); f++) r = runFloor(ctx, f, () => {});
+  eq(r.res.evict.map(e => e.key).sort(), ['char00001', 'item00001', 'item00002', 'skill00001'], '老周连同钱袋、钱袋里的铜钱、他的技能一起移出');
+  ok('item00003' in r.vars.物品 && 'fac00001' in r.vars.势力, '主角的玉佩、势力留着');
+  const ctx2 = { store: core.createStore(), config: { ...cfg, sweep: 'rounds' }, initial: clone(init), floors: [] };
+  runFloor(ctx2, 1, v => { delete v.势力.fac00001; });
+  const r2 = runFloor(ctx2, 2, () => {});
+  ok('char00001' in r2.vars.角色, '势力被删了，所属的角色不跟着走（角色的归属不是持有者）');
+});
+
+await test('参考模板（参考规范/参考模板/）和必装一致；不在安装列表里', async () => {
+  const { referenceTemplateFiles } = await import('../参考规范/生成参考模板.mjs');
+  const out = await referenceTemplateFiles();
+  for (const [name, text] of Object.entries(out)) eq(readFileSync(plugin(`参考规范/参考模板/${name}`), 'utf8').replace(/\r\n/g, '\n'), text, `「${name}」和必装一致（改了版块文件要运行 node 参考规范/生成参考模板.mjs）`);
+  ok(!Object.keys(mvu.MVU_PRESETS).some(k => k.includes('参考')), '参考模板不在安装列表里');
+  const kits = kitParse(out['作者参数.yaml']);
+  ok(kits && kits.角色 && kits.地点, '作者参数整份能解析');
+});
+
+await test('变量面板：指向别的对象的编号显示成「名字（编号）」；变量里没有的问存档；键和普通文字不动', () => {
+  const data = {
+    当前场景: { 当前地点: 'base00001', 天气: '晴' },
+    角色: { char00001: { 名称: '钱掌柜', 所在地: 'loc00001', 归属: ['fac00009'] } },
+    物品: { item00001: { 名称: '钱袋', 归属: ['主角'] }, item00002: { 名称: '铜钱', 归属: ['item00001'] } },
+    地点: { loc00001: { 名称: '悦来客栈', 归属: ['city00001'] } },
+    据点: { base00001: { 名称: '码头货栈' } },
+    记事: { 未了结: { open00001: { 名称: '押货', 关联对象: ['char00001'] } } },
+  };
+  const layout = { header: [{ label: '地点', path: '当前场景.当前地点' }], sections: [{ path: '角色', kind: 'collection', nameField: '名称', subFields: ['所在地'] }, { path: '物品', kind: 'collection', nameField: '名称', subFields: ['归属'] }, { path: '当前场景' }] };
+  const asked = [];
+  const m = status.buildStatusModel(data, layout, { nameOf: k => { asked.push(k); return k === 'fac00009' ? '漕帮' : null; } });
+  eq(m.header.map(h => h.text), ['码头货栈（base00001）'], '顶上的当前地点带名字');
+  const items = Object.fromEntries(m.sections.flatMap(s => s.items || []).map(i => [i.key, i]));
+  eq([items.char00001.sub, items.item00002.sub, items.item00001.sub], ['悦来客栈（loc00001）', '钱袋（item00001）', '主角'], '卡片副标题里的编号带名字，「主角」不动');
+  const text = JSON.stringify(m.sections);
+  ok(text.includes('漕帮（fac00009）'), '变量里没有的问存档：查到的带名字');
+  ok(text.includes('city00001') && !text.includes('（city00001）'), '查不到的照原样显示编号');
+  ok(asked.includes('fac00009') && asked.includes('city00001') && !asked.includes('char00001'), `变量里有的不去问存档：${asked}`);
+  eq(status.buildStatusModel(data, layout).header[0].text, '码头货栈（base00001）', '不给 nameOf 也认变量里的');
+  ok(data.当前场景.当前地点 === 'base00001', '不改传进来的变量');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

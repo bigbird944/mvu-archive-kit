@@ -90,30 +90,66 @@ function pick(obj, fields, omit) {
   return obj;
 }
 
-function buildItem(key, value, sec) {
-  if (!isObj(value)) return { key, name: key, showKey: false, mark: keyMark(key), badge: '', sub: '', dim: false, dimLabel: '', node: describeValue(value) };
+/**
+ * 编号 → 名字：变量里各集合（含 记事.未了结 这类第二层）里带「名称」的对象；变量里找不到的再问 nameOf（外壳从存档里查）。
+ * 面板里指向别的对象的栏目（归属、所在地、当前地点……）显示成「名字（编号）」，玩家看得出是谁。
+ */
+const ID_LIKE = /^[a-z]+\d{3,}$/;
+function nameIndex(data, nameOf) {
+  const map = new Map();
+  const scan = obj => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (!isObj(v)) continue;
+      if (typeof v.名称 === 'string' && v.名称 && ID_LIKE.test(k)) map.set(k, v.名称);
+      else if (!ID_LIKE.test(k)) for (const [k2, v2] of Object.entries(v)) if (isObj(v2) && typeof v2.名称 === 'string' && v2.名称 && ID_LIKE.test(k2)) map.set(k2, v2.名称);
+    }
+  };
+  scan(data);
+  if (isObj(data.记事)) scan(data.记事);
+  return s => {
+    if (typeof s !== 'string' || !ID_LIKE.test(s)) return s;
+    let n = map.get(s);
+    if (n === undefined && typeof nameOf === 'function') {
+      try { n = nameOf(s) || null; } catch { n = null; }
+      map.set(s, n);
+    }
+    return n ? `${n}（${s}）` : s;
+  };
+}
+/** 值里（不动键）是编号的字符串换成「名字（编号）」 */
+function withNames(v, label) {
+  if (typeof v === 'string') return label(v);
+  if (Array.isArray(v)) return v.map(x => withNames(x, label));
+  if (isObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withNames(x, label)]));
+  return v;
+}
+
+function buildItem(key, value, sec, label) {
+  if (!isObj(value)) return { key, name: key, showKey: false, mark: keyMark(key), badge: '', sub: '', dim: false, dimLabel: '', node: describeValue(withNames(value, label)) };
   const name = (sec.nameField && short(value[sec.nameField])) || key;
   const badge = sec.badgeField ? short(value[sec.badgeField]) : '';
-  const sub = (sec.subFields || []).map(f => short(value[f])).filter(Boolean).join(' · ');
+  const sub = (sec.subFields || []).map(f => short(withNames(value[f], label))).filter(Boolean).join(' · ');
   const dw = sec.dimWhen;
   const dim = !!(dw && has(value, dw.field) && (dw.values || []).includes(value[dw.field]));
   return {
     key, name, showKey: name !== key, mark: keyMark(key),
     badge: badge ? `${sec.badgePrefix || ''}${badge}` : '',
     sub, dim, dimLabel: dim ? (dw.label || '') : '',
-    node: describeValue(pick(value, null, sec.omit)),
+    node: describeValue(withNames(pick(value, null, sec.omit), label)),
   };
 }
 
 /**
  * @param stat    当前变量的副本（stat_data）
  * @param layout  预设的面板布局；不给就自动排
+ * @param opts.nameOf  编号 → 名字（变量里没有的，外壳从存档里查）；不给就只认变量里的
  * @returns {{ title, header: {label,text}[], sections: object[], empty: boolean }}
  */
-export function buildStatusModel(stat, layout) {
+export function buildStatusModel(stat, layout, { nameOf = null, label: given = null } = {}) {
   const data = isObj(stat) ? stat : {};
+  const label = given || nameIndex(data, nameOf);
   const lay = isObj(layout) && Array.isArray(layout.sections) ? layout : autoLayout(data);
-  const header = (lay.header || []).map(h => ({ label: h.label || '', text: short(getPath(data, h.path)) })).filter(h => h.text);
+  const header = (lay.header || []).map(h => ({ label: h.label || '', text: short(withNames(getPath(data, h.path), label)) })).filter(h => h.text);
   const used = new Set();
   const sections = lay.sections.map(sec => {
     used.add(String(sec.path).split('.')[0]);
@@ -122,13 +158,13 @@ export function buildStatusModel(stat, layout) {
     if (base.kind === 'collection') {
       // 集合里不是对象的条目也照样列出来（全量显示）
       const entries = isObj(raw) ? Object.entries(raw) : [];
-      const items = entries.map(([k, v]) => buildItem(k, v, sec));
+      const items = entries.map(([k, v]) => buildItem(k, v, sec, label));
       // 不在场、已冻结的排到后面，其余保持变量里的先后
       items.sort((a, b) => Number(a.dim) - Number(b.dim));
       return { ...base, items, count: items.length, empty: !items.length };
     }
     const picked = pick(raw, sec.fields, sec.omit);
-    return { ...base, node: describeValue(picked), count: null, empty: isDeepBlank(picked) };
+    return { ...base, node: describeValue(withNames(picked, label)), count: null, empty: isDeepBlank(picked) };
   });
   // 排版没画到的变量（卡自己加的、小手机后来补的、排版只列了几项的那一块里剩下的）也要看得到，归到最后
   if (lay !== layout) return { title: lay.title || '变量', header, sections, empty: sections.every(s => s.empty) };
@@ -137,7 +173,7 @@ export function buildStatusModel(stat, layout) {
   const others = Object.keys(rest).map(k => ({
     id: `\u0000其余:${k}`, label: used.has(k) ? `${k}（其余）` : k, path: k, kind: looksLikeCollection(rest[k]) ? 'collection' : 'fields',
   }));
-  const extra = buildStatusModel(rest, { sections: others }).sections
+  const extra = buildStatusModel(rest, { sections: others }, { label }).sections
     .map(s => ({ ...s, note: s.note || '这一块不在预设的排版里，按原样显示。' }));
   const all = [...sections, ...extra];
   return { title: lay.title || '变量', header, sections: all, empty: all.every(s => s.empty) };

@@ -227,7 +227,8 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   if (pre.needSummaryMode && !summaryMode) throw new Error('原卡自带摘要/总结功能，需要先选择处理方式（停用原卡的 / 保留原卡的 / 两边都保留）');
 
   const files = await readPresetFiles(presetId, io.readFile);
-  const built = buildMvuComponents(presetId, files, { withRules });
+  // 按版块组装的预设（必装起）：作者参数写成 [mvu_kit] 条目，装之前用酒馆的 YAML 解析核对一遍
+  const built = buildMvuComponents(presetId, files, { withRules, parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
 
   // 到这里为止没有改过任何东西。下面开始写。
   let target = avatar;
@@ -244,7 +245,7 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   const base = removeInjection(card);
   const plan = planInjection(base, {
     components: built.components, summaryMode: pre.needSummaryMode ? summaryMode : '', inspection: pre.inspection,
-    adapterConfig: built.adapterConfig, mvuPreset: presetId, duplicatedFrom: duplicatedFrom || str(oldMeta && oldMeta.duplicatedFrom), now,
+    adapterConfig: built.authorEntries ? null : built.adapterConfig, mvuPreset: presetId, duplicatedFrom: duplicatedFrom || str(oldMeta && oldMeta.duplicatedFrom), now,
   });
   const after = plan.card;
   const ext = after.data.extensions;

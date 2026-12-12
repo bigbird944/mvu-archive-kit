@@ -9,6 +9,8 @@
 // 「UniPhone」「联动」两套用到了 ST-UniPhone 的变量结构、更新规则和输出格式原文（原作者 MTTT.Sir，已获许可加入并署名，见 UNIPHONE_CREDIT；修改按原作者的声明办理，见 LICENSE 第六条）。
 // 均未在真实酒馆中运行验证。
 
+import { parseKitEntries } from './kitentry.mjs';
+
 export const MVU_PRESET_VERSION = '0.4.0';
 
 // MVU 本体与结构适配器，版本固定到某次提交（避免上游更新后行为突然改变）
@@ -66,7 +68,33 @@ const RECORD_RULES = '预设/共用/记事规则.md';
 export const OUTPUT_FORMAT_FILE = '预设/共用/输出格式.md';
 const RECORD_MARK = '{{记事规则}}';
 const UNIPHONE_SHELVED = '备选，暂不提供安装：小手机的变量结构和更新规则有问题，已联系原作者修复；等它阶段性更新完成后再接回来并调整';
+/**
+ * 版块（第 23 条起，规格书 §9.25.2）：每个版块一个文件夹 预设/版块/<编号>/，里面五个文件——
+ * 结构.js（往「结构」里加几块的 Zod 片段）、规则.md（开头是结构签名的更新规则，一个版块一条 [mvu_update] 条目）、
+ * 适配.yaml（作者参数，写进副本世界书的 [mvu_kit] 条目，§9.29）、初始变量.json、面板.json（atEnd = 拼面板时放最后）。
+ * 结构脚本 = 预设/版块/_开头.js + 各版块的 结构.js + 预设/版块/_结尾.js。同一个版块在几套预设里是同一份文件。
+ */
+export const SECTION_DIR = '预设/版块';
+export const SECTIONS = Object.freeze({
+  核心: Object.freeze({ label: '核心' }),
+  基础: Object.freeze({ label: '基础字段' }),
+});
+const SECTION_FILES = Object.freeze({ schema: '结构.js', rules: '规则.md', kit: '适配.yaml', initVar: '初始变量.json', panel: '面板.json' });
+
 export const MVU_PRESETS = Object.freeze({
+  // 第 23 条：新结构的第一类「必装」= 核心（核心记事 + 每个对象都带的几栏）+ 基础字段（§9.25.7、§9.25.9）
+  必装: Object.freeze({
+    label: '必装（新结构，测试中）',
+    note: '新结构的第一类：核心记事（摘要、总结、大总结、未了结）+ 基础字段（当前场景、世界、世界法则、主角、角色、技能、物品、事项、地点、势力、据点、群组、载具、特定名词）。每个对象都有编号、名称、公开名号、归属；地点按层级分编号前缀（城市 city、场所 loc……），上下级、持有物由插件按「归属」整理。作者参数写在副本世界书的 [mvu_kit] 条目里。还在测试中：地点、势力这类按需型和世界、法则这类引用型这一版先照常留在变量里，聊久了变量会偏大。',
+    sections: Object.freeze(['核心', '基础']),
+    files: Object.freeze({
+      outputFormat: OUTPUT_FORMAT_FILE,
+      recordRules: RECORD_RULES,
+    }),
+    requires: Object.freeze([]),
+    pending: '',
+    needsExtraModel: false,
+  }),
   // 方案一：基础。编号仍叫「简易」（文件夹和卡里的安装记录都用这个名字）
   简易: Object.freeze({
     label: '基础',
@@ -200,7 +228,65 @@ export async function readPresetFiles(presetId, readFile) {
     else if (typeof v === 'string') out[k] = await readFile(v);
     else out[k] = extractCodeBlock(await readFile(v.path), v.extract);
   }
+  if (preset.sections) {
+    out.head = await readFile(`${SECTION_DIR}/_开头.js`);
+    out.tail = await readFile(`${SECTION_DIR}/_结尾.js`);
+    out.sections = [];
+    for (const id of preset.sections) {
+      const s = { id };
+      for (const [k, name] of Object.entries(SECTION_FILES)) s[k] = await readFile(`${SECTION_DIR}/${id}/${name}`);
+      out.sections.push(s);
+    }
+  }
   return out;
+}
+
+/** 版块条目的名字（规则、作者参数），一个版块一条 */
+export const sectionRulesName = id => `[mvu_update][存档插件]变量更新规则·${(SECTIONS[id] || { label: id }).label}`;
+export const sectionKitName = id => `[mvu_kit][存档插件]${(SECTIONS[id] || { label: id }).label}`;
+
+/**
+ * 把版块拼起来：结构脚本、初始变量、面板、每个版块的规则和作者参数。
+ * @returns {{ schema, initVar, panel, rules: [{ id, text }], kits: [{ id, text }] }}
+ */
+export function assembleSections(presetId, files) {
+  const preset = MVU_PRESETS[presetId];
+  if (!preset || !preset.sections) throw new Error(`预设「${presetId}」不是按版块组装的`);
+  const list = Array.isArray(files.sections) ? files.sections : [];
+  const ids = list.map(s => s && s.id);
+  if (JSON.stringify(ids) !== JSON.stringify(preset.sections)) throw new Error(`预设「${presetId}」的版块文件不全：要 ${preset.sections.join('、')}，拿到 ${ids.join('、') || '没有'}`);
+  for (const k of ['head', 'tail']) if (typeof files[k] !== 'string' || !files[k].trim()) throw new Error(`预设「${presetId}」缺少结构脚本的${k === 'head' ? '开头' : '结尾'}`);
+  const parseJson = (s, what) => {
+    if (isObj(s)) return s;
+    try { return JSON.parse(s); } catch (e) { throw new Error(`版块「${what}」不是合法的 JSON：${e.message}`); }
+  };
+  const initVar = {};
+  const header = [];
+  const front = [];
+  const back = [];
+  for (const s of list) {
+    for (const k of Object.keys(SECTION_FILES)) {
+      if (typeof s[k] !== 'string' && !(isObj(s[k]) && (k === 'initVar' || k === 'panel'))) throw new Error(`版块「${s.id}」缺少 ${SECTION_FILES[k]}`);
+    }
+    const init = parseJson(s.initVar, `${s.id}/初始变量`);
+    for (const key of Object.keys(init)) if (key in initVar) throw new Error(`版块「${s.id}」的初始变量「${key}」和别的版块重复了`);
+    Object.assign(initVar, init);
+    const panel = parseJson(s.panel, `${s.id}/面板`);
+    header.push(...(Array.isArray(panel.header) ? panel.header : []));
+    (panel.atEnd ? back : front).push(...(Array.isArray(panel.sections) ? panel.sections : []));
+  }
+  // 记事放最后（和结构脚本的结尾一样）
+  const ordered = {};
+  for (const [k, v] of Object.entries(initVar)) if (k !== '记事') ordered[k] = v;
+  if ('记事' in initVar) ordered.记事 = initVar.记事;
+  const nl = t => String(t).replace(/\r\n/g, '\n').trimEnd();
+  return {
+    schema: [files.head, ...list.map(s => s.schema), files.tail].map(nl).join('\n\n') + '\n',
+    initVar: ordered,
+    panel: { title: `变量面板 · ${preset.label.replace(/（.*$/, '')}`, header, sections: [...front, ...back] },
+    rules: list.map(s => ({ id: s.id, text: nl(s.rules) })),
+    kits: list.map(s => ({ id: s.id, text: nl(s.kit) })),
+  };
 }
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -245,9 +331,16 @@ function regex(id, scriptName, findRegex, replaceString, { promptOnly = false, m
   };
 }
 
+/**
+ * 当前变量。后面那句是 12-12 实机加的：空白卡、额外模型解析、聊天里还没有正常回复时，
+ * 正文请求里除了这一块什么都没有，主模型会把它当成回复格式整块照抄（对照试验 2/2；加这句后实机 0/3）。
+ * 不要在这句里提「按规则改变量」：实机试过，额外模型方式下正文模型会因此自己编一个 <variable_update> 块。
+ * 兜底另有一条正则把回复里照抄的这一块从显示和提示词里去掉（mvk-var-echo）。
+ */
 export const VARIABLE_LIST = `<status_current_variables>
 {{format_message_variable::stat_data}}
-</status_current_variables>`;
+</status_current_variables>
+（上面是当前变量，只供参考。回复里不要复述、不要照抄，也不要自己另写一份变量清单。）`;
 
 /**
  * 写正文时的一条约束：查不到的旧原话、旧细节不要编。12-10 实机试里模型被问到旧事时会自信地编原话，还会把编的写进摘要。
@@ -272,9 +365,10 @@ export function runtimeScriptContent() {
  *                  initVar 可以是对象或 JSON 文字；通用骨架没有 initVar 文件时传 null，会写入空对象（由结构的默认值补全）
  * @param withRules 预设带有通用规则（检定、熟练度、升级）时是否一起装；默认装，可以关
  * @param allowShelved 列为备选的预设（shelved）默认不让组装；测试里要核对它们的文件时传 true
- * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object, panelLayout: object|null, notes: string[], hasRules: boolean }}
+ * @param parseYaml 按版块组装的预设：YAML 解析函数，有就先解析作者参数核对一遍（写错了不装）
+ * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object|null, authorEntries: boolean, panelLayout: object|null, notes: string[], hasRules: boolean }}
  */
-export function buildMvuComponents(presetId, files, { withRules = true, allowShelved = false } = {}) {
+export function buildMvuComponents(presetId, files, { withRules = true, allowShelved = false, parseYaml = null } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   if (preset.pending) throw new Error(`预设「${presetId}」暂时不能装：${preset.pending}`);
@@ -285,26 +379,37 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
     if (typeof v !== 'string' || !v.trim()) throw new Error(`预设「${presetId}」缺少${label}`);
     return v;
   };
-  const schema = need('schema', '变量结构').replace(UNPINNED_ZOD, PINNED.mvuZod)
+  const fillRecord = text => (text.includes(RECORD_MARK) ? text.split(RECORD_MARK).join(need('recordRules', '记事规则（摘要、总结、大总结）').trim()) : text);
+  const parts = preset.sections ? assembleSections(presetId, files) : null;
+  const schema = (parts ? parts.schema : need('schema', '变量结构')).replace(UNPINNED_ZOD, PINNED.mvuZod)
     .replace(ZOD_IMPORT, () => `const { registerMvuSchema } = ${importWithFallback(PINNED.mvuZod, 'MVU 结构适配器')};`);
   if (!/registerMvuSchema\s*\(/.test(schema)) throw new Error(`预设「${presetId}」的变量结构里没有 registerMvuSchema`);
-  let rules = need('updateRules', '更新规则').trim();
-  if (rules.includes(RECORD_MARK)) rules = rules.split(RECORD_MARK).join(need('recordRules', '记事规则（摘要、总结、大总结）').trim());
-  let init = files.initVar;
+  const rules = parts ? '' : fillRecord(need('updateRules', '更新规则').trim());
+  let init = parts ? parts.initVar : files.initVar;
   if (init === null || init === undefined) init = {};
   if (typeof init === 'string') {
     try { init = JSON.parse(init); } catch (e) { throw new Error(`预设「${presetId}」的初始变量不是合法的 JSON：${e.message}`); }
   }
   if (!isObj(init)) throw new Error(`预设「${presetId}」的初始变量必须是一个对象`);
-  let adapter = files.adapter;
-  if (typeof adapter === 'string') adapter = JSON.parse(adapter);
-  if (!isObj(adapter)) throw new Error(`预设「${presetId}」缺少适配配置`);
+  // 按版块组装的预设：作者参数写成 [mvu_kit] 条目（§9.29），卡里不再另存适配配置；有 YAML 解析器时先解析一遍，写错了不装
+  let adapter = null;
+  if (parts) {
+    if (typeof parseYaml === 'function') {
+      const r = parseKitEntries({ entries: parts.kits.map(k => ({ comment: sectionKitName(k.id), content: k.text, disable: true })), parse: parseYaml, variables: init });
+      if (r.errors.length || r.warnings.length || !r.config) throw new Error(`预设「${presetId}」的作者参数有问题：${[...r.errors, ...r.warnings].join('；')}`);
+      adapter = r.config;
+    }
+  } else {
+    adapter = files.adapter;
+    if (typeof adapter === 'string') adapter = JSON.parse(adapter);
+    if (!isObj(adapter)) throw new Error(`预设「${presetId}」缺少适配配置`);
+  }
 
   // 每套预设都要有输出格式：没有它，模型不知道变量更新该写成什么样，MVU 就读不到任何更新
   const outputFormat = need('outputFormat', '变量输出格式').trim();
   if (!outputFormat.includes('<UpdateVariable>')) throw new Error(`预设「${presetId}」的变量输出格式里没有 <UpdateVariable>`);
 
-  let panelLayout = files.panel === undefined || files.panel === null ? null : files.panel;
+  let panelLayout = parts ? parts.panel : (files.panel === undefined || files.panel === null ? null : files.panel);
   if (typeof panelLayout === 'string') {
     try { panelLayout = JSON.parse(panelLayout); } catch (e) { throw new Error(`预设「${presetId}」的面板布局不是合法的 JSON：${e.message}`); }
   }
@@ -312,8 +417,12 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
   const entries = [
     entry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
     entry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}`, depth: 2, order: 9996 }),
-    entry({ comment: '[mvu_update][存档插件]变量更新规则', content: rules, depth: 1, order: 9997 }),
+    ...(parts
+      ? parts.rules.map((r, i) => entry({ comment: sectionRulesName(r.id), content: fillRecord(r.text), depth: 1, order: 9980 + i }))
+      : [entry({ comment: '[mvu_update][存档插件]变量更新规则', content: rules, depth: 1, order: 9997 })]),
     entry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
+    // 作者参数：关着、不发给模型，插件自己读（§9.29）
+    ...(parts ? parts.kits.map((k, i) => entry({ comment: sectionKitName(k.id), content: k.text, depth: 0, order: 9960 + i, enabled: false, constant: false })) : []),
   ];
   if (preset.needsExtraModel) {
     const plot = need('changeBlockRules', '变化块规则').trim();
@@ -342,6 +451,9 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
     // 发给模型时：历史楼层里的更新块（含没写完的）全部去掉，省提示词
     regex('mvk-mvu-strip', '[存档插件]不发送历史变量更新',
       `/${UPD}[\\s\\S]*?(?:${END}|$)/gi`, '', { promptOnly: true }),
+    // 显示和发给模型时：回复里照抄的当前变量块去掉（只认写完整的一块；不改聊天记录里的原文）
+    regex('mvk-var-echo', '[存档插件]去掉回复里照抄的变量',
+      '/<status_current_variables>[\\s\\S]*?<\\/status_current_variables>\\s*/gi', '', { markdownOnly: true, promptOnly: true }),
   ];
 
   const scripts = [
@@ -363,6 +475,8 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
   return {
     components: { scripts: mark(scripts), regexes: mark(regexes), entries: mark(entries) },
     adapterConfig: adapter,
+    // 作者参数写在 [mvu_kit] 条目里（按版块组装的预设）：卡里不再另存适配配置，adapterConfig 只是解析出来核对、备份图鉴模板用
+    authorEntries: !!parts,
     panelLayout,
     notes,
     hasRules,

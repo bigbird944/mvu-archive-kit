@@ -1,0 +1,212 @@
+{
+  "title": "变量面板 · 必装",
+  "header": [
+    {
+      "path": "当前场景.时间"
+    },
+    {
+      "path": "当前场景.当前地点"
+    },
+    {
+      "path": "当前场景.天气"
+    }
+  ],
+  "sections": [
+    {
+      "path": "主角",
+      "label": "主角",
+      "kind": "fields"
+    },
+    {
+      "path": "当前场景",
+      "label": "当前场景",
+      "kind": "fields"
+    },
+    {
+      "path": "角色",
+      "label": "角色",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "好感",
+      "badgePrefix": "好感 ",
+      "subFields": [
+        "身份",
+        "所在地"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已离场"
+      }
+    },
+    {
+      "path": "物品",
+      "label": "物品",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "数量",
+      "badgePrefix": "×",
+      "subFields": [
+        "归属"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已离场"
+      }
+    },
+    {
+      "path": "技能",
+      "label": "技能",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "归属"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已离场"
+      }
+    },
+    {
+      "path": "事项",
+      "label": "事项",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "阶段",
+      "subFields": [
+        "类型",
+        "触发时间"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已离场"
+      }
+    },
+    {
+      "path": "载具",
+      "label": "载具",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "状况",
+      "subFields": [
+        "所在地"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已离场"
+      }
+    },
+    {
+      "path": "地点",
+      "label": "地点",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "层级",
+      "subFields": [
+        "归属",
+        "现状"
+      ]
+    },
+    {
+      "path": "势力",
+      "label": "势力",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "类型",
+      "subFields": [
+        "现状"
+      ]
+    },
+    {
+      "path": "据点",
+      "label": "据点",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "类型",
+      "subFields": [
+        "所在地",
+        "现状"
+      ]
+    },
+    {
+      "path": "群组",
+      "label": "群组",
+      "kind": "collection",
+      "nameField": "名称",
+      "badgeField": "人数",
+      "badgePrefix": "人数 ",
+      "subFields": [
+        "现状"
+      ]
+    },
+    {
+      "path": "世界",
+      "label": "世界",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "概要"
+      ]
+    },
+    {
+      "path": "世界法则",
+      "label": "世界法则",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "概要"
+      ]
+    },
+    {
+      "path": "特定名词",
+      "label": "特定名词",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "概要"
+      ]
+    },
+    {
+      "path": "记事.未了结",
+      "label": "未了结",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": [
+        "进度"
+      ],
+      "dimWhen": {
+        "field": "活跃",
+        "values": [
+          false
+        ],
+        "label": "已了结"
+      }
+    },
+    {
+      "path": "记事",
+      "id": "记事",
+      "label": "记事",
+      "kind": "fields",
+      "fields": [
+        "摘要",
+        "总结",
+        "大总结"
+      ],
+      "note": "摘要、总结、大总结写完就被插件收进存档，所以这里一般是空的；条数看控制台「自动存档」那行，内容在资料库的存档里。"
+    }
+  ]
+}

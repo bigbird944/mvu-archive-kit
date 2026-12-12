@@ -42,7 +42,7 @@ export function planBars(chat, { panel = false, archive = false } = {}) {
 
 /**
  * @param host {
- *   document, getChat(), getOptions(): { panel, archive }, getStat(floor): object|null, getLayout(): object|null,
+ *   document, getChat(), getOptions(): { panel, archive }, getStat(floor): object|null, getLayout(): object|null, nameOf?(编号): string|null,
  *   openPanel(floor), openViewer(), isCollapsed(): boolean, setCollapsed(boolean)
  * }
  * @returns {{ refresh(): void, destroy(): void }}
@@ -86,7 +86,7 @@ export function createInlineBars(host) {
       const mount = el('div', 'mvk-bar-mount');
       box.append(mount);
       box.addEventListener('toggle', () => host.setCollapsed(!box.open));
-      panel = mountStatusPanel(mount, { data: host.getStat(want.floor) || {}, layout: host.getLayout() });
+      panel = mountStatusPanel(mount, { data: host.getStat(want.floor) || {}, layout: host.getLayout(), nameOf: host.nameOf });
       bar.append(box);
     }
     return { bar, panel };
@@ -105,7 +105,7 @@ export function createInlineBars(host) {
       const sig = `${floor}|${want.hasVars}|${want.inline}|${!!opts.panel}|${!!opts.archive}`;
       const cur = mounted.get(node);
       if (cur && cur.sig === sig) {
-        if (cur.panel) cur.panel.update({ data: host.getStat(floor) || {}, layout: host.getLayout() });
+        if (cur.panel) cur.panel.update({ data: host.getStat(floor) || {}, layout: host.getLayout(), nameOf: host.nameOf });
         continue;
       }
       drop(node);

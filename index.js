@@ -39,7 +39,7 @@ import { statAt } from './shell/host.mjs';
 import { createInlineBars } from './ui/inline.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry } from './shell/cardio.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
-import { MVU_PRESETS } from './core/mvupreset.mjs';
+import { MVU_PRESETS, readPresetFiles, assembleSections } from './core/mvupreset.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
 import { createNativeBlock } from './ui/native.mjs';
 import { parseKitEntries, kitEntriesOf } from './core/kitentry.mjs';
@@ -196,6 +196,7 @@ const bars = createInlineBars({
   getOptions: () => ({ panel: !!(state.cardId && state.panel && state.panel.enabled), archive: !!(state.cardId && state.archive && state.archive.enabled) }),
   getStat: floor => statAt(ctx().chat, floor),
   getLayout: () => state.layout || null,
+  nameOf: key => archiveNameOf(key),
   openPanel(floor) { openLibrary('panel', { floor }); }, // 看指定那一层的变量；不跟着新消息刷新
   openViewer() { openLibrary('archive'); },
   isCollapsed: () => !!(ctx().extensionSettings[EXTENSION_ID] || {}).inlineCollapsed,
@@ -363,6 +364,8 @@ const INTERCEPTOR = 'mvuArchiveKit_interceptGeneration';
 // 读取口（第 22 条）：给 EJS、世界书条目用的只读接口，挂在这个全局名字上
 const READ_API = 'MvuArchive';
 let readApi = null;
+// 变量面板里把编号换成「名字（编号）」时，变量里没有的从存档里查（读取口的 get，查不到给 null）
+const archiveNameOf = key => { const r = readApi && readApi.get(key); return (r && r.name) || null; };
 /**
  * 拦截器拿到的是消息的浅拷贝（{ ...原消息, mes: 处理过正则的文字 }），extra 还是原消息的那个对象，
  * 所以先按 extra 认出它是第几层；没有 extra 的再按发送时间认。
@@ -429,6 +432,8 @@ async function panelLayout() {
   const preset = state.inspection && state.inspection.installed && state.inspection.installed.mvuPreset;
   if (!preset) return null; // 卡自己的变量结构：没有排版，面板按形状自动排
   try {
+    // 按版块组装的预设（必装起）：面板由各版块的 面板.json 拼出来
+    if (MVU_PRESETS[preset] && MVU_PRESETS[preset].sections) return assembleSections(preset, await readPresetFiles(preset, io.readFile)).panel;
     const res = await fetch(new URL(`预设/${preset}/面板布局.json`, BASE));
     return res.ok ? await res.json() : null;
   } catch { return null; }
@@ -494,7 +499,7 @@ async function onLibraryTab(id) {
     const chat = ctx().chat;
     if (libFloor !== null && !(libFloor >= 0 && libFloor < chat.length)) libFloor = null;
     const data = (libFloor === null ? state.stat : statAt(chat, libFloor)) || {};
-    const opts = { data, layout: await panelLayout() };
+    const opts = { data, layout: await panelLayout(), nameOf: archiveNameOf };
     if (!libraryPage || libraryPage.tab() !== 'panel') return;
     lib.floorLine.hidden = libFloor === null;
     lib.floorText.textContent = libFloor === null ? '' : `这是第 ${libFloor} 层的变量，不跟着新消息刷新。`;
@@ -1148,6 +1153,12 @@ const io = {
     const res = await fetch(new URL(path, BASE));
     if (!res.ok) throw new Error(`没能读到插件自带的文件：${path}`);
     return res.text();
+  },
+  // 按版块组装的预设：作者参数（YAML）装之前先解析核对；用酒馆自带的 yaml 库
+  parseYaml(text) {
+    const yaml = globalThis.SillyTavern && globalThis.SillyTavern.libs && globalThis.SillyTavern.libs.yaml;
+    if (!yaml || typeof yaml.parse !== 'function') throw new Error('酒馆里没有 YAML 解析器，读不了作者参数');
+    return yaml.parse(text);
   },
 };
 async function confirmBox(lines) {

@@ -22,7 +22,7 @@ function withMark(node, mark) {
 
 /**
  * 把变量面板挂到 container 里。
- * @param opts { data, layout? }  data 是当前变量（stat_data）的副本；layout 是预设的面板布局，不给就自动排
+ * @param opts { data, layout?, nameOf? }  data 是当前变量（stat_data）的副本；layout 是预设的面板布局，不给就自动排；nameOf(编号) 从存档里查名字
  * @returns {{ update(next): void, destroy(): void }}
  */
 export function mountStatusPanel(container, opts = {}) {
@@ -70,7 +70,7 @@ export function mountStatusPanel(container, opts = {}) {
   }
 
   function render() {
-    const model = buildStatusModel(input.data, input.layout);
+    const model = buildStatusModel(input.data, input.layout, { nameOf: input.nameOf });
     title.textContent = model.title;
     strip.replaceChildren(...model.header.map(h => {
       const s = el('span', 'mvk-st-chip');

@@ -1,0 +1,23 @@
+{
+  "_说明": "版块「核心」的面板部分；atEnd = 拼面板时放在其他版块后面",
+  "atEnd": true,
+  "header": [],
+  "sections": [
+    {
+      "path": "记事.未了结",
+      "label": "未了结",
+      "kind": "collection",
+      "nameField": "名称",
+      "subFields": ["进度"],
+      "dimWhen": { "field": "活跃", "values": [false], "label": "已了结" }
+    },
+    {
+      "path": "记事",
+      "id": "记事",
+      "label": "记事",
+      "kind": "fields",
+      "fields": ["摘要", "总结", "大总结"],
+      "note": "摘要、总结、大总结写完就被插件收进存档，所以这里一般是空的；条数看控制台「自动存档」那行，内容在资料库的存档里。"
+    }
+  ]
+}
