@@ -34,6 +34,7 @@ export const REASON_LABELS = Object.freeze({
   correct: '校正写入',
   absent: '离场时存档',
   overflow: '超出保留数量后存档',
+  ondemand: '按需型：用不着时移出变量',
   live: '在变量里时的变化',
   inbox: '记事：写完即存档',
   note: '摘要',

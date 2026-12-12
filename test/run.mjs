@@ -30,6 +30,7 @@ import * as modelShell from '../shell/model.mjs';
 import * as native from '../ui/native.mjs';
 import * as readMod from '../core/read.mjs';
 import * as kitMod from '../core/kitentry.mjs';
+import * as odMod from '../core/ondemand.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -4219,6 +4220,8 @@ await test('必装：作者参数（[mvu_kit]）解析出的配置——编号�
   eq(cols.地点.uid.by, { field: '层级', map: { 洲际: 'cont', 疆域: 'terr', 省际: 'prov', 城市: 'city', 乡镇: 'town', 城区: 'area', 街道: 'street', 场所: 'loc', 位置: 'zone' } }, '地点按层级换前缀');
   eq(Object.entries(cols).filter(([, x]) => x.ownerField).map(([k]) => k), ['技能', '物品', '载具'], '跟着持有者走的只有技能、物品、载具（角色、地点的归属只用来读关系）');
   eq(Object.entries(cols).filter(([, x]) => x.presence).map(([k]) => k), ['未了结', '角色', '技能', '物品', '事项', '载具'], '常驻型才有活跃开关；按需型、引用型这一版留在变量里');
+  eq(Object.entries(cols).filter(([, x]) => x.onDemand).map(([k]) => k), ['地点', '势力', '据点', '群组'], '按需型：地点、势力、据点、群组（§9.25.16）');
+  eq(c.config.onDemand, { keepPaths: ['当前场景.当前地点', '主角.归属'], keepOwner: '主角', herePath: '当前场景.当前地点', locationField: '所在地', limit: 10, remind: 10 }, '按需型的插件设置（写在核心的 [mvu_kit] 里）');
   eq(cols.角色.aliasFields, ['公开名号', '私人称呼'], '角色用公开名号和私人称呼认人');
   eq([c.config.sweep, c.config.mirror, c.config.notes.path, c.config.backupInterval], ['user', true, '记事', 20], '插件设置照旧预设');
   if (!zodLib) return;
@@ -4333,6 +4336,148 @@ await test('变量面板：指向别的对象的编号显示成「名字（编�
   ok(asked.includes('fac00009') && asked.includes('city00001') && !asked.includes('char00001'), `变量里有的不去问存档：${asked}`);
   eq(status.buildStatusModel(data, layout).header[0].text, '码头货栈（base00001）', '不给 nameOf 也认变量里的');
   ok(data.当前场景.当前地点 === 'base00001', '不改传进来的变量');
+});
+
+// ───────── 第 22b 条：按需型对象（§9.25.16） ─────────
+const mustConfig = async (patch = {}) => {
+  const files = await readSections('必装');
+  const raw = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse }).adapterConfig;
+  const c = core.normalizeConfig({ ...raw, ...patch, onDemand: { ...(raw.onDemand || {}), ...(patch.onDemand || {}) } });
+  if (c.errors.length) throw new Error(c.errors.join('；'));
+  return c.config;
+};
+const odStat = () => ({
+  当前场景: { 当前地点: 'loc00001', 时间: '', 天气: '', 环境: '', 当前世界: '' },
+  主角: { 名称: '陆远', 公开名号: [], 归属: ['fac00001'], 身份: '', 状态: '' },
+  角色: { char00001: { 名称: '周铁山', 公开名号: ['铁臂周'], 归属: ['fac00002'], 活跃: true, 所在地: 'loc00001' } },
+  物品: {}, 技能: {}, 事项: {}, 载具: {}, 世界: {}, 世界法则: {}, 特定名词: {},
+  地点: {
+    city00001: { 名称: '临江城', 公开名号: [], 归属: [], 层级: '城市' },
+    loc00001: { 名称: '悦来客栈', 公开名号: [], 归属: ['city00001'], 层级: '场所' },
+    loc00002: { 名称: '东市', 公开名号: [], 归属: ['city00001'], 层级: '场所' },
+    town00001: { 名称: '白石镇', 公开名号: [], 归属: ['city00001'], 层级: '乡镇' },
+    loc00009: { 名称: '东市', 公开名号: [], 归属: ['town00001'], 层级: '场所' },
+    zone00001: { 名称: '天字号房', 公开名号: [], 归属: ['loc00001'], 层级: '位置' },
+  },
+  势力: { fac00001: { 名称: '青云门', 公开名号: [], 归属: [] }, fac00002: { 名称: '漕帮', 公开名号: ['漕运帮'], 归属: [] } },
+  据点: {
+    base00001: { 名称: '码头货栈', 公开名号: [], 归属: ['fac00002'], 所在地: 'loc00001' },
+    base00002: { 名称: '陆家小屋', 公开名号: [], 归属: ['主角'], 所在地: 'town00001' },
+  },
+  群组: { grp00001: { 名称: '巡夜队', 公开名号: [], 归属: [], 人数: 12 } },
+  记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: {} },
+});
+
+await test('按需型：玩家发消息时只留当前地点、主角所属的、主角的据点和这两条提到的，其余存档后移出；提示词里有存在提醒', async () => {
+  const h = fakeHost(await mustConfig(), odStat());
+  h.messages = ['陆远在悦来客栈住下。', '周铁山坐在柜台边喝酒。'];
+  const { ended } = h.turn(2, [], () => {}, true);
+  ok(ended && ended.user, '是玩家发消息那一层');
+  eq(Object.keys(h.stat.地点), ['loc00001'], '地点只留当前地点');
+  eq([Object.keys(h.stat.势力), Object.keys(h.stat.据点), Object.keys(h.stat.群组)], [['fac00001'], ['base00002'], []], '主角所属的势力、归属主角的据点常留；没提到的群组移出');
+  eq(Object.keys(h.stat.角色), ['char00001'], '常驻型不受影响');
+  for (const k of ['city00001', 'loc00002', 'town00001', 'loc00009', 'zone00001']) {
+    const a = core.getArchived(h.saved, '地点', k);
+    ok(a && a.reason === 'ondemand' && a.data.名称, `${k} 移出前完整存档（原因 ondemand）`);
+  }
+  ok(core.getArchived(h.saved, '势力', 'fac00002').data.公开名号.includes('漕运帮'), '势力存档带公开名号');
+  const p = h.prompt || '';
+  ok(p.includes('<存档资料>') && p.includes('只列名字和编号'), `提示词里有存在提醒：${p}`);
+  ok(p.includes('当前地点的上级：临江城（city00001）'), '上级链');
+  ok(p.includes('当前地点的下级：天字号房（zone00001）'), '当前地点的下级');
+  ok(p.includes('在当前地点的：码头货栈（base00001）'), '所在地在当前地点的据点');
+  ok(p.includes('变量里的人和物所属：漕帮（fac00002）'), '在场角色所属的势力');
+  ok(!/青云门|陆家小屋|悦来客栈（/.test(p.split('只列名字和编号')[1] || ''), '还在变量里的不列');
+  ok(h.logs.some(l => l.includes('按需型：调回 无；移出')), '记了日志');
+});
+
+await test('按需型：提到名字的从存档调回；同名的只调当前地点上级链上的或下面的，分不清就都只列名字', async () => {
+  const h = fakeHost(await mustConfig(), odStat());
+  h.messages = ['陆远在悦来客栈住下。', '周铁山坐在柜台边喝酒。'];
+  h.turn(2, [], () => {}, false);
+  h.turn(3, [], () => {}, true); // 先把用不着的移出
+  eq(Object.keys(h.stat.地点), ['loc00001'], '准备：只剩当前地点');
+  h.messages = ['周铁山说漕运帮的人在白石镇。', '那就去东市看看。'];
+  h.turn(5, [], () => {}, true);
+  eq(Object.keys(h.stat.势力).sort(), ['fac00001', 'fac00002'], '公开名号「漕运帮」认出漕帮，调回');
+  ok('town00001' in h.stat.地点, '上一条回复里提到的白石镇也调回');
+  eq(h.stat.地点.town00001.名称, '白石镇', '调回的是完整资料');
+  ok(!('loc00002' in h.stat.地点) && !('loc00009' in h.stat.地点), '两个「东市」都不在当前地点上级链上、也不在它下面：都不调');
+  ok((h.prompt || '').includes('「东市」有好几个同名的') && h.prompt.includes('东市（loc00002）') && h.prompt.includes('东市（loc00009）'), `同名的都列出来：${h.prompt}`);
+  // 主角去了白石镇：白石镇的东市在当前地点下面，调它
+  h.stat.当前场景.当前地点 = 'town00001';
+  h.messages = ['陆远到了白石镇。', '去东市。'];
+  h.turn(7, [], () => {}, true);
+  ok('loc00009' in h.stat.地点 && !('loc00002' in h.stat.地点), '同名时调当前地点下面那个');
+  ok('base00002' in h.stat.据点, '主角的据点一直留着');
+  ok(!('loc00001' in h.stat.地点), '离开的悦来客栈移出');
+});
+
+await test('按需型：每轮调回有上限，玩家这条里提到的先调，多出来的列名字；常留的不算在上限里', async () => {
+  const h = fakeHost(await mustConfig({ onDemand: { limit: 1 } }), odStat());
+  h.messages = ['……', '……'];
+  h.turn(2, [], () => {}, true);
+  eq(Object.keys(h.stat.地点), ['loc00001'], '准备');
+  h.messages = ['巡夜队刚从临江城北门出去。', '陆远想去白石镇。'];
+  h.turn(4, [], () => {}, true);
+  ok('town00001' in h.stat.地点, '玩家这条提到的白石镇先调');
+  ok(!('city00001' in h.stat.地点) && !('grp00001' in h.stat.群组), '超过上限的不调');
+  ok(/提到了、这轮没调回变量的（超过每轮上限）：(巡夜队（grp00001）、临江城（city00001）|临江城（city00001）、巡夜队（grp00001）)/.test(h.prompt || ''), `多出来的列名字：${h.prompt}`);
+  // 模型把当前地点改成存档里的地点：常留的照样调回（不占上限）
+  h.turn(5, [], s => { s.当前场景.当前地点 = 'loc00002'; }, false);
+  h.messages = ['陆远走到街上。', '继续走。'];
+  h.turn(6, [], () => {}, true);
+  ok('loc00002' in h.stat.地点 && h.stat.地点.loc00002.名称 === '东市', '当前地点在存档里：调回');
+});
+
+await test('按需型：模型改存档里的对象照旧读回；重新创建同一个编号时补回缺的字段；没开按需的卡不受影响', async () => {
+  const h = fakeHost(await mustConfig(), odStat());
+  h.messages = ['……', '……'];
+  h.turn(2, [], () => {}, true);
+  ok(!('city00001' in h.stat.地点), '准备：临江城已移出');
+  const { parsed } = h.turn(3, [{ type: 'set', args: ['地点.city00001.现状', '戒严'] }], s => { s.地点.city00001.现状 = '戒严'; });
+  eq([parsed.restored, h.stat.地点.city00001.名称, h.stat.地点.city00001.现状], [1, '临江城', '戒严'], '指令写到存档里的地点：先读回再改');
+  h.turn(4, [], () => {}, true);
+  ok(!('city00001' in h.stat.地点), '下一条玩家消息没提到，又移出');
+  eq(core.getArchived(h.saved, '地点', 'city00001').data.现状, '戒严', '存档是改过的样子');
+  h.turn(5, [], s => { s.地点.city00001 = { 现状: '解严' }; });
+  eq([h.stat.地点.city00001.名称, h.stat.地点.city00001.现状], ['临江城', '解严'], '重新写同一个编号：缺的字段从存档补回');
+  // 没开按需的配置
+  const plain = await mustConfig();
+  const off = core.normalizeConfig({ ...plain, collections: plain.collections.map(c => ({ ...c, onDemand: false })) }).config;
+  const h2 = fakeHost(off, odStat());
+  h2.messages = ['……', '……'];
+  h2.turn(2, [], () => {}, true);
+  eq(Object.keys(h2.stat.地点).length, 6, '没开按需：地点都留在变量里');
+  ok(!(h2.prompt || '').includes('只列名字和编号'), '也没有存在提醒');
+});
+
+await test('按需型：长名字里含着的短名字不算提到；短名字单独出现照样算', async () => {
+  const st = odStat();
+  st.地点.loc00003 = { 名称: '临江城东码头', 公开名号: [], 归属: ['city00001'], 层级: '场所' };
+  st.当前场景.当前地点 = 'loc00003';
+  const h = fakeHost(await mustConfig(), st);
+  h.messages = ['……', '陆远站在临江城东码头。'];
+  h.turn(2, [], () => {}, true);
+  ok(!('city00001' in h.stat.地点), '只写了「临江城东码头」：临江城移出');
+  ok((h.prompt || '').includes('当前地点的上级：临江城（city00001）'), '上级照样提醒');
+  h.messages = ['……', '临江城东码头离临江城北门不远。'];
+  h.turn(4, [], () => {}, true);
+  ok('city00001' in h.stat.地点, '「临江城」单独出现：调回');
+});
+
+await test('按需型：配置检查和作者参数', async () => {
+  const base = await mustConfig();
+  const bad = core.normalizeConfig({ collections: [{ id: 'x', path: 'x', onDemand: true }, { id: 'y', path: 'y', nameField: '名称', onDemand: true, presence: { field: '活跃', absentValue: false } }, { id: 'z', path: 'z', onDemand: '是' }], onDemand: { limit: -1, keepPaths: '当前场景' } });
+  const msg = bad.errors.join('\n');
+  for (const k of ['x.onDemand 需要同时设置 nameField', 'onDemand 不能和 presence 一起用', 'onDemand 应为 true 或 false', 'limit', 'keepPaths']) ok(msg.includes(k) || msg.includes(k.replace('x.', '')), `报错里有「${k}」：${msg}`);
+  const r = kitMod.parseKitEntries({ entries: [{ comment: '[mvu_kit]测试', disable: true, content: '地点:\n  名称字段: 名称\n  按需: 是\n插件设置:\n  按需: { 调回条数: 3, 常留归属: 我, 常留路径: [当前场景.当前地点] }\n' }], parse: kitParse });
+  eq(r.errors, [], '作者参数读得懂');
+  const n = core.normalizeConfig(r.config).config;
+  eq([n.collections[0].onDemand, n.onDemand.limit, n.onDemand.keepOwner, n.onDemand.keepPaths, n.onDemand.remind], [true, 3, '我', ['当前场景.当前地点'], 10], '按需开关和插件设置；没写的用默认');
+  eq(odMod.onDemandCols(base).map(c => c.id), ['地点', '势力', '据点', '群组'], '必装的按需型集合');
+  eq(odMod.formatRemind([]), '', '没有提醒时是空的');
+  eq(rt.recallBlock('', 'full', 'X'), '<存档资料>\nX\n</存档资料>', '只有存在提醒时也放 <存档资料>');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

@@ -18,6 +18,10 @@ export const DEFAULTS = Object.freeze({
   // full / brief / anchor = 每一档最多几个，多出来的只记总数（「等，共 M 个」），不按字数截断。limit 是旧写法，等于 full
   recall: Object.freeze({ limit: 5, full: 5, brief: 10, anchor: 20, depthFull: 2, depthBrief: 1, ownerField: '归属', warnTokens: 30000, minNameLength: 2, mode: 'full', scanDepth: 2, caseSensitive: false }),
   lateRestore: 'absent', // 迟到读回：'absent' 只补插件自己移出的对象 / 'all' 被删除的也补 / 'off' 关闭
+  // 按需型进出变量（第 22b 条，§9.25.8）：集合标了 onDemand 才生效。keepPaths = 这些路径上写的编号一直留在变量里；
+  // keepOwner = 归属写着它的也留着；herePath = 当前地点；locationField = 「位于哪个地点」的字段；
+  // limit = 一轮最多调回几个；remind = 「存在提醒」最多几行（只限条数，多的写「等，共 M 个」）
+  onDemand: Object.freeze({ keepPaths: Object.freeze(['当前场景.当前地点', '主角.归属']), keepOwner: '主角', herePath: '当前场景.当前地点', locationField: '所在地', limit: 10, remind: 10 }),
 });
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -191,6 +195,13 @@ export function normalizeConfig(raw) {
       else dexMatch = c.dexMatch.slice();
     }
     if (c.dexNamed !== undefined && typeof c.dexNamed !== 'boolean') errors.push(`${at}.dexNamed 应为 true 或 false`);
+    // 按需型（第 22b 条）：用到的那一轮才在变量里，平时在存档；靠名字认，所以要有名称字段；不和「活跃」「投递口」一起用
+    if (c.onDemand !== undefined && typeof c.onDemand !== 'boolean') errors.push(`${at}.onDemand 应为 true 或 false`);
+    if (c.onDemand === true) {
+      if (!nameField) errors.push(`${at}.onDemand 需要同时设置 nameField（按名字认出被提到的对象）`);
+      if (presence) errors.push(`${at}.onDemand 不能和 presence 一起用（按需型不靠离场移出）`);
+      if (c.inbox === true) errors.push(`${at}.onDemand 不能和 inbox 一起用`);
+    }
     return {
       id, path, label: str(c.label, `${at}.label`, false) || id,
       dexNamed: typeof c.dexNamed === 'boolean' ? c.dexNamed : (!!uidRule && c.inbox !== true),
@@ -208,6 +219,7 @@ export function normalizeConfig(raw) {
       // 只留最新的几个：超出的（排在最前面的、最早建的）存档后移出。0 = 不限。给「总结」这类只增不减的集合用
       keepLatest: num(c.keepLatest, 0, `${at}.keepLatest`),
       matchKey: c.matchKey === true,
+      onDemand: c.onDemand === true,
       recallFields,
       briefFields,
       uid: uidRule,
@@ -258,8 +270,39 @@ export function normalizeConfig(raw) {
     // 变量更新块写坏了自动补写（§9.24 第一条）：默认关；thinkTags = 用户另加的思维链标签
     repair: normalizeRepair(raw.repair, errors),
     dex: normalizeDex(raw.dex, errors, collections),
+    onDemand: normalizeOnDemand(raw.onDemand, errors),
   };
   return { config: errors.length ? null : config, errors };
+}
+
+/** 按需型进出变量的设置（第 22b 条）；没有集合标 onDemand 时这些设置不起作用 */
+function normalizeOnDemand(raw, errors) {
+  const D = DEFAULTS.onDemand;
+  if (raw !== undefined && raw !== null && !isObj(raw)) { errors.push('onDemand 必须是对象'); return { ...D, keepPaths: D.keepPaths.slice() }; }
+  const o = isObj(raw) ? raw : {};
+  const text = (v, def, label) => {
+    if (v === undefined) return def;
+    if (typeof v !== 'string') { errors.push(`${label} 应为文字`); return def; }
+    return v;
+  };
+  const count = (v, def, label) => {
+    if (v === undefined) return def;
+    if (!isNonNegInt(v)) { errors.push(`${label} 应为非负整数`); return def; }
+    return v;
+  };
+  let keepPaths = D.keepPaths.slice();
+  if (o.keepPaths !== undefined) {
+    if (!Array.isArray(o.keepPaths) || o.keepPaths.some(p => typeof p !== 'string' || !p)) errors.push('onDemand.keepPaths 应为路径数组');
+    else keepPaths = o.keepPaths.slice();
+  }
+  return {
+    keepPaths,
+    keepOwner: text(o.keepOwner, D.keepOwner, 'onDemand.keepOwner'),
+    herePath: text(o.herePath, D.herePath, 'onDemand.herePath'),
+    locationField: text(o.locationField, D.locationField, 'onDemand.locationField'),
+    limit: count(o.limit, D.limit, 'onDemand.limit'),
+    remind: count(o.remind, D.remind, 'onDemand.remind'),
+  };
 }
 
 /** 图鉴（规格书 §9.28）的默认值 */
@@ -713,7 +756,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
         clearStub(store, col, key);
       }
       const wanted = stub || (!(key in bItems) && snap && config.lateRestore !== 'off'
-        && (config.lateRestore === 'all' || snap.reason === 'absent' || snap.reason === 'overflow'));
+        && (config.lateRestore === 'all' || snap.reason === 'absent' || snap.reason === 'overflow' || snap.reason === 'ondemand'));
       if (wanted && snap && isObj(item) && isObj(snap.data)) {
         const merged = clone(item);
         if (fillMissing(merged, snap.data)) {

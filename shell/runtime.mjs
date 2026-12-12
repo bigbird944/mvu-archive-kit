@@ -20,6 +20,7 @@ import { collectNotes, buildNotesBlock, notesStatus, trackClosures, nextPendingE
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
 import { buildRecall, createReadApi } from '../core/read.mjs';
+import { onDemandPass, onDemandCols, formatRemind } from '../core/ondemand.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -50,13 +51,13 @@ export function commandPaths(commands) {
   return out;
 }
 
-/** 放进提示词的那段文字：告诉模型这些对象存档时是什么样 */
-export function recallBlock(body, mode) {
-  if (!body) return '';
+/** 放进提示词的那段文字：告诉模型这些对象存档时是什么样；remind = 按需型的存在提醒（formatRemind 排好的，没有就空） */
+export function recallBlock(body, mode, remind = '') {
+  if (!body && !remind) return '';
   const head = mode === 'index'
     ? '下面这些对象目前不在变量里，但有存档。剧情需要它们时照常写更新指令，存档的数据会自动回来：'
     : '下面这些对象目前不在变量里，这是它们存档时的状态。剧情需要它们时照常写更新指令，存档的数据会自动回来，不要从头新建：';
-  return `<存档资料>\n${head}\n${body}\n</存档资料>`;
+  return `<存档资料>\n${[body ? `${head}\n${body}` : '', remind].filter(Boolean).join('\n\n')}\n</存档资料>`;
 }
 
 /** 把请求消息里插件放进去的那段 <记事>…</记事> 换成 text（text 为空就去掉）；消息内容是字符串或「文本块」数组都认。返回换了几处 */
@@ -190,6 +191,15 @@ export function createRuntime(host) {
     return core.hideKeep(floors, config.hide).map(i => floors[i]);
   };
 
+  /** 按需型（§9.25.16）扫描的文字：上一条回复 + 玩家这条消息 */
+  const onDemandText = messages => ({ text: core.buildScanText(messages, 2), latest: core.buildScanText(messages, 1) });
+  /** 生成前重算存在提醒：只算不存（变量已经是玩家发消息那一层做完按需进出的样子） */
+  const remindText = (config, variables, messages) => {
+    if (!onDemandCols(config).length) return '';
+    const od = onDemandPass({ store: getStore(), config, stat: variables, floor: 0, ...onDemandText(messages), dry: true });
+    return formatRemind(od.remind);
+  };
+
   /**
    * 看最近几条消息提到了谁，拼出要放进提示词的存档资料和记事。stat 不给就取此刻的变量。
    * sent = 这次发给模型的楼层号；不给就按聊天里没被隐藏的楼层、再按本插件的隐藏楼层设置推算（拦截器里会按实际的再算一次）
@@ -215,7 +225,7 @@ export function createRuntime(host) {
     if (evo.keys.length) host.log('info', `玩家要了演变史：${evo.keys.join('、')}（估算 ${evo.tokens} token）`);
     if (evo.missing.length) host.log('warn', `演变史：存档里没有 ${evo.missing.join('、')}，没放`);
     if (evo.over) host.log('warn', `这一轮的演变史估算有 ${evo.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
-    const recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode);
+    const recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages));
     const recallTokens = recallText ? estimateTokens(recallText) : 0;
     if (recallTokens > config.recall.warnTokens) host.log('warn', `这一轮放进提示词的存档资料估算有 ${recallTokens} token，超过了 ${config.recall.warnTokens}（只提醒，没有截断）`);
     const block = [recallText, notes.text, dex.text, evo.text].filter(Boolean).join('\n\n');
@@ -324,6 +334,16 @@ export function createRuntime(host) {
         if (dx.restored && dx.restored.length) host.log('info', `第 ${floor} 层重新处理：接回玩家改过的具名图鉴 ${dx.restored.map(c => `${c.collection}/${c.key}`).join('，')}`);
         core.applyMerges(stat, res.merge);
         core.applyEvictions(stat, res.evict);
+        // 按需型（§9.25.16）：玩家发消息那一层，用不着的移出变量，上一条回复和这条消息提到的调回
+        const od = isUser && onDemandCols(config).length
+          ? onDemandPass({ store: s, config, stat, floor, ...onDemandText(host.getMessages()) })
+          : null;
+        if (od) {
+          core.applyRestores(stat, od.restore);
+          core.applyEvictions(stat, od.evict);
+          if (od.restored.length || od.evicted.length) host.log('info', `第 ${floor} 层按需型：调回 ${od.restored.join('、') || '无'}；移出 ${od.evicted.join('、') || '无'}`);
+          if (od.skipped.length) host.log('info', `第 ${floor} 层按需型：提到了但没调回 ${od.skipped.join('、')}（同名分不清或超过每轮上限）`);
+        }
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
         // 未了结这一层了结了：等这一层处理完，单独调用一次模型写大总结（§9.28.10）
         const closed = trackClosures({ store: s, config, before: prev, floor });

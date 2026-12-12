@@ -47,7 +47,7 @@ function findCollection(store, config, key) {
   return null;
 }
 
-const REASON_WORDS = { absent: '离场', removed: '被删除', manual: '玩家手动改', correct: '校正', overflow: '超出保留数量，移出变量' };
+const REASON_WORDS = { absent: '离场', removed: '被删除', manual: '玩家手动改', correct: '校正', overflow: '超出保留数量，移出变量', ondemand: '用不着，移出变量' };
 const show = v => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /** 存档节点 → 一句话：「第 12 层：好感 5→8，位置 码头→酒馆」 */

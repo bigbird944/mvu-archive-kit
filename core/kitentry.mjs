@@ -40,6 +40,7 @@ const SECTION_KEYS = {
   建具名图鉴: ['dexNamed', 'bool'],
   图鉴比对字段: ['dexMatch'],
   常见对象字段: ['commonField'],
+  按需: ['onDemand', 'bool'],
 };
 
 /** 插件设置下面的几组：中文名 → { 配置里放在哪（'' = 顶层）, 项: { 中文名: [键, 值怎么换] } } */
@@ -56,6 +57,9 @@ const PLUGIN_GROUPS = {
     未了结提醒: ['openWarn'], 大总结重试: ['eventAsk'], 大总结材料: ['eventMaterials'],
   } },
   隐藏楼层: { at: 'hide', keys: { 打开: ['enabled', 'bool'], 保留层数: ['keep'], 保留开场白: ['keepGreeting', 'bool'] } },
+  按需: { at: 'onDemand', keys: {
+    常留路径: ['keepPaths'], 常留归属: ['keepOwner'], 当前地点路径: ['herePath'], 所在地字段: ['locationField'], 调回条数: ['limit'], 提醒条数: ['remind'],
+  } },
   自动补写: { at: 'repair', keys: { 打开: ['enabled', 'bool'], 思维链标签: ['thinkTags'] } },
   图鉴: { at: 'dex', keys: {
     打开: ['enabled', 'bool'], 存在哪: ['scope', { 随聊天: 'chat', 这张卡通用: 'card' }], 条数: ['limit'], 提醒token: ['warnTokens'],
