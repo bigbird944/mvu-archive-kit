@@ -37,5 +37,31 @@ const listOf = item => z.preprocess(v => (Array.isArray(v) ? v : (typeof v === '
 const tags = () => listOf(safeStr('')).transform(l => Array.from(new Set(l.filter(Boolean))));
 // 「名字 → 一句话」的小表（装扮的部位、势力的关系）
 const textMap = (def = {}) => z.preprocess(v => (isPlainObject(v) ? v : def), z.record(z.string(), limitedStr(短字上限))).prefault(def);
+// 「名字 → 数值」的小表（属性、防御）；「名字 → 当前、上限」的小表（资源）。战斗、通用规则两个版块共用
+const numMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), safeNum(0))).prefault({});
+const meter = () => z.object({ 当前: safeNum(0), 上限: safeNum(0) }).prefault({});
+const meterMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), meter())).prefault({});
+const 熟练度值 = ['新手', '学徒', '高手', '专家', '大师'];
+// 可以空着的字段：没写就不出现在变量里（战斗版块的字段大多这样，空着的不占篇幅）。
+// 模型写了空的（""、[]、{}、里面全是空、0、false 的小表，如 附属:{}、载量:{当前:0,上限:0}）也当没写，整栏去掉——实机里模型照签名把空栏也写上（第 24 条）。
+// 单独一个 0、false 照留（属性点 0、已装备 false 是有意思的）。
+const 空的 = v => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)
+  || (isPlainObject(v) && Object.values(v).every(x => 空的(x) || x === 0 || x === false));
+const 可选 = s => z.preprocess(v => (空的(v) ? undefined : v), s.optional()).optional();
+// 几个版块都会加的字段用同一个定义（§9.25.13：同一个字段在所有版块里是同一种类型）
+const 共用 = {
+  等级: () => 可选(safeInt(1, 0)),        // 唯一的强弱刻度
+  属性: () => 可选(numMap()),             // 名字 → 数值
+  熟练度: () => 可选(softEnum(熟练度值, '新手')),
+};
 
 const 结构 = {};
+// 块登记（第 24 条）：版块先登记「块」和字段，_结尾 统一拼成结构；后面的版块可以往前面版块登记过的块上加字段。
+// 种类：record = 编号 → 对象（角色、物品……）；object = 单个对象（主角、当前场景）。收尾 = 拼好后再跑的整理（如物品数量归零当离场）。
+const 块 = {};
+const 定义块 = (名, 种类, 字段, 收尾) => { 块[名] = { 种类, 字段: { ...字段 }, 收尾: 收尾 ? [收尾] : [] }; };
+const 加字段 = (名, 字段, 收尾) => {
+  if (!块[名]) throw new Error(`变量结构：要加字段的块「${名}」还没有定义（版块的顺序不对？）`);
+  Object.assign(块[名].字段, 字段); // 同名字段：两个版块写的是同一个定义，位置照第一次
+  if (收尾) 块[名].收尾.push(收尾);
+};

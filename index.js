@@ -40,7 +40,7 @@ import { createInlineBars } from './ui/inline.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry } from './shell/cardio.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
 import { renderDupes } from './ui/dupes.mjs';
-import { MVU_PRESETS, readPresetFiles, assembleSections } from './core/mvupreset.mjs';
+import { MVU_PRESETS, readPresetFiles, assembleSections, presetHasRules } from './core/mvupreset.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
 import { createNativeBlock } from './ui/native.mjs';
 import { parseKitEntries, kitEntriesOf } from './core/kitentry.mjs';
@@ -1170,7 +1170,7 @@ function renderConsole() {
   ui.restoreBtn.hidden = !ours || busy;
   ui.backupBtn.hidden = !v.cardId || busy;
   ui.presetSelect.disabled = !canInstall;
-  const hasRules = !!(preset && preset.files && preset.files.genericRules);
+  const hasRules = presetHasRules(preset);
   ui.rulesLabel.hidden = !canInstall || !hasRules;
   ui.rulesNote.hidden = !hasRules;
   ui.backupLabel.hidden = !canInstall;

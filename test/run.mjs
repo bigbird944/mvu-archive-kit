@@ -1418,10 +1418,10 @@ await test('MVU 预设「联动」（方案四）：小手机部分与方案二�
 
 await test('MVU 预设：四套方案都在清单里且都能装；用到小手机内容的两套带署名', () => {
   const list = mvu.listMvuPresets();
-  eq(list.map(p => [p.id, p.available]), [['必装', true], ['简易', true], ['仅记录', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', true]], '清单与可用状态：小手机系两套列为备选');
-  eq(list.map(p => !!p.credit), [false, false, false, true, false, true, false], '只有用到小手机内容的两套带署名');
+  eq(list.map(p => [p.id, p.available]), [['必装', true], ['战斗向', true], ['简易', true], ['仅记录', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', true]], '清单与可用状态：小手机系两套列为备选');
+  eq(list.map(p => !!p.credit), [false, false, false, false, true, false, true, false], '只有用到小手机内容的两套带署名');
   const d = set.describeSetting('mvuPreset', null);
-  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['必装', false], ['简易', false], ['仅记录', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', false]], '控制台选项跟着清单走');
+  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['必装', false], ['战斗向', false], ['简易', false], ['仅记录', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', false]], '控制台选项跟着清单走');
   ok(d.options.filter(o => o.disabled).every(o => /备选/.test(o.note) && /原作者/.test(o.note)), '不能装的选项写明原因');
   for (const id of ['UniPhone', '联动']) {
     const o = d.options.find(x => x.value === id);
@@ -1903,7 +1903,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
     eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；备选的预设单独列出');
-    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('必装（新结构，测试中）|基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设（新结构的必装排第一）');
+    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('必装（新结构，测试中）|战斗向（新结构，测试中）|基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设（新结构的必装排第一）');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 
     // 第 5 步 5a：控制台里选别的卡（这时当前聊天用的是「原卡.png」；假酒馆里几张卡的名字都叫「无变量卡」，按头像文件名认）
@@ -4181,14 +4181,14 @@ const runSections = code => {
 
 await test('必装：按版块拼出结构、初始变量、面板；每个版块一条规则、一条关着的 [mvu_kit] 条目', async () => {
   const files = await readSections('必装');
-  eq(files.sections.map(s => s.id), ['核心', '基础'], '清单里的两个版块');
-  const parts = mvu.assembleSections('必装', files);
+  eq(files.sections.map(s => s.id), ['核心', '基础', '通用规则'], '清单里的两个版块，加上可选的通用规则');
+  const parts = mvu.assembleSections('必装', files, { withRules: false });
   checkSyntax(parts.schema, 'core23');
   eq(Object.keys(parts.initVar), ['当前场景', '世界', '世界法则', '主角', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词', '记事'], '初始变量：基础在前、记事在最后');
   eq(status.checkLayout(parts.panel), [], '拼出来的面板合格');
   eq(parts.panel.sections.slice(-2).map(s => s.path), ['记事.未了结', '记事'], '核心的面板放最后');
   for (const s of parts.panel.sections) ok(status.getPath(parts.initVar, s.path) !== undefined, `面板里的「${s.path}」在初始变量里`);
-  const built = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse });
+  const built = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse, withRules: false });
   const names = built.components.entries.map(e => e.comment);
   eq(names, ['[InitVar][存档插件]初始变量', '[存档插件]当前变量', '[mvu_update][存档插件]变量更新规则·核心', '[mvu_update][存档插件]变量更新规则·基础字段', '[mvu_update][存档插件]变量输出格式', '[mvu_kit][存档插件]核心', '[mvu_kit][存档插件]基础字段'], '世界书条目');
   const byName = n => built.components.entries.find(e => e.comment === n);
@@ -4212,7 +4212,7 @@ await test('必装：按版块拼出结构、初始变量、面板；每个版�
 
 await test('必装：作者参数（[mvu_kit]）解析出的配置——编号前缀、地点按层级、只有物品技能载具跟着持有者走', async () => {
   const files = await readSections('必装');
-  const built = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse });
+  const built = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse, withRules: false });
   const c = core.normalizeConfig(built.adapterConfig);
   eq(c.errors, [], '配置检查通过');
   const cols = Object.fromEntries(c.config.collections.map(x => [x.id, x]));
@@ -4222,7 +4222,7 @@ await test('必装：作者参数（[mvu_kit]）解析出的配置——编号�
   eq(Object.entries(cols).filter(([, x]) => x.ownerField).map(([k]) => k), ['技能', '物品', '载具'], '跟着持有者走的只有技能、物品、载具（角色、地点的归属只用来读关系）');
   eq(Object.entries(cols).filter(([, x]) => x.presence).map(([k]) => k), ['未了结', '角色', '技能', '物品', '事项', '载具'], '常驻型才有活跃开关；按需型、引用型这一版留在变量里');
   eq(Object.entries(cols).filter(([, x]) => x.onDemand).map(([k]) => k), ['地点', '势力', '据点', '群组'], '按需型：地点、势力、据点、群组（§9.25.16）');
-  eq(c.config.onDemand, { keepPaths: ['当前场景.当前地点', '主角.归属'], keepOwner: '主角', herePath: '当前场景.当前地点', locationField: '所在地', limit: 10, remind: 10 }, '按需型的插件设置（写在核心的 [mvu_kit] 里）');
+  eq(c.config.onDemand, { keepPaths: ['当前场景.当前地点', '主角.归属', '当前场景.我方', '当前场景.敌方'], keepOwner: '主角', herePath: '当前场景.当前地点', locationField: '所在地', limit: 10, remind: 10 }, '按需型的插件设置（写在核心的 [mvu_kit] 里）');
   eq(cols.角色.aliasFields, ['公开名号', '私人称呼'], '角色用公开名号和私人称呼认人');
   eq([c.config.sweep, c.config.mirror, c.config.notes.path, c.config.backupInterval], ['user', true, '记事', 20], '插件设置照旧预设');
   if (!zodLib) return;
@@ -4237,7 +4237,7 @@ await test('必装：作者参数（[mvu_kit]）解析出的配置——编号�
 await test('必装：结构真跑一遍；结构签名、规则里的模板都和结构一字不差（本机有 Zod 时）', async () => {
   if (!zodLib) return;
   const files = await readSections('必装');
-  const parts = mvu.assembleSections('必装', files);
+  const parts = mvu.assembleSections('必装', files, { withRules: false });
   const S = runSections(parts.schema);
   eq(S.parse(parts.initVar), parts.initVar, '初始变量通过校验且原样不变');
   eq(Object.keys(S.parse({})), Object.keys(parts.initVar), '空变量会被补出每一块，记事在最后');
@@ -4247,7 +4247,7 @@ await test('必装：结构真跑一遍；结构签名、规则里的模板都�
     if (['总结', '大总结', '未了结'].includes(name)) return Object.keys(S.parse({ 记事: { [name]: { k: {} } } }).记事[name].k);
     return Object.keys(S.parse({ [name]: { x00001: {} } })[name].x00001);
   };
-  for (const s of files.sections) {
+  for (const s of files.sections.filter(x => x.id !== '通用规则')) {
     const sig = signatureOf(s.rules);
     ok(Object.keys(sig).length > 0, `「${s.id}」规则开头有结构签名`);
     for (const [name, fields] of Object.entries(sig)) {
@@ -4271,7 +4271,7 @@ await test('必装：结构真跑一遍；结构签名、规则里的模板都�
 await test('必装：装到副本上——卡里不另存适配配置，世界书里有关着的 [mvu_kit] 条目，插件读得回来', async () => {
   const t = fakeTavern({ cards: { '白.png': plainCard() } });
   const io = { ...t.io, readFile: async p => readFileSync(plugin(p), 'utf8'), parseYaml: kitParse };
-  const r = await cardio.installPreset(io, { avatar: '白.png', presetId: '必装', now: 'n' });
+  const r = await cardio.installPreset(io, { avatar: '白.png', presetId: '必装', withRules: false, now: 'n' });
   const card = t.cards[r.target];
   const meta = card.data.extensions[kit.META_KEY];
   eq([meta.mvuPreset, meta.adapterConfig], ['必装', null], '装上了；适配配置不写进卡（作者参数在条目里）');
@@ -4290,8 +4290,8 @@ await test('必装：装到副本上——卡里不另存适配配置，世界�
 
 await test('必装：角色离场时，归属（列表）是他的物品、技能、容器里的东西一起存档；势力离场不带走成员', async () => {
   const files = await readSections('必装');
-  const cfg = core.normalizeConfig(mvu.buildMvuComponents('必装', files, { parseYaml: kitParse }).adapterConfig).config;
-  const init = mvu.assembleSections('必装', files).initVar;
+  const cfg = core.normalizeConfig(mvu.buildMvuComponents('必装', files, { parseYaml: kitParse, withRules: false }).adapterConfig).config;
+  const init = mvu.assembleSections('必装', files, { withRules: false }).initVar;
   init.角色 = { char00001: { 名称: '老周', 归属: ['fac00001'], 活跃: true } };
   init.物品 = { item00001: { 名称: '钱袋', 归属: ['char00001'], 活跃: true, 数量: 1 }, item00002: { 名称: '铜钱', 归属: ['item00001'], 活跃: true, 数量: 30 }, item00003: { 名称: '玉佩', 归属: ['主角'], 活跃: true, 数量: 1 } };
   init.技能 = { skill00001: { 名称: '擒拿', 归属: ['char00001'], 活跃: true } };
@@ -4342,7 +4342,7 @@ await test('变量面板：指向别的对象的编号显示成「名字（编�
 // ───────── 第 22b 条：按需型对象（§9.25.16） ─────────
 const mustConfig = async (patch = {}) => {
   const files = await readSections('必装');
-  const raw = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse }).adapterConfig;
+  const raw = mvu.buildMvuComponents('必装', files, { parseYaml: kitParse, withRules: false }).adapterConfig;
   const c = core.normalizeConfig({ ...raw, ...patch, onDemand: { ...(raw.onDemand || {}), ...(patch.onDemand || {}) } });
   if (c.errors.length) throw new Error(c.errors.join('；'));
   return c.config;
@@ -4651,6 +4651,146 @@ await test('同名检查：配置「同名看归属」、必装的设置、合�
   eq(pend(h), [], '两个人各有一把长剑：不算');
   h.turn(3, [], s => { s.物品.item00003 = { 名称: '长剑', 公开名号: [], 归属: ['主角'], 活跃: true }; });
   eq(pend(h).map(p => p.members.map(m => m.key)), [['item00002', 'item00003']], '主角有两把长剑：提醒');
+});
+
+// ───────── 第 24 条：战斗向（必装 + 战斗）、可选的通用规则版块；版块能往已有的块上加字段 ─────────
+// 结构脚本里登记的块（名字 → 字段名，按位置）：只拼前几个版块，看每个版块加了什么
+const registryOf = (files, ids) => {
+  const proto = zodLib.ZodType.prototype;
+  if (!Object.prototype.hasOwnProperty.call(proto, 'prefault')) proto.prefault = proto.default;
+  const code = [files.head, ...files.sections.filter(s => ids.includes(s.id)).map(s => s.schema), files.tail].join('\n\n').replace(/^import [^\n]+\n/m, '');
+  const reg = new Function('z', 'registerMvuSchema', '$', `${code}\nreturn 块;`)(zodLib, () => {}, fn => fn());
+  return Object.fromEntries(Object.entries(reg).map(([k, b]) => [k, Object.keys(b.字段)]));
+};
+// 每个版块的签名：新的一类和结构一字不差；「X加」的一行只列这个版块写的字段，顺序和结构里一样，这个版块新加的一个不漏
+const checkSignatures = (files, ids) => {
+  ids.forEach((id, i) => {
+    const s = files.sections.find(x => x.id === id);
+    const before = registryOf(files, ids.slice(0, i));
+    const after = registryOf(files, ids.slice(0, i + 1));
+    const sig = signatureOf(s.rules);
+    for (const [name, fields] of Object.entries(sig)) {
+      if (fields === null || !(name in after)) continue; // 记事那几栏另有检查
+      if (name in before) {
+        eq(fields, after[name].filter(k => fields.includes(k)), `「${id}」签名里加给「${name}」的字段都在结构里，顺序一样`);
+        eq(fields.length, new Set(fields).size, `「${id}」签名里「${name}」没有重复的字段`);
+      } else eq(fields, after[name], `「${id}」签名里的「${name}」和结构一字不差（顺序也一样）`);
+    }
+    for (const [name, keys] of Object.entries(after)) {
+      const added = keys.filter(k => !(before[name] || []).includes(k));
+      if (added.length) ok(sig[name] && added.every(k => sig[name].includes(k)), `「${id}」加给「${name}」的字段（${added.join('、')}）都写进了签名`);
+    }
+  });
+};
+
+await test('战斗向：按版块拼出结构、初始变量、面板；战斗往已有的块上加字段；通用规则勾不勾决定带哪些条目', async () => {
+  const files = await readSections('战斗向');
+  eq(files.sections.map(s => s.id), ['核心', '基础', '战斗', '通用规则'], '核心、基础、战斗，加上可选的通用规则');
+  const parts = mvu.assembleSections('战斗向', files, { withRules: false });
+  checkSyntax(parts.schema, 'combat24');
+  eq(Object.keys(parts.initVar), ['当前场景', '世界', '世界法则', '主角', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词', '状态效果', '效果', '形态', '特质', '记事'], '初始变量：战斗新加的四类接在基础后面，记事在最后');
+  eq(Object.keys(parts.initVar.当前场景), ['当前世界', '时间', '当前地点', '天气', '环境', '战斗中', '回合', '战况', '我方', '敌方'], '当前场景：战斗的几栏合进同一块');
+  eq(status.checkLayout(parts.panel), [], '拼出来的面板合格');
+  eq(parts.panel.sections.map(s => s.path).filter((p, i, a) => a.indexOf(p) !== i), [], '面板里同一块不出现两次');
+  const sec = p => parts.panel.sections.find(s => s.path === p);
+  eq([sec('角色').subFields, sec('角色').badgeField], [['身份', '所在地', '等级', '立场'], '好感'], '战斗给角色卡片补等级、立场，好感角标照旧');
+  ok(sec('群组').subFields.includes('状况') && sec('群组').subFields.includes('士气'), '群组卡片补状况、士气');
+  eq(parts.panel.sections.slice(-2).map(s => s.path), ['记事.未了结', '记事'], '核心的面板仍在最后');
+  for (const s of parts.panel.sections) ok(status.getPath(parts.initVar, s.path) !== undefined, `面板里的「${s.path}」在初始变量里`);
+  const names = withRules => mvu.buildMvuComponents('战斗向', files, { parseYaml: kitParse, withRules }).components.entries.map(e => e.comment);
+  eq(names(false), ['[InitVar][存档插件]初始变量', '[存档插件]当前变量', '[mvu_update][存档插件]变量更新规则·核心', '[mvu_update][存档插件]变量更新规则·基础字段', '[mvu_update][存档插件]变量更新规则·战斗', '[mvu_update][存档插件]变量输出格式', '[mvu_kit][存档插件]核心', '[mvu_kit][存档插件]基础字段', '[mvu_kit][存档插件]战斗'], '不勾通用规则：三个版块各一条规则、一条作者参数');
+  eq(names(true).filter(n => !names(false).includes(n)), ['[mvu_update][存档插件]变量更新规则·通用规则', '[mvu_plot][存档插件]通用规则·检定', '[mvu_plot][存档插件]通用规则·技能成长', '[mvu_plot][存档插件]通用规则·升级', '[mvu_plot][存档插件]通用规则·战斗回合', '[mvu_plot][存档插件]通用规则·受伤与消耗'], '勾上：多一条通用规则的变量规则（没有作者参数条目）和五条玩法规则（带 [mvu_plot]，只发给写正文的模型）');
+  const mustNames = mvu.buildMvuComponents('必装', await readSections('必装'), { parseYaml: kitParse, withRules: true }).components.entries.map(e => e.comment).filter(n => n.includes('通用规则·'));
+  eq(mustNames, ['[mvu_plot][存档插件]通用规则·检定', '[mvu_plot][存档插件]通用规则·技能成长', '[mvu_plot][存档插件]通用规则·升级'], '必装勾上通用规则：没有战斗版块，不带战斗回合、受伤与消耗');
+  const built = mvu.buildMvuComponents('战斗向', files, { parseYaml: kitParse, withRules: true });
+  const check = built.components.entries.find(e => e.comment === '[mvu_plot][存档插件]通用规则·检定');
+  eq([(check.content.match(/\{\{roll:1d20\}\}/g) || []).length, check.disable, check.enabled], [20, undefined, true], '检定带 20 个骰子，开着');
+  ok(built.hasRules && built.notes.some(n => n.includes('检定、技能成长、升级、战斗回合、受伤与消耗')), '装好后的说明列出带了哪几条');
+  eq(mvu.buildMvuComponents('战斗向', files, { parseYaml: kitParse, withRules: true }).components.entries.find(e => e.comment === '[InitVar][存档插件]初始变量').content.includes('"升级所需": 100'), true, '勾上时主角的初始变量带等级、经验');
+  ok(mvu.presetHasRules(mvu.MVU_PRESETS.战斗向) && mvu.presetHasRules(mvu.MVU_PRESETS.必装) && mvu.presetHasRules(mvu.MVU_PRESETS.重型) && !mvu.presetHasRules(mvu.MVU_PRESETS.简易), '安装界面的「附带通用规则」：必装、战斗向、重型有，基础没有');
+});
+
+await test('战斗向：作者参数——战斗只写新加的四类；状态效果跟着中了它的人走', async () => {
+  const files = await readSections('战斗向');
+  const c = core.normalizeConfig(mvu.buildMvuComponents('战斗向', files, { parseYaml: kitParse, withRules: true }).adapterConfig);
+  eq(c.errors, [], '配置检查通过');
+  const cols = Object.fromEntries(c.config.collections.map(x => [x.id, x]));
+  eq(['状态效果', '效果', '形态', '特质'].map(k => cols[k] && cols[k].uid.prefix), ['buff', 'eff', 'form', 'trait'], '编号前缀照 §9.25.10');
+  eq(Object.entries(cols).filter(([, x]) => x.ownerField).map(([k]) => k), ['技能', '物品', '载具', '状态效果'], '跟着持有者走的：技能、物品、载具、状态效果');
+  ok(cols.状态效果.presence && !cols.效果.presence && !cols.形态.onDemand, '状态效果是常驻型；效果、形态、特质是引用型，留在变量里');
+  eq(c.config.onDemand.keepPaths, ['当前场景.当前地点', '主角.归属', '当前场景.我方', '当前场景.敌方'], '常留路径加了我方、敌方');
+});
+
+await test('战斗向：结构真跑一遍；每个版块的签名、模板都和结构对上；战斗的字段空着不出现（本机有 Zod 时）', async () => {
+  if (!zodLib) return;
+  for (const [id, withRules] of [['必装', true], ['战斗向', false], ['战斗向', true]]) {
+    const files = await readSections(id);
+    const ids = mvu.sectionsInUse(mvu.MVU_PRESETS[id], withRules);
+    checkSignatures(files, ids);
+    const parts = mvu.assembleSections(id, files, { withRules });
+    const S = runSections(parts.schema);
+    eq(S.parse(parts.initVar), parts.initVar, `${id}${withRules ? '（带通用规则）' : ''}：初始变量通过校验且原样不变`);
+  }
+  const files = await readSections('战斗向');
+  const reg = registryOf(files, ['核心', '基础', '战斗', '通用规则']);
+  eq(reg.主角.filter(k => ['等级', '属性', '经验', '属性点'].includes(k)), ['等级', '属性', '经验', '属性点'], '战斗、通用规则都写了等级、属性：只有一份，位置照战斗的');
+  const S = runSections(mvu.assembleSections('战斗向', files, { withRules: true }).schema);
+  eq(Object.keys(S.parse({ 角色: { c: {} } }).角色.c), ['名称', '公开名号', '归属', '私人称呼', '活跃', '身份', '与主角关系', '好感', '外貌', '性格', '状态', '所在地', '装扮'], '战斗字段空着时角色和必装一样，不多出空栏');
+  const tpls = [...files.sections[2].rules.replace(/\r/g, '').matchAll(/^\{"op": "insert", "path": "\/([^/]+)\/新#1", "value": (\{.*\})\}$/gm)].map(m => [m[1], JSON.parse(m[2])]);
+  eq(tpls.map(t => t[0]), ['状态效果'], '战斗规则里的模板');
+  for (const [name, value] of tpls) eq(Object.keys(S.parse({ [name]: { x00001: value } })[name].x00001), Object.keys(value), `「${name}」的模板照写出来一项不多一项不少`);
+  const v = S.parse({
+    角色: { c: { 名称: '狼王', 士气: '狂暴', 立场: '敌对', 资源: { 生命: { 当前: '30', 上限: 50 } }, 属性: { 力量: '14' }, 特质: 'trait00001', 附属: { 行动: '乱跑' } } },
+    物品: { i: { 名称: '手枪', 数量: 0, 已装备: '是', 载量: { 当前: 6, 上限: 6, 单位: '发' } } },
+    状态效果: { b: { 名称: '中毒', 归属: ['char00001'], 层数: 0, 倾向: '很坏' } },
+    群组: { g: { 名称: '史莱姆', 人数: 3, 状况: '还行', 构成: { 大史莱姆: '1 只' } } },
+    技能: { s: { 名称: '火球', 熟练度: '入门', 经验: '7' } },
+    势力: { f: { 名称: '漕帮', 声望: 300 } },
+  });
+  const c = v.角色.c;
+  eq([c.士气, c.立场, c.资源.生命, c.属性.力量, c.特质, c.附属.行动], ['平静', '敌对', { 当前: 30, 上限: 50 }, 14, ['trait00001'], '依附'], '角色：士气写歪回到平静、数字写成文字也收、特质写成一个也收成列表');
+  eq([v.物品.i.活跃, v.物品.i.已装备, v.物品.i.载量], [false, true, { 当前: 6, 上限: 6, 单位: '发' }], '物品：基础的「数量归零当离场」还在，战斗加的栏照收');
+  eq([v.状态效果.b.活跃, v.状态效果.b.倾向, v.状态效果.b.类型], [false, '中性', '临时'], '状态效果：层数归零当结束（活跃变 false，不删）');
+  eq([v.群组.g.状况, v.群组.g.构成], ['完好', { 大史莱姆: '1 只' }], '群组：状况写歪回到完好');
+  eq([v.技能.s.熟练度, v.技能.s.经验, v.势力.f.声望], ['新手', 7, 100], '通用规则加的：熟练度写歪回到新手、经验收数字、声望夹到 100');
+  // 实机：模型照签名把空栏也写上（附属:{}、构成:{}、当前形态:""）——当没写，整栏去掉；单独的 0、false 照留
+  const e = S.parse({
+    角色: { c: { 名称: '狼', 附属: {}, 当前形态: '', 特质: [], 资源: { 生命: { 当前: 0, 上限: 0 } }, 属性: { 力量: 12 } } },
+    群组: { g: { 名称: '狼群', 构成: {}, 附属: { 到期: '', 行动: '' } } },
+    物品: { i: { 名称: '剑', 已装备: false, 载量: { 当前: 0, 上限: 0, 单位: '' }, 防御加成: {} } },
+    主角: { 名称: '陆远', 属性点: 0, 资源: { 生命: { 当前: 0, 上限: 30 } } },
+  });
+  eq(Object.keys(e.角色.c).filter(k => ['附属', '当前形态', '特质', '资源', '属性'].includes(k)), ['属性'], '角色：空的附属、当前形态、特质、全零的资源去掉，有数的属性留着');
+  ok(!('构成' in e.群组.g) && !('附属' in e.群组.g), '群组：空的构成、全空的附属去掉');
+  eq([e.物品.i.已装备, '载量' in e.物品.i, '防御加成' in e.物品.i], [false, false, false], '物品：已装备 false 留着，全零的载量、空的防御加成去掉');
+  eq([e.主角.属性点, e.主角.资源], [0, { 生命: { 当前: 0, 上限: 30 } }], '主角：属性点 0 留着（以后要 delta），生命打到 0 但上限还在的照留');
+  ok(!Object.values(e.角色.c).includes(undefined), '去掉的栏连键也不留');
+});
+
+await test('版块拼装：初始变量同一个值两个版块都写算重复；面板同一块往上补、不另起', async () => {
+  const files = await readSections('战斗向');
+  const bad = { ...files, sections: files.sections.map(s => (s.id === '战斗' ? { ...s, initVar: JSON.stringify({ ...JSON.parse(s.initVar), 当前场景: { 时间: '1' } }) } : s)) };
+  let msg = '';
+  try { mvu.assembleSections('战斗向', bad); } catch (e) { msg = e.message; }
+  ok(msg.includes('「战斗」') && msg.includes('当前场景.时间') && msg.includes('重复'), `报出是哪个版块、哪一项：${msg}`);
+  const p1 = mvu.assembleSections('战斗向', files, { withRules: true }).panel;
+  const p2 = mvu.assembleSections('战斗向', files, { withRules: true }).panel;
+  eq(p1, p2, '拼两次结果一样（补面板时不改动版块文件读出来的对象）');
+  eq(p1.sections.find(s => s.path === '技能').subFields, ['归属', '熟练度'], '通用规则给技能卡片补熟练度');
+  ok(!JSON.parse(files.sections[2].panel).sections.find(s => s.path === '角色').label, '版块文件本身没被改');
+});
+
+await test('战斗向：打仗时我方、敌方里的按需型对象一直留在变量里，打完清空就按规则移出', async () => {
+  const st = odStat();
+  st.当前场景 = { ...st.当前场景, 战斗中: true, 回合: 2, 战况: '', 我方: [], 敌方: ['grp00001'] };
+  const h = fakeHost(await mustConfig(), st);
+  h.messages = ['陆远拔刀。', '刀光一闪。'];
+  h.turn(2, [], () => {}, true);
+  ok('grp00001' in h.stat.群组, '敌方的巡夜队没被提到也留着');
+  h.messages = ['陆远收刀。', '打完了。'];
+  h.turn(3, [], s => { s.当前场景.敌方 = []; s.当前场景.战斗中 = false; });
+  h.turn(4, [], () => {}, true);
+  ok(!('grp00001' in h.stat.群组) && core.getArchived(h.saved, '群组', 'grp00001'), '清空后没被提到：存档、移出');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

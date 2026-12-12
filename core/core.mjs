@@ -21,7 +21,7 @@ export const DEFAULTS = Object.freeze({
   // 按需型进出变量（第 22b 条，§9.25.8）：集合标了 onDemand 才生效。keepPaths = 这些路径上写的编号一直留在变量里；
   // keepOwner = 归属写着它的也留着；herePath = 当前地点；locationField = 「位于哪个地点」的字段；
   // limit = 一轮最多调回几个；remind = 「存在提醒」最多几行（只限条数，多的写「等，共 M 个」）
-  onDemand: Object.freeze({ keepPaths: Object.freeze(['当前场景.当前地点', '主角.归属']), keepOwner: '主角', herePath: '当前场景.当前地点', locationField: '所在地', limit: 10, remind: 10 }),
+  onDemand: Object.freeze({ keepPaths: Object.freeze(['当前场景.当前地点', '主角.归属', '当前场景.我方', '当前场景.敌方']), keepOwner: '主角', herePath: '当前场景.当前地点', locationField: '所在地', limit: 10, remind: 10 }),
 });
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);

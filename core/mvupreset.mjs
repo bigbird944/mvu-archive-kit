@@ -78,8 +78,25 @@ export const SECTION_DIR = '预设/版块';
 export const SECTIONS = Object.freeze({
   核心: Object.freeze({ label: '核心' }),
   基础: Object.freeze({ label: '基础字段' }),
+  战斗: Object.freeze({ label: '战斗' }),
+  // 第 24 条：通用规则是可选的一块（§9.25.12）：除了五样文件，还有几条玩法规则（玩法/*.md），发给写正文的模型；
+  // with = 装了那个版块才带这一条
+  通用规则: Object.freeze({
+    label: '通用规则',
+    play: Object.freeze([
+      Object.freeze({ id: '检定' }),
+      Object.freeze({ id: '技能成长' }),
+      Object.freeze({ id: '升级' }),
+      Object.freeze({ id: '战斗回合', with: '战斗' }),
+      Object.freeze({ id: '受伤与消耗', with: '战斗' }),
+    ]),
+  }),
 });
 const SECTION_FILES = Object.freeze({ schema: '结构.js', rules: '规则.md', kit: '适配.yaml', initVar: '初始变量.json', panel: '面板.json' });
+/** 预设能不能附带通用规则（安装界面的勾选框） */
+export const presetHasRules = preset => !!(preset && ((preset.files && preset.files.genericRules) || (preset.optionalSections && preset.optionalSections.length)));
+/** 版块预设实际用哪几个版块：必有的 + 勾了通用规则时的可选版块 */
+export const sectionsInUse = (preset, withRules = true) => [...preset.sections, ...(withRules ? preset.optionalSections || [] : [])];
 
 export const MVU_PRESETS = Object.freeze({
   // 第 23 条：新结构的第一类「必装」= 核心（核心记事 + 每个对象都带的几栏）+ 基础字段（§9.25.7、§9.25.9）
@@ -87,6 +104,21 @@ export const MVU_PRESETS = Object.freeze({
     label: '必装（新结构，测试中）',
     note: '新结构的第一类：核心记事（摘要、总结、大总结、未了结）+ 基础字段（当前场景、世界、世界法则、主角、角色、技能、物品、事项、地点、势力、据点、群组、载具、特定名词）。每个对象都有编号、名称、公开名号、归属；地点按层级分编号前缀（城市 city、场所 loc……），上下级、持有物由插件按「归属」整理。作者参数写在副本世界书的 [mvu_kit] 条目里。还在测试中：地点、势力这类按需型和世界、法则这类引用型这一版先照常留在变量里，聊久了变量会偏大。',
     sections: Object.freeze(['核心', '基础']),
+    optionalSections: Object.freeze(['通用规则']),
+    files: Object.freeze({
+      outputFormat: OUTPUT_FORMAT_FILE,
+      recordRules: RECORD_RULES,
+    }),
+    requires: Object.freeze([]),
+    pending: '',
+    needsExtraModel: false,
+  }),
+  // 第 24 条：战斗向 = 必装 + 战斗版块（§9.25.10）；可以叠通用规则
+  战斗向: Object.freeze({
+    label: '战斗向（新结构，测试中）',
+    note: '必装（核心记事 + 基础字段）再加战斗版块：主角、角色加等级、属性、资源（生命、能量、护盾）、防御、士气、立场；技能、物品加熟练度、射程、消耗、装备、弹药这些栏；群组能记部队和杂兵；新加状态效果（中毒、加速……跟着中了它的人走）和效果、形态、特质三种设定资料；当前场景记战斗中、回合、我方、敌方。战斗字段都可以空着，用得上才写。每轮要写的变量比必装多，建议在 MVU 设置里用额外模型更新变量（不强制）。还在测试中。',
+    sections: Object.freeze(['核心', '基础', '战斗']),
+    optionalSections: Object.freeze(['通用规则']),
     files: Object.freeze({
       outputFormat: OUTPUT_FORMAT_FILE,
       recordRules: RECORD_RULES,
@@ -232,9 +264,14 @@ export async function readPresetFiles(presetId, readFile) {
     out.head = await readFile(`${SECTION_DIR}/_开头.js`);
     out.tail = await readFile(`${SECTION_DIR}/_结尾.js`);
     out.sections = [];
-    for (const id of preset.sections) {
+    for (const id of sectionsInUse(preset, true)) {
       const s = { id };
       for (const [k, name] of Object.entries(SECTION_FILES)) s[k] = await readFile(`${SECTION_DIR}/${id}/${name}`);
+      const play = SECTIONS[id] && SECTIONS[id].play;
+      if (play) {
+        s.play = [];
+        for (const p of play) s.play.push({ id: p.id, with: p.with || '', text: await readFile(`${SECTION_DIR}/${id}/玩法/${p.id}.md`) });
+      }
       out.sections.push(s);
     }
   }
@@ -244,17 +281,22 @@ export async function readPresetFiles(presetId, readFile) {
 /** 版块条目的名字（规则、作者参数），一个版块一条 */
 export const sectionRulesName = id => `[mvu_update][存档插件]变量更新规则·${(SECTIONS[id] || { label: id }).label}`;
 export const sectionKitName = id => `[mvu_kit][存档插件]${(SECTIONS[id] || { label: id }).label}`;
+export const playRuleName = (section, id) => `[mvu_plot][存档插件]${(SECTIONS[section] || { label: section }).label}·${id}`;
 
 /**
  * 把版块拼起来：结构脚本、初始变量、面板、每个版块的规则和作者参数。
  * @returns {{ schema, initVar, panel, rules: [{ id, text }], kits: [{ id, text }] }}
  */
-export function assembleSections(presetId, files) {
+export function assembleSections(presetId, files, { withRules = true } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset || !preset.sections) throw new Error(`预设「${presetId}」不是按版块组装的`);
-  const list = Array.isArray(files.sections) ? files.sections : [];
-  const ids = list.map(s => s && s.id);
-  if (JSON.stringify(ids) !== JSON.stringify(preset.sections)) throw new Error(`预设「${presetId}」的版块文件不全：要 ${preset.sections.join('、')}，拿到 ${ids.join('、') || '没有'}`);
+  const all = Array.isArray(files.sections) ? files.sections : [];
+  const ids = all.map(s => s && s.id);
+  const want = sectionsInUse(preset, true);
+  // 读文件时可选版块也读了；测试或旧调用只给必有的几个也行（这时不带可选版块）
+  if (JSON.stringify(ids) !== JSON.stringify(want) && JSON.stringify(ids) !== JSON.stringify(preset.sections)) throw new Error(`预设「${presetId}」的版块文件不全：要 ${want.join('、')}，拿到 ${ids.join('、') || '没有'}`);
+  const use = new Set(sectionsInUse(preset, withRules));
+  const list = all.filter(s => use.has(s.id));
   for (const k of ['head', 'tail']) if (typeof files[k] !== 'string' || !files[k].trim()) throw new Error(`预设「${presetId}」缺少结构脚本的${k === 'head' ? '开头' : '结尾'}`);
   const parseJson = (s, what) => {
     if (isObj(s)) return s;
@@ -269,11 +311,30 @@ export function assembleSections(presetId, files) {
       if (typeof s[k] !== 'string' && !(isObj(s[k]) && (k === 'initVar' || k === 'panel'))) throw new Error(`版块「${s.id}」缺少 ${SECTION_FILES[k]}`);
     }
     const init = parseJson(s.initVar, `${s.id}/初始变量`);
-    for (const key of Object.keys(init)) if (key in initVar) throw new Error(`版块「${s.id}」的初始变量「${key}」和别的版块重复了`);
-    Object.assign(initVar, init);
+    // 第 24 条：后面的版块可以往前面版块的对象里加字段——对象逐层合并，同一个值写两遍才算重复
+    const mergeInit = (dst, src, path) => {
+      for (const [key, v] of Object.entries(src)) {
+        const p = path ? `${path}.${key}` : key;
+        if (!(key in dst)) dst[key] = v;
+        else if (isObj(dst[key]) && isObj(v)) mergeInit(dst[key], v, p);
+        else throw new Error(`版块「${s.id}」的初始变量「${p}」和别的版块重复了`);
+      }
+    };
+    mergeInit(initVar, init, '');
     const panel = parseJson(s.panel, `${s.id}/面板`);
-    header.push(...(Array.isArray(panel.header) ? panel.header : []));
-    (panel.atEnd ? back : front).push(...(Array.isArray(panel.sections) ? panel.sections : []));
+    for (const h of Array.isArray(panel.header) ? panel.header : []) {
+      if (!header.some(x => x && h && x.path === h.path)) header.push(h);
+    }
+    for (const sec of Array.isArray(panel.sections) ? panel.sections : []) {
+      // 同一个路径前面版块已经有了：不另起一块，往那一块上补（副字段接在后面，别的设置只补没写的）
+      const old = sec && [...front, ...back].find(x => x && x.path === sec.path);
+      if (old) {
+        for (const [k, v] of Object.entries(sec)) {
+          if (k === 'subFields' && Array.isArray(v)) old.subFields = Array.from(new Set([...(old.subFields || []), ...v]));
+          else if (!(k in old)) old[k] = v;
+        }
+      } else if (sec) (panel.atEnd ? back : front).push({ ...sec });
+    }
   }
   // 记事放最后（和结构脚本的结尾一样）
   const ordered = {};
@@ -285,7 +346,15 @@ export function assembleSections(presetId, files) {
     initVar: ordered,
     panel: { title: `变量面板 · ${preset.label.replace(/（.*$/, '')}`, header, sections: [...front, ...back] },
     rules: list.map(s => ({ id: s.id, text: nl(s.rules) })),
-    kits: list.map(s => ({ id: s.id, text: nl(s.kit) })),
+    // 适配.yaml 只有注释的版块（通用规则：只加字段、不加新的一类）不写 [mvu_kit] 条目
+    kits: list.filter(s => nl(s.kit).split('\n').some(l => l.trim() && !l.trim().startsWith('#'))).map(s => ({ id: s.id, text: nl(s.kit) })),
+    // 玩法规则（通用规则版块）：with 写的版块装了才带
+    play: list.flatMap(s => (Array.isArray(s.play) ? s.play : [])
+      .filter(p => !p.with || list.some(x => x.id === p.with))
+      .map(p => {
+        if (typeof p.text !== 'string' || !p.text.trim()) throw new Error(`版块「${s.id}」缺少玩法规则「${p.id}」`);
+        return { section: s.id, id: p.id, text: nl(p.text) };
+      })),
   };
 }
 
@@ -380,7 +449,7 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
     return v;
   };
   const fillRecord = text => (text.includes(RECORD_MARK) ? text.split(RECORD_MARK).join(need('recordRules', '记事规则（摘要、总结、大总结）').trim()) : text);
-  const parts = preset.sections ? assembleSections(presetId, files) : null;
+  const parts = preset.sections ? assembleSections(presetId, files, { withRules }) : null;
   const schema = (parts ? parts.schema : need('schema', '变量结构')).replace(UNPINNED_ZOD, PINNED.mvuZod)
     .replace(ZOD_IMPORT, () => `const { registerMvuSchema } = ${importWithFallback(PINNED.mvuZod, 'MVU 结构适配器')};`);
   if (!/registerMvuSchema\s*\(/.test(schema)) throw new Error(`预设「${presetId}」的变量结构里没有 registerMvuSchema`);
@@ -429,12 +498,18 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
     entries.push(entry({ comment: '[mvu_plot][存档插件]变化块输出规则', content: plot, depth: 1, order: 9995 }));
   }
 
-  const hasRules = withRules && !!(preset.files && preset.files.genericRules);
+  let hasRules = withRules && !!(preset.files && preset.files.genericRules);
   let rulesText = '';
   if (hasRules) {
     // 重型的规则自带骰池（20 个 {{roll:1d20}}，酒馆每次生成前换成真随机数）；联动的规则不带骰池，用小手机骰子模块的
     rulesText = need('genericRules', '通用规则').trim();
     entries.push(entry({ comment: '[存档插件]通用规则', content: rulesText, depth: 1, order: 9994 }));
+  }
+  // 版块预设的玩法规则（第 24 条）：一条一个条目，名字带 [mvu_plot]——用额外模型更新变量时只发给写正文的模型（检定写在正文里）
+  if (parts && parts.play.length) {
+    hasRules = true;
+    rulesText = parts.play.map(p => p.text).join('\n');
+    parts.play.forEach((p, i) => entries.push(entry({ comment: playRuleName(p.section, p.id), content: p.text, depth: 1, order: 9970 + i })));
   }
 
   const UPD = '<UpdateVariable(?:\\s[^<>]*)?>';
@@ -467,7 +542,8 @@ export function buildMvuComponents(presetId, files, { withRules = true, allowShe
     'MVU 是从网上（jsDelivr）加载的，第一次打开需要联网。',
     '装上的只是变量结构，卡里不会多出状态栏；要看当前变量，用本插件控制台里的「变量面板」（只读）。',
   ];
-  if (hasRules && rulesText.includes('{{roll:')) notes.push('通用规则里的骰子用的是酒馆的 {{roll:1d20}} 宏，每次生成前自动换成随机数；不想要这套规则，可以在世界书里停用「[存档插件]通用规则」这一条。');
+  if (hasRules && parts) notes.push(`附带了通用规则（${parts.play.map(p => p.id).join('、')}），世界书里一条一个「${playRuleName('通用规则', '…')}」，发给写正文的模型；骰子用酒馆的 {{roll:1d20}} 宏，每次生成前自动换成随机数。不想要哪条，在世界书里停用那一条。`);
+  else if (hasRules && rulesText.includes('{{roll:')) notes.push('通用规则里的骰子用的是酒馆的 {{roll:1d20}} 宏，每次生成前自动换成随机数；不想要这套规则，可以在世界书里停用「[存档插件]通用规则」这一条。');
   else if (hasRules) notes.push('附带的规则只管算式和成长，掷骰用小手机骰子模块的；不想要这套规则，可以在世界书里停用「[存档插件]通用规则」这一条。');
   if (preset.installNotes) notes.push(...preset.installNotes);
   if (preset.credit) notes.push(creditLine(preset.credit));

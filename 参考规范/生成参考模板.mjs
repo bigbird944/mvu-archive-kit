@@ -12,8 +12,9 @@ const OUT = '参考规范/参考模板';
 
 export async function referenceTemplateFiles() {
   const files = await readPresetFiles('必装', p => readFileSync(join(root, p), 'utf8'));
-  const parts = assembleSections('必装', files);
-  const built = buildMvuComponents('必装', files);
+  // 参考模板只照必装本身（不带可选的通用规则版块）
+  const parts = assembleSections('必装', files, { withRules: false });
+  const built = buildMvuComponents('必装', files, { withRules: false });
   const entry = name => built.components.entries.find(e => e.comment === name).content.replace(/\r\n/g, '\n').trimEnd();
   const rules = built.components.entries.filter(e => /\[mvu_update\]/.test(e.comment)).map(e => `<!-- 世界书条目：${e.comment} -->\n\n${e.content.replace(/\r\n/g, '\n').trimEnd()}`);
   const head = '# 由 参考规范/生成参考模板.mjs 从「必装」生成，别直接改这个文件；改 预设/版块/ 里的版块文件再重新生成。\n';
