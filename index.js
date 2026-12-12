@@ -42,6 +42,7 @@ import { mountDexPage } from './ui/dexpage.mjs';
 import { MVU_PRESETS } from './core/mvupreset.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
 import { createNativeBlock } from './ui/native.mjs';
+import { parseKitEntries, kitEntriesOf } from './core/kitentry.mjs';
 
 const BASE = new URL('.', import.meta.url);
 const LOG = '[存档插件]';
@@ -84,6 +85,61 @@ function profiles() {
 }
 const saveSettings = () => ctx().saveSettingsDebounced();
 
+// ───────── 第 22d 条：作者参数写在卡绑定的世界书里的 [mvu_kit] 条目（规格书 §9.29） ─────────
+// 每次刷新时读一遍（酒馆自己缓存世界书，不费事），和本地记下的比：变了就换成新的作者参数，玩家改过的保留。
+const kitStatus = new Map(); // 头像文件名 → 这张卡的条目读得怎么样（给控制台显示）
+const kitNoted = new Map();  // 头像文件名 → 上次弹过提示的条目 hash（同一份条目只弹一次）
+async function syncKit(found, stat) {
+  if (!found || !found.id || !found.card) return null;
+  const c = ctx();
+  const yaml = globalThis.SillyTavern && globalThis.SillyTavern.libs && globalThis.SillyTavern.libs.yaml;
+  let st;
+  try {
+    // 酒馆读不存在的世界书不报错、给一本空书，所以先查世界书名单：不在名单里 = 没导入，改读卡里自带的
+    const src = await kitEntriesOf(found.card, name => {
+      const names = typeof c.getWorldInfoNames === 'function' ? c.getWorldInfoNames() : null;
+      return Array.isArray(names) && !names.includes(name) ? null : c.loadWorldInfo(name);
+    });
+    const r = parseKitEntries({ entries: src.entries, parse: yaml && typeof yaml.parse === 'function' ? t => yaml.parse(t) : null, variables: stat });
+    st = { source: src.source, world: src.world, found: r.found, names: r.names, errors: r.errors, warnings: r.warnings, hash: r.hash, record: null, cleared: false };
+    const all = profiles();
+    if (!r.found) st.cleared = settings.clearAuthorEntry(all, found.id);
+    else if (r.config) {
+      st.record = settings.recordAuthorEntry(all, found.id, found.card, { config: r.config, hash: r.hash, world: src.world, source: src.source, names: r.names, now: new Date().toISOString() });
+      if (st.record.errors.length) st.errors = st.record.errors.map(m => `换成新的作者参数时检查没通过：${m}`);
+    }
+    if (st.cleared || (st.record && st.record.changed)) { saveSettings(); cfgCache = null; }
+  } catch (e) {
+    console.error(LOG, '读 [mvu_kit] 条目出错', e);
+    st = { source: 'none', world: '', found: 0, names: [], errors: [`读 [mvu_kit] 条目时出错：${e && e.message ? e.message : e}`], warnings: [], hash: '', record: null, cleared: false };
+  }
+  st.saved = settings.authorRecord(profiles(), found.id);
+  kitStatus.set(found.id, st);
+  return st;
+}
+/** 当前聊天这张卡的条目有变化时弹一次提示（控制台里看别的卡时不弹） */
+function noteKit(st, cardId) {
+  if (!st || !cardId) return;
+  const key = st.hash || (st.cleared ? 'cleared' : '');
+  if (!key || kitNoted.get(cardId) === key) return;
+  if (st.errors.length) { kitNoted.set(cardId, key); toast('warning', `这张卡世界书里的 [mvu_kit] 条目没读成（${st.errors[0]}${st.errors.length > 1 ? ` 等 ${st.errors.length} 处` : ''}）。${st.saved ? '先用上次读到的作者参数。' : ''}详情见控制台「卡设置」。`); return; }
+  if (st.cleared) { kitNoted.set(cardId, key); toast('info', '这张卡世界书里的 [mvu_kit] 条目没有了，本地记的作者参数已去掉；你存过的设置不变。'); return; }
+  const rec = st.record;
+  if (!rec || !rec.changed) { kitNoted.set(cardId, key); return; }
+  kitNoted.set(cardId, key);
+  if (rec.first) toast('info', `读到了这张卡世界书里的 [mvu_kit] 条目（${st.found} 条），按卡作者的参数设好了。`);
+  else if (rec.items.length) toast('info', `卡作者更新了参数：${rec.items.join('、')}。你自己改过的设置保留了。`);
+}
+/** 控制台「卡设置」里那一行：作者参数从哪来、有没有错 */
+function kitLine(cardId) {
+  const st = kitStatus.get(cardId);
+  if (!st || !st.found) return '';
+  const where = st.source === 'world' ? `世界书「${st.world}」` : st.source === 'card' ? '卡里自带的世界书（这本世界书没导入）' : '世界书';
+  const lines = [`卡作者参数：读自${where}的 ${st.found} 条 [mvu_kit] 条目（${st.names.join('、')}）。${st.errors.length ? `没读成，${st.saved ? '先用上次读到的' : '没有用'}：` : ''}`];
+  for (const m of [...st.errors, ...st.warnings]) lines.push(`· ${m}`);
+  return lines.join('\n');
+}
+
 // ───────── 当前这张卡、这段聊天的情况 ─────────
 const state = { cardId: '', card: null, inspection: null, bare: null, stat: null, floor: -1, panel: null, manifest: null, update: null };
 
@@ -99,6 +155,7 @@ async function refreshState() {
   state.inspection = found ? inspectCard(found.card, { statData: latest ? latest.data : undefined }) : null;
   // 「如果要装」用的检查：先把本插件自己的东西去掉再看，也不看聊天里的变量（装好以后要开新聊天）
   state.bare = found ? inspectCard(removeInjection(found.card)) : null;
+  if (found) noteKit(await syncKit(found, state.stat), found.id);
   const profile = state.cardId ? settings.resolveProfile(profiles(), state.cardId, state.card).profile : null;
   state.profile = profile;
   state.panel = settings.resolveStatusPanel(profile, state.inspection);
@@ -123,6 +180,7 @@ async function refreshView() {
   }
   try { if (typeof c.unshallowCharacter === 'function') await c.unshallowCharacter(idx); } catch (e) { console.debug(LOG, '补全角色数据失败', e); }
   const found = cardOf(c.characters, idx);
+  if (found) await syncKit(found, null);
   const profile = found ? settings.resolveProfile(profiles(), found.id, found.card).profile : null;
   const inspection = found ? inspectCard(found.card) : null;
   Object.assign(view, {
@@ -302,6 +360,9 @@ function messageSig(m) {
 
 // ───────── 隐藏楼层（规格书 §9.21）：酒馆的生成拦截器，manifest 里的 generate_interceptor 指向这个名字 ─────────
 const INTERCEPTOR = 'mvuArchiveKit_interceptGeneration';
+// 读取口（第 22 条）：给 EJS、世界书条目用的只读接口，挂在这个全局名字上
+const READ_API = 'MvuArchive';
+let readApi = null;
 /**
  * 拦截器拿到的是消息的浅拷贝（{ ...原消息, mes: 处理过正则的文字 }），extra 还是原消息的那个对象，
  * 所以先按 extra 认出它是第几层；没有 extra 的再按发送时间认。
@@ -659,7 +720,8 @@ function buildPage() {
   ui.resetBtn = button('这几项改回跟着默认', () => doResetOverrides());
   const resetRow = el('div', 'mvk-con-row');
   resetRow.append(ui.resetBtn);
-  ui.layerBox.append(ui.layerNote, ui.overrideLine, resetRow);
+  ui.kitLine = el('div', 'mvk-con-note mvk-con-kit');
+  ui.layerBox.append(ui.layerNote, ui.overrideLine, resetRow, ui.kitLine);
   // 卡作者设的项：单独列出来，只随这张卡；改之前再确认一次，可以一键还原
   ui.authorBox = el('div', 'mvk-con-author');
   ui.authorList = el('div', 'mvk-con-list');
@@ -988,6 +1050,9 @@ function renderConsole() {
     ? `你在这张卡上单独设了：${ov.map(k => settings.GLOBAL_KEY_LABELS[k] || k).join('、')}。`
     : hasAuthor ? '你没在这张卡上单独改过；卡作者设的几项见下面，别的都跟着所有卡的默认。' : '这张卡没有单独设过，都跟着所有卡的默认。';
   ui.resetBtn.hidden = global || !ov.length || busy;
+  const kl = global ? '' : kitLine(v.cardId);
+  ui.kitLine.textContent = kl;
+  ui.kitLine.hidden = !kl;
   const au = !global && v.profile && Array.isArray(v.profile.author) ? v.profile.author : [];
   ui.authorBox.hidden = !au.length;
   ui.authorList.replaceChildren(...au.map(a => el('div', 'mvk-con-line',
@@ -1441,6 +1506,7 @@ export function dispose() {
   clearTimeout(refreshTimer);
   clearTimeout(repairTimer);
   if (globalThis[INTERCEPTOR] === interceptGeneration) delete globalThis[INTERCEPTOR];
+  if (readApi && globalThis[READ_API] === readApi) delete globalThis[READ_API];
   runtime.reload();
   bars.destroy();
   if (ball) { ball.destroy(); ball = null; }
@@ -1462,6 +1528,8 @@ function start() {
   mount();
   try { registerCommand(); } catch (e) { console.error(LOG, '注册 /mvk 命令失败', e); }
   globalThis[INTERCEPTOR] = interceptGeneration;
+  readApi = runtime.readApi();
+  globalThis[READ_API] = readApi;
   const t = ctx().eventTypes || {};
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
   on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); runtime.open(); clearTimeout(repairTimer); repairer.reset(); });
@@ -1493,7 +1561,7 @@ function start() {
     const n = extraModelHistory();
     if (n) runtime.onExtraRequest(data.chat, n);
   });
-  for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
+  for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();
   // 更新检查会让酒馆在服务器上联网查一次，可能要等几秒，所以放在后台，不挡界面
   checkUpdate(false).then(r => { if (r && r.status === 'available') toast('info', r.message); });

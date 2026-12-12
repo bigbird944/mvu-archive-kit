@@ -14,7 +14,9 @@ export const DEFAULTS = Object.freeze({
   backupInterval: 20,  // 每隔几层做一次备份（按编号合并所有存档对象的最新一份）；0 表示关闭
   backupKeep: 3,       // 保留几份备份
   logKeep: 200,
-  recall: Object.freeze({ limit: 5, minNameLength: 2, maxChars: 600, mode: 'full', scanDepth: 2, caseSensitive: false }),
+  // 召回（第 22 条「三层读取」）：被提到的对象是第 1 层，顺着关联往外：前 depthFull 层给完整、再 depthBrief 层给简要、更远只给名称和编号；
+  // full / brief / anchor = 每一档最多几个，多出来的只记总数（「等，共 M 个」），不按字数截断。limit 是旧写法，等于 full
+  recall: Object.freeze({ limit: 5, full: 5, brief: 10, anchor: 20, depthFull: 2, depthBrief: 1, ownerField: '归属', warnTokens: 30000, minNameLength: 2, mode: 'full', scanDepth: 2, caseSensitive: false }),
   lateRestore: 'absent', // 迟到读回：'absent' 只补插件自己移出的对象 / 'all' 被删除的也补 / 'off' 关闭
 });
 
@@ -24,6 +26,19 @@ const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
 export const DEX_MATCH_EXTRA = ['身份', '类型', '类别'];
 const isNonNegInt = v => Number.isInteger(v) && v >= 0;
 const UID_LIKE = /^[A-Za-z]{2,}[-_]?\d{3,}$/; // 形如 char00057 的编号，扫描时总是可以按编号命中
+export { UID_LIKE };
+
+/**
+ * 去掉 `$` 开头的字段（一层层往下都去）：MVU 卡常用 `$meta` 这类字段放给脚本看的东西，模型不用看（驾驶员 12-11 定，第 22 条）。
+ * 返回新的一份，不改原来的
+ */
+export function stripPrivate(v) {
+  if (Array.isArray(v)) return v.map(stripPrivate);
+  if (!isObj(v)) return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (!k.startsWith('$')) out[k] = stripPrivate(x);
+  return out;
+}
 /** 备份里放摘要的那一栏的名字（摘要没有对象编号，按楼层编号 id 合并） */
 export const SUMMARY_BACKUP_KEY = '记事·摘要';
 
@@ -136,6 +151,12 @@ export function normalizeConfig(raw) {
         errors.push(`${at}.recallFields 应为字段名数组`);
       } else recallFields = c.recallFields.slice();
     }
+    // 简要字段（第 22 条）：给「简要」这一档带哪几个字段。不写就用旧的 recallFields；都没写按字段命名约定找（身份、类型、现状……）
+    let briefFields = recallFields;
+    if (c.briefFields !== undefined && c.briefFields !== null) {
+      if (!Array.isArray(c.briefFields) || c.briefFields.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.briefFields 应为字段名数组`);
+      else briefFields = c.briefFields.slice();
+    }
     let aliasFields = [];
     if (Array.isArray(c.aliasField)) {
       if (c.aliasField.some(f => typeof f !== 'string')) errors.push(`${at}.aliasField 应为字段名或字段名数组`);
@@ -188,6 +209,7 @@ export function normalizeConfig(raw) {
       keepLatest: num(c.keepLatest, 0, `${at}.keepLatest`),
       matchKey: c.matchKey === true,
       recallFields,
+      briefFields,
       uid: uidRule,
     };
   }).filter(Boolean);
@@ -199,6 +221,7 @@ export function normalizeConfig(raw) {
     return v;
   };
   const sm = isObj(raw.summary) ? raw.summary : {};
+  const recallLimit = num(r.limit, DEFAULTS.recall.limit, 'recall.limit');
   const config = {
     version: 1,
     name: typeof raw.name === 'string' ? raw.name : '',
@@ -207,10 +230,17 @@ export function normalizeConfig(raw) {
     checkpointEvery: Math.max(1, num(raw.checkpointEvery, DEFAULTS.checkpointEvery, 'checkpointEvery')),
     backupInterval: num(raw.backupInterval, DEFAULTS.backupInterval, 'backupInterval'),
     backupKeep: Math.max(1, num(raw.backupKeep, DEFAULTS.backupKeep, 'backupKeep')),
+    // 旧配置里的 maxChars（每个对象最多几个字）已作废：只按条数限制，不截断内容（第 22 条）。写了也不报错
     recall: {
-      limit: num(r.limit, DEFAULTS.recall.limit, 'recall.limit'),
+      limit: recallLimit,
+      full: num(r.full, recallLimit, 'recall.full'),
+      brief: num(r.brief, DEFAULTS.recall.brief, 'recall.brief'),
+      anchor: num(r.anchor, DEFAULTS.recall.anchor, 'recall.anchor'),
+      depthFull: Math.max(1, num(r.depthFull, DEFAULTS.recall.depthFull, 'recall.depthFull')),
+      depthBrief: num(r.depthBrief, DEFAULTS.recall.depthBrief, 'recall.depthBrief'),
+      ownerField: str(r.ownerField, 'recall.ownerField', false) || DEFAULTS.recall.ownerField,
+      warnTokens: num(r.warnTokens, DEFAULTS.recall.warnTokens, 'recall.warnTokens'),
       minNameLength: Math.max(1, num(r.minNameLength, DEFAULTS.recall.minNameLength, 'recall.minNameLength')),
-      maxChars: Math.max(50, num(r.maxChars, DEFAULTS.recall.maxChars, 'recall.maxChars')),
       mode: pick(r.mode, ['full', 'index', 'off'], DEFAULTS.recall.mode, 'recall.mode'),
       scanDepth: Math.max(1, num(r.scanDepth, DEFAULTS.recall.scanDepth, 'recall.scanDepth')),
       caseSensitive: r.caseSensitive === true,
@@ -592,6 +622,7 @@ export function recordObject(store, config, collection, key, data, floor, reason
 function isStub(store, col, key) {
   return !!(store.stubs && store.stubs[col.id] && key in store.stubs[col.id]);
 }
+export { isStub };
 function clearStub(store, col, key) {
   if (!store.stubs[col.id]) return;
   delete store.stubs[col.id][key];
@@ -1021,9 +1052,10 @@ export function makeMatcher(text, config) {
  * 关键词触发扫描（类似世界书的绿灯）：在文字里找出被提到的存档对象和图鉴条目。
  * 纯字面匹配，不调用模型。只返回编号和名字，不带内容——内容由 recall / 读回按需去取。
  * 存档对象按 名字 / 别名 / 编号 命中；图鉴按 名字 / 关键词 / 编号 命中。已经在变量里的对象不算。
+ * @param all  true = 存档对象不按 recall.limit 截（三层读取自己按档位限条数）
  * @returns {{ kind: 'archive'|'dex', collection: string, key: string, name: string, matched: string }[]}
  */
-export function scanTriggers({ store, config, variables, text, presetDex }) {
+export function scanTriggers({ store, config, variables, text, presetDex, all = false }) {
   repairStore(store);
   const raw = String(text ?? '');
   if (!raw) return [];
@@ -1066,7 +1098,7 @@ export function scanTriggers({ store, config, variables, text, presetDex }) {
   }
   dex.sort((a, b) => b.matched.length - a.matched.length);
   const limit = config.recall.limit;
-  return [...archive.slice(0, limit).map(({ _floor, ...h }) => h), ...dex.slice(0, limit)];
+  return [...(all ? archive : archive.slice(0, limit)).map(({ _floor, ...h }) => h), ...dex.slice(0, limit)];
 }
 
 /** 召回：先做关键词扫描，再把命中的存档内容取出来。 */
@@ -1085,20 +1117,68 @@ export function formatIndex(hits) {
   return (hits || []).map(h => (h.name === h.key ? h.name : `${h.name}（${h.key}）`) + (h.kind === 'dex' ? '｜图鉴' : '｜已存档')).join('\n');
 }
 
-/** 把召回结果排成可以注入提示词的文字 */
+/** 简要字段没写时，按字段命名约定（规格书 §9.25.13）找的那几个，对象里有哪个带哪个 */
+export const BRIEF_GUESS = Object.freeze(['身份', '类型', '现状', '状态', '状况', '阶段', '概要']);
+
+/** 这个对象「简要」一档带哪几个字段：集合写了 briefFields（或旧的 recallFields）用它，没写按 BRIEF_GUESS 找 */
+export function briefFieldsOf(col, data) {
+  if (col && Array.isArray(col.briefFields) && col.briefFields.length) return col.briefFields;
+  return BRIEF_GUESS.filter(f => isObj(data) && f in data);
+}
+
+/**
+ * 按档位取一个对象要给出去的内容（都去掉 `$` 开头的字段）：
+ * full = 全部字段；brief = 简要字段；anchor = 不带内容（只给名称、编号、公开名号），返回 null
+ */
+export function shapeData(col, data, tier = 'full') {
+  if (tier === 'anchor') return null;
+  const clean = stripPrivate(clone(data));
+  if (tier !== 'brief' || !isObj(clean)) return clean;
+  return Object.fromEntries(briefFieldsOf(col, clean).filter(f => f in clean).map(f => [f, clean[f]]));
+}
+
+/** 名称后面带编号：「守卫（char00057）」；名称就是编号时只写一次 */
+const titleOf = it => (it.name === it.key ? it.name : `${it.name}（${it.key}）`);
+const sourceLabel = it => (it.source === 'variables' ? '当前' : it.source === 'dex' ? '图鉴' : `第 ${it.floor} 层存档`);
+
+/**
+ * 一个对象排成一行：
+ * - anchor：「名称（编号）｜又称：甲、乙｜第 N 层存档」
+ * - brief：「名称（编号）｜第 N 层存档（简要）：{…}」
+ * - full：「名称（编号）｜第 N 层存档：{…}」
+ * via = 从哪个对象关联过来的（第 2 层起），写成「｜和 某某 有关」
+ * it.data 是还没按档位取过的原始内容；col 给了才认得简要字段
+ */
+export function formatObjectLine(it, col) {
+  const tier = it.tier || 'full';
+  const via = it.via ? `｜和 ${it.via} 有关` : '';
+  if (tier === 'anchor') {
+    const aka = Array.isArray(it.aliases) && it.aliases.length ? `｜又称：${it.aliases.join('、')}` : '';
+    return `${titleOf(it)}${aka}${via}｜${it.source === 'variables' ? '当前在变量里' : it.source === 'dex' ? '图鉴' : '已存档'}`;
+  }
+  const body = shapeData(col, it.data, tier);
+  const empty = tier === 'brief' && isObj(body) && !Object.keys(body).length; // 简要字段一个都没有：不写空的 {}
+  return `${titleOf(it)}${via}｜${sourceLabel(it)}${tier === 'brief' ? '（简要）' : ''}${empty ? '' : `：${JSON.stringify(body)}`}`;
+}
+
+/**
+ * 把召回结果排成可以注入提示词的文字。
+ * items：数组（旧写法，都按完整给），或三层读取的结果 { items, omitted: { full, brief, anchor } }：
+ * 每个对象按自己的档位（tier）排一行；某一档放不下的，在最后写「另有 M 个……没放（共 T 个）」。不按字数截断
+ */
 export function formatRecall(items, config) {
   if (config.recall.mode === 'off') return '';
-  if (config.recall.mode === 'index') return formatIndex((items || []).map(it => ({ ...it, kind: 'archive' })));
+  const list = Array.isArray(items) ? items : (items && Array.isArray(items.items) ? items.items : []);
+  if (config.recall.mode === 'index') return formatIndex(list.map(it => ({ ...it, kind: 'archive' })));
   const cols = new Map(config.collections.map(c => [c.id, c]));
-  return (items || []).map(it => {
-    const col = cols.get(it.collection);
-    let data = it.data;
-    if (col && col.recallFields && isObj(data)) {
-      data = Object.fromEntries(col.recallFields.filter(f => f in data).map(f => [f, data[f]]));
-    }
-    let body = JSON.stringify(data);
-    if (body.length > config.recall.maxChars) body = body.slice(0, config.recall.maxChars) + '…';
-    const title = it.name === it.key ? it.name : `${it.name}（${it.key}）`;
-    return `${title}｜第 ${it.floor} 层存档：${body}`;
-  }).join('\n');
+  const lines = list.map(it => formatObjectLine({ source: 'archive', ...it }, cols.get(it.collection)));
+  const om = !Array.isArray(items) && items && isObj(items.omitted) ? items.omitted : {};
+  const label = { full: '完整资料', brief: '简要资料', anchor: '名称' };
+  for (const t of ['full', 'brief', 'anchor']) {
+    const n = om[t] || 0;
+    if (!n) continue;
+    const shown = list.filter(it => (it.tier || 'full') === t).length;
+    lines.push(`……${label[t]}这一档还有 ${n} 个没放（等，共 ${shown + n} 个）`);
+  }
+  return lines.join('\n');
 }

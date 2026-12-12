@@ -18,7 +18,8 @@ import * as core from '../core/core.mjs';
 import { assignUids, commandTarget } from '../core/uid.mjs';
 import { collectNotes, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
-import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, DEX_HEAD } from '../core/dex.mjs';
+import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
+import { buildRecall, createReadApi } from '../core/read.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -201,7 +202,8 @@ export function createRuntime(host) {
     const latest = core.buildScanText(messages, 1); // 最后一条消息（通常是用户刚发的）：调旧摘要时，这里面提到的对象先挑
     const off = config.recall.mode === 'off' || config.recall.limit === 0;
     const variables = isObj(stat) ? stat : (host.getStat() || {});
-    const items = text && !off ? core.recall({ store: getStore(), config, variables, text }) : [];
+    const recalled = text && !off ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest }) : { items: [], omitted: {}, total: 0 };
+    const items = recalled.items;
     const notes = buildNotesBlock({ store: getStore(), config, text, latest, sent: Array.isArray(sent) ? sent : predictSent(config) });
     const dex = config.dex && config.dex.enabled
       ? formatDex(pickDex({ store: getStore(), config, card: getCard(), variables, text }), config)
@@ -213,7 +215,10 @@ export function createRuntime(host) {
     if (evo.keys.length) host.log('info', `玩家要了演变史：${evo.keys.join('、')}（估算 ${evo.tokens} token）`);
     if (evo.missing.length) host.log('warn', `演变史：存档里没有 ${evo.missing.join('、')}，没放`);
     if (evo.over) host.log('warn', `这一轮的演变史估算有 ${evo.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
-    const block = [recallBlock(core.formatRecall(items, config), config.recall.mode), notes.text, dex.text, evo.text].filter(Boolean).join('\n\n');
+    const recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode);
+    const recallTokens = recallText ? estimateTokens(recallText) : 0;
+    if (recallTokens > config.recall.warnTokens) host.log('warn', `这一轮放进提示词的存档资料估算有 ${recallTokens} token，超过了 ${config.recall.warnTokens}（只提醒，没有截断）`);
+    const block = [recallText, notes.text, dex.text, evo.text].filter(Boolean).join('\n\n');
     last.recalled = items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
     return { recalled: items.length, text: block, notes, dex, evo };
@@ -563,6 +568,14 @@ export function createRuntime(host) {
 
     /** 这张卡通用的图鉴（给控制台、图鉴页面用；改了以后调 saveCardDex） */
     cardDex() { return guard('读取图鉴时出错', getCard); },
+    /** 读取口（第 22 条）：给 EJS、世界书用的只读接口，每次调用现取此刻的存档、配置、变量 */
+    readApi() {
+      return createReadApi(() => {
+        const config = host.getConfig();
+        if (!config) return null;
+        return { store: getStore(), config, variables: host.getStat() || {}, card: getCard() };
+      });
+    },
     saveCardDex() { return guard('保存图鉴时出错', saveCard); },
 
     /**

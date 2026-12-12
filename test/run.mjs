@@ -28,6 +28,8 @@ import * as dexPage from '../ui/dexpage.mjs';
 import * as ask from '../core/modelask.mjs';
 import * as modelShell from '../shell/model.mjs';
 import * as native from '../ui/native.mjs';
+import * as readMod from '../core/read.mjs';
+import * as kitMod from '../core/kitentry.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -392,7 +394,185 @@ await test('召回：提到名字或别名时找出存档；在场的不召回',
   eq(core.recall({ store: ctx.store, config: ctx.config, variables: vars, text: '主角推开门' }), [], '在场对象不召回');
   const text = core.formatRecall(core.recall({ store: ctx.store, config: ctx.config, variables: vars, text: '守卫在哪' }), ctx.config);
   ok(text.startsWith('守卫（char00057）｜第 1 层存档：'), '格式带名称与编号');
-  ok(text.includes('"态度"') && !text.includes('"所在"'), '只带 recallFields 里的字段');
+  ok(text.includes('"态度"') && text.includes('"所在"'), '完整一档带全部字段（recallFields 改成简要一档用，第 22 条）');
+});
+
+// ───────── 第 22 条：读取口、三层读取 ─────────
+const readFixture = (recall = {}) => {
+  const config = core.normalizeConfig({
+    collections: [
+      { id: '地点', path: '地点', nameField: '名称', uidPrefix: 'loc' },
+      { id: '角色', path: '角色', nameField: '名称', aliasField: '公开名号', uidPrefix: 'char', briefFields: ['身份'] },
+      { id: '物品', path: '物品', nameField: '名称', uidPrefix: 'item' },
+    ],
+    recall,
+  }).config;
+  const store = core.createStore();
+  const put = (col, key, data) => core.recordObject(store, config, col, key, data, 1, 'absent');
+  put('地点', 'loc00001', { 名称: '苍穹界', 类型: '世界', 归属: [] });
+  put('地点', 'loc00002', { 名称: '东洲', 类型: '洲际', 归属: ['loc00001'] });
+  put('地点', 'loc00003', { 名称: '青州', 类型: '疆域', 归属: ['loc00002'], $meta: { 备注: '给脚本看的' } });
+  put('地点', 'loc00004', { 名称: '临江城', 现状: '繁华', 归属: ['loc00003'] });
+  put('角色', 'char00002', { 名称: '柳青', 公开名号: ['青衣客'], 身份: '剑客', 好感: 30, $私: 1 });
+  put('物品', 'item00001', { 名称: '青锋剑', 归属: ['char00002'], 来历: 'loc00003' });
+  const variables = { 角色: { char00001: { 名称: '主角', 所在地: 'loc00004' } }, 地点: {}, 物品: {} };
+  return { config, store, variables };
+};
+
+await test('读取口：按编号取最新状态，三个档位，去掉 $ 字段', () => {
+  const f = readFixture();
+  const api = readMod.createReadApi(() => f);
+  const q = api.get('loc00003');
+  eq([q.name, q.source, q.floor, q.tier, q.data], ['青州', 'archive', 1, 'full', { 名称: '青州', 类型: '疆域', 归属: ['loc00002'] }], '存档里的：完整一档，没有 $meta');
+  eq([api.get('char00001').source, api.get('char00001').floor], ['variables', null], '变量里的先看变量');
+  eq(api.get('char00002', 'brief').data, { 身份: '剑客' }, '简要：集合写的 briefFields');
+  eq(api.get('loc00004', 'brief').data, { 现状: '繁华' }, '简要：没写就按命名约定找（类型、现状……对象里有的）');
+  const a = api.get('char00002', 'anchor');
+  eq([a.data, a.aliases], [undefined, ['青衣客']], '锚点：不带内容，带公开名号');
+  eq(api.get('nope00001'), null, '查不到给 null');
+});
+
+await test('读取口：顺着归属拼链、列下级、按名字查', () => {
+  const f = readFixture();
+  const api = readMod.createReadApi(() => f);
+  eq(api.chain('loc00004').map(o => o.name), ['苍穹界', '东洲', '青州', '临江城'], '世界 → 洲际 → 疆域 → 城市');
+  eq(api.chain('loc00004').map(o => o.tier), ['brief', 'brief', 'brief', 'brief'], '链默认简要');
+  eq(api.children('loc00003').map(o => o.key), ['loc00004'], '下级');
+  eq(api.find('青衣客').map(o => o.key), ['char00002'], '按公开名号查');
+  core.recordObject(f.store, f.config, '地点', 'loc00009', { 名称: '甲', 归属: ['loc00010'] }, 1, 'absent');
+  core.recordObject(f.store, f.config, '地点', 'loc00010', { 名称: '乙', 归属: ['甲'] }, 1, 'absent');
+  eq(api.chain('loc00009').map(o => o.name), ['乙', '甲'], '归属绕回来就停；归属写名字也认');
+  const text = api.format(api.chain('loc00004'));
+  ok(text.split('\n')[3] === '临江城（loc00004）｜第 1 层存档（简要）：{"现状":"繁华"}', `排成文字：${text}`);
+  ok(api.format('loc00003', 'anchor') === '青州（loc00003）｜已存档', '编号也能直接排，档位可以指定');
+  const none = readMod.createReadApi(() => null);
+  eq([none.get('loc00001'), none.chain('loc00001'), none.format('loc00001')], [null, [], ''], '没打开聊天、没有配置：给空的，不报错');
+});
+
+await test('三层读取：点名的给完整，往外按层给简要、锚点，按条数限制、不截断', () => {
+  const f = readFixture({ depthFull: 1, depthBrief: 1 });
+  const r = readMod.buildRecall({ ...f, text: '柳青来了' });
+  eq(r.items.map(it => [it.name, it.tier, it.layer]), [['柳青', 'full', 1], ['青锋剑', 'brief', 2], ['青州', 'anchor', 3], ['东洲', 'anchor', 4], ['临江城', 'anchor', 4], ['苍穹界', 'anchor', 5]], '柳青 → 她的剑（下级）→ 剑的来历 → 青州的上级和下级 → 再往上');
+  ok(!r.items.some(it => it.key === 'char00001'), '在变量里的主角不放');
+  const text = core.formatRecall(r, f.config);
+  ok(text.includes('柳青（char00002）｜第 1 层存档：{"名称":"柳青","公开名号":["青衣客"],"身份":"剑客","好感":30}'), `完整一档不带 $ 字段：${text}`);
+  ok(text.includes('青锋剑（item00001）｜和 柳青 有关｜第 1 层存档（简要）\n'), '简要一档没有简要字段时不写空的 {}；写明从谁关联过来');
+  ok(text.includes('青州（loc00003）｜和 青锋剑 有关｜已存档'), '锚点一档只给名称和编号');
+});
+
+await test('三层读取：每档限个数，多的写「等，共 M 个」；玩家刚发的消息里点名的排前面', () => {
+  const f = readFixture({ full: 1, brief: 0, anchor: 2 });
+  const r = readMod.buildRecall({ ...f, text: '柳青说临江城很远', latest: '临江城很远' });
+  eq(r.items.filter(it => it.tier === 'full').map(it => it.name), ['临江城'], '完整只放 1 个：玩家刚提到的临江城排前面');
+  eq([r.omitted.full, r.omitted.brief, r.omitted.anchor, r.items.map(it => it.name)], [3, 1, 0, ['临江城', '苍穹界']], '没放的记总数（柳青、青州、青锋剑放不下完整，东洲放不下简要），往外走照常');
+  const text = core.formatRecall(r, f.config);
+  ok(text.includes('……完整资料这一档还有 3 个没放（等，共 4 个）') && text.includes('……简要资料这一档还有 1 个没放（等，共 1 个）') && !text.includes('名称这一档'), `结尾写明没放的：${text}`);
+  eq(readMod.buildRecall({ ...f, text: '今天天气不错' }).items, [], '没点名就不放');
+  const legacy = core.normalizeConfig({ collections: [], recall: { limit: 3, maxChars: 600 } });
+  eq([legacy.errors, legacy.config.recall.full, 'maxChars' in legacy.config.recall], [[], 3, false], '旧配置：limit 当完整的个数；maxChars 不再起作用，写了也不报错');
+  const idx = readFixture({ mode: 'index' });
+  eq(core.formatRecall(readMod.buildRecall({ ...idx, text: '柳青' }), idx.config), '柳青（char00002）｜已存档', '只放名称和编号：只列点名的，不往外走');
+});
+
+await test('<图鉴> 也去掉 $ 开头的字段', () => {
+  const cfg = core.normalizeConfig({ collections: [], dex: { enabled: true } }).config;
+  const out = dex.formatDex({ templates: [{ id: 'dex00001', name: '守卫', data: { 身份: '守卫', $meta: 1, 装备: { 武器: '长枪', $x: 2 } } }], named: [{ name: '老王', collection: '角色', data: { 身份: '茶摊老板', $私: 1 } }] }, cfg);
+  ok(!out.text.includes('$') && out.text.includes('"武器":"长枪"') && out.text.includes('茶摊老板'), out.text);
+});
+
+// ───────── 第 22d 条：作者参数写在世界书 [mvu_kit] 条目里 ─────────
+let yamlParse = null;
+try { const y = await import('yaml'); yamlParse = t => (y.parse || y.default.parse)(t); } catch { /* 找不到 yaml 包时下面用 JSON（JSON 也是 YAML） */ }
+const kitParse = yamlParse || (t => JSON.parse(t));
+const kitE = (comment, content, disable = true) => ({ comment, content, disable });
+const KIT_MAIN = yamlParse ? `# 卡作者参数
+角色:                 # 和变量里的「角色」完全一样
+  名称字段: 名称
+  公开名号字段: 公开名号
+  活跃字段: 活跃
+  编号前缀: char
+  简要字段: [身份, 状态]
+记事.总结:
+  名称字段: 名称
+  投递口: 是
+  编号前缀: sum
+插件设置:
+  读取: { 完整: 3, 简要: 6, 锚点: 9, 方式: 只放名称和编号 }
+  隐藏楼层: { 打开: true, 保留层数: 8 }
+  存档: { 迟到读回: 被删除的也补, 移出时机: 玩家发消息时 }
+` : JSON.stringify({ 角色: { 名称字段: '名称', 公开名号字段: '公开名号', 活跃字段: '活跃', 编号前缀: 'char', 简要字段: ['身份', '状态'] }, '记事.总结': { 名称字段: '名称', 投递口: '是', 编号前缀: 'sum' }, 插件设置: { 读取: { 完整: 3, 简要: 6, 锚点: 9, 方式: '只放名称和编号' }, 隐藏楼层: { 打开: true, 保留层数: 8 }, 存档: { 迟到读回: '被删除的也补', 移出时机: '玩家发消息时' } } });
+
+await test('[mvu_kit] 条目：中文参数名换成适配配置，按版块名对应变量', () => {
+  const r = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit] 配置', KIT_MAIN), kitE('别的条目', '角色: 乱写')], parse: kitParse, variables: { 角色: {}, 记事: { 总结: [] } } });
+  eq([r.found, r.errors, r.warnings], [1, [], []], '只认带标记的那条；没有错、没有提醒');
+  eq(r.config.collections, [
+    { id: '角色', path: '角色', nameField: '名称', aliasField: '公开名号', presence: { field: '活跃' }, uidPrefix: 'char', briefFields: ['身份', '状态'] },
+    { id: '总结', path: '记事.总结', nameField: '名称', inbox: true, uidPrefix: 'sum' },
+  ], '版块名就是路径；编号用最后一段（「记事.总结」→「总结」，旧存档接得上）；是／否认得');
+  const c = core.normalizeConfig(r.config).config;
+  eq([c.recall.full, c.recall.brief, c.recall.anchor, c.recall.mode, c.hide.enabled, c.hide.keep, c.lateRestore, c.sweep], [3, 6, 9, 'index', true, 8, 'all', 'user'], '插件设置下的几组、选项的中文值都换对了');
+  ok(!!yamlParse, '（本机找得到 yaml 包，上面用的是真 YAML 写法，带注释）');
+});
+
+await test('[mvu_kit] 条目：标记全角半角都认；可以拆成几条；同一版块写两次算冲突', () => {
+  const parts = [kitE('［mvu_kit］角色', JSON.stringify({ 角色: { 名称字段: '名称' } })), kitE('[mvu_kit] 设置', JSON.stringify({ 插件设置: { 读取: { 完整: 2 } } }))];
+  const r = kitMod.parseKitEntries({ entries: [...parts, kitE('mvu_kit 没有方括号', '{}')], parse: kitParse });
+  eq([r.found, r.errors, r.config.collections.length, r.config.recall.full], [2, [], 1, 2], '全角的认，没有方括号的不认；两条合在一起');
+  const dup = kitMod.parseKitEntries({ entries: [...parts, kitE('[mvu_kit] 又一份', JSON.stringify({ 角色: { 名称字段: '名字' }, 插件设置: { 读取: { 简要: 3 } } }))], parse: kitParse });
+  eq(dup.config, null, '冲突时这几条都不用');
+  ok(dup.errors.some(m => m.includes('版块「角色」在条目「［mvu_kit］角色」和「[mvu_kit] 又一份」里都写了')) && dup.errors.some(m => m.includes('「插件设置.读取」')), dup.errors.join('；'));
+});
+
+await test('[mvu_kit] 条目：写错的地方说清楚，不猜', () => {
+  const bad = (doc, label) => kitMod.parseKitEntries({ entries: [kitE('[mvu_kit]', typeof doc === 'string' ? doc : JSON.stringify(doc))], parse: kitParse });
+  const r1 = bad({ 角色: { 名字字段: '名称' } });
+  ok(r1.config === null && r1.errors[0].includes('「名字字段」不是认得的参数（可以写：显示名、名称字段'), r1.errors.join('；'));
+  const r2 = bad({ 插件设置: { 读取: { 方式: '全放' } } });
+  ok(r2.errors[0].includes('「方式」只能写：放存档内容／只放名称和编号／不放'), r2.errors.join('；'));
+  const r3 = bad({ 插件设置: { 声音: {} } });
+  ok(r3.errors[0].includes('「声音」不是认得的组'), r3.errors.join('；'));
+  const r4 = bad('{ 角色: ');
+  ok(r4.errors[0].startsWith('条目「[mvu_kit]」的内容不是正确的 YAML'), r4.errors.join('；'));
+  const r5 = bad({ 角色: { 编号前缀: 'c' } });
+  ok(r5.errors.some(m => m.startsWith('检查没通过：') && m.includes('uidPrefix')), `最后还过一遍配置检查：${r5.errors.join('；')}`);
+  const r6 = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit]', JSON.stringify({ 人物: { 名称字段: '名称' } }), false)], parse: kitParse, variables: { 角色: {} } });
+  ok(r6.config && r6.warnings.some(m => m.includes('开着，会发给模型')) && r6.warnings.some(m => m.includes('版块「人物」在现在的变量里找不到')), `只提醒、照用：${r6.warnings.join('；')}`);
+  const r7 = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit]', JSON.stringify({ '主角.背包': {}, '仓库.背包': {} }))], parse: kitParse });
+  eq(r7.config.collections.map(c => c.id), ['主角.背包', '仓库.背包'], '最后一段撞了就用整个路径当编号');
+  const r8 = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit]', JSON.stringify({ 角色: {}, 插件设置: { 图鉴: { 模板: { dex00001: { 名字: '守卫', 版块: '角色', 典型值: { 身份: '守卫' } } } } } }))], parse: kitParse });
+  eq(core.normalizeConfig(r8.config).config.dex.templates.dex00001.collection, '角色', '图鉴模板的「版块」写版块名');
+});
+
+await test('[mvu_kit] 条目：先读卡绑定的世界书，没导入就读卡里自带的', async () => {
+  const card = { data: { extensions: { world: '我的书' }, character_book: { entries: [{ name: '[mvu_kit] 卡里的', content: '{}', enabled: false }] } } };
+  const w = await kitMod.kitEntriesOf(card, async n => (n === '我的书' ? { entries: { 0: { comment: '[mvu_kit] 书里的', content: '{}', disable: true } } } : null));
+  eq([w.source, w.entries.map(e => e.comment)], ['world', ['[mvu_kit] 书里的']], '世界书在：读世界书');
+  const c = await kitMod.kitEntriesOf(card, async () => null);
+  eq([c.source, c.entries], ['card', [{ comment: '[mvu_kit] 卡里的', content: '{}', disable: true }]], '世界书文件不在：读卡里的 character_book（名称在 name 里也认）');
+  eq((await kitMod.kitEntriesOf({ data: {} }, async () => null)).source, 'none', '都没有');
+});
+
+await test('[mvu_kit] 条目：记在本地当作者参数；作者更新了就换，玩家改过的保留', () => {
+  const p = set.createProfiles();
+  const card = { data: { extensions: {} } };
+  const v1 = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit]', KIT_MAIN)], parse: kitParse });
+  const r1 = set.recordAuthorEntry(p, 'k.png', card, { config: v1.config, hash: v1.hash, world: '书', source: 'world', names: v1.names });
+  eq([r1.changed, r1.first], [true, true], '第一次读到');
+  const got = set.resolveProfile(p, 'k.png', card);
+  eq([got.source, got.profile.config.collections.length, got.profile.author.map(a => a.key).sort()], ['card', 2, ['hide.enabled', 'hide.keep']], '没存过设置：直接用条目里的；卡作者设的几项列出来');
+  eq(set.recordAuthorEntry(p, 'k.png', card, { config: v1.config, hash: v1.hash }).changed, false, '条目没变：什么都不做');
+  set.saveProfile(p, 'k.png', { config: got.profile.baseConfig });
+  set.setSetting(p, 'k.png', 'hide.keep', 4);
+  set.setSetting(p, 'k.png', 'archive', false);
+  const v2cfg = clone(v1.config);
+  v2cfg.collections[0].briefFields = ['身份'];
+  v2cfg.hide.keep = 12;
+  const r2 = set.recordAuthorEntry(p, 'k.png', card, { config: v2cfg, hash: 'h2' });
+  eq([r2.changed, r2.first, r2.items], [true, false, ['版块「角色」', '隐藏楼层']], '作者更新了：说出哪几处变了');
+  const after = set.getProfile(p, 'k.png').config;
+  eq([after.collections[0].briefFields, after.hide.keep, after.archive], [['身份'], 4, false], '版块换成新的；玩家改过的保留数（4，不是作者新给的 12）、关掉的自动存档');
+  eq(set.clearAuthorEntry(p, 'k.png'), true, '条目没了：去掉本地记的');
+  eq([set.authorRecord(p, 'k.png'), set.getProfile(p, 'k.png').config.hide.keep], [null, 4], '存过的设置不动');
 });
 
 await test('UniPhone 默认示例：冻结不移出，只在被删除时存档', () => {
@@ -1956,7 +2136,7 @@ await test('自动存档：每轮全量存；离场的在用户发出消息时�
 
   h.messages = ['今天风很大。', '你在码头远远看见了小艾。'];
   const g = h.rt.onGenerate();
-  ok(g.recalled === 1 && h.prompt.startsWith('<存档资料>') && h.prompt.includes('艾莉娅') && h.prompt.includes('船长') && h.prompt.includes('不要从头新建'), `按别名命中，存档内容放进提示词：${h.prompt}`);
+  ok(g.recalled === 2 && h.prompt.includes('怀表｜和 艾莉娅 有关｜第 4 层存档') && h.prompt.startsWith('<存档资料>') && h.prompt.includes('艾莉娅') && h.prompt.includes('船长') && h.prompt.includes('不要从头新建'), `按别名命中，存档内容放进提示词：${h.prompt}`);
   h.messages = ['今天风很大。'];
   h.rt.onGenerate();
   eq(h.prompt, '', '没人提到：把上次放的撤掉');

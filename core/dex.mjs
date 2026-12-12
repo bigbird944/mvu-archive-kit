@@ -11,7 +11,7 @@
 // 玩家改具名、刷新具名不限次数（驾驶员 12-12 定）；不记改了什么、改了几次，只机械地比「现在的内容和原样的备份哪几个字段不一样」，标出来，能还原。
 // 插件不拿图鉴去改变量：图鉴只放进提示词（§9.28.2 最后一条）。
 
-import { getPath, splitPath, makeMatcher, latestOf, stateAt } from './core.mjs';
+import { getPath, splitPath, makeMatcher, latestOf, stateAt, stripPrivate } from './core.mjs';
 import { nodesOf } from './history.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -599,12 +599,12 @@ export function formatDex(picked, config) {
   const lines = [`<图鉴>`, `${DEX_HEAD}。模板是一类对象的通用参考：写这一类新对象时，照着典型值和填写建议写，名字这类个人的内容自己起；具名是某个对象第一次登场时的样子。图鉴只是参考，变量照常用更新指令写。`];
   for (const t of templates) {
     lines.push(`【模板】${t.name}（${t.id}）${t.collection ? `｜集合：${t.collection}` : ''}`);
-    lines.push(`典型值：${JSON.stringify(t.data || {})}`);
+    lines.push(`典型值：${JSON.stringify(stripPrivate(t.data || {}))}`);
     const hints = Object.entries(t.hints || {}).filter(([, v]) => typeof v === 'string' && v.trim());
     if (hints.length) { lines.push('填写建议：'); for (const [k, v] of hints) lines.push(`- ${k}：${v}`); }
   }
   if ((p.templatesTotal || 0) > templates.length) lines.push(`（模板还有 ${p.templatesTotal - templates.length} 个没放，共 ${p.templatesTotal} 个）`);
-  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜${firstLabel(n)}：${JSON.stringify(n.data || {})}`);
+  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜${firstLabel(n)}：${JSON.stringify(stripPrivate(n.data || {}))}`);
   if ((p.namedTotal || 0) > named.length) lines.push(`（具名还有 ${p.namedTotal - named.length} 个没放，共 ${p.namedTotal} 个）`);
   lines.push('</图鉴>');
   const text = lines.join('\n');

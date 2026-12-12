@@ -7,6 +7,7 @@
 .mvk-console .mvk-con-h { font-weight: 600; margin-bottom: 6px; }
 .mvk-console .mvk-con-line { margin: 2px 0; overflow-wrap: anywhere; }
 .mvk-console .mvk-con-note { margin: 4px 0; font-size: .88em; opacity: .72; overflow-wrap: anywhere; }
+.mvk-console .mvk-con-kit { white-space: pre-line; } /* 第 22d 条：[mvu_kit] 条目的来源和错误，一条一行 */
 .mvk-console .mvk-con-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .mvk-console .mvk-btn { width: auto; white-space: nowrap; }
 .mvk-console .mvk-con-check { margin: 4px 0; }

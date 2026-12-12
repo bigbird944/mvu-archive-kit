@@ -37,7 +37,7 @@ export const SETTING_NOTES = Object.freeze({
     label: '提到已存档对象时',
     note: '插件每次生成前会在最近几条消息里找已存档对象和图鉴的名称、别名、编号（和世界书的绿灯一样是字面比对，不调用模型）。这里决定找到以后往提示词里放什么。关掉不影响存档和读回。',
     options: [
-      { value: 'full', label: '放存档内容', note: '模型能直接看到这个对象离开时的状态。占用的提示词最多。', recommend: ['standalone'] },
+      { value: 'full', label: '放存档内容', note: '模型能直接看到这个对象离开时的状态。和它有关的存档对象也一起带上：近的给完整资料，远一点的给简要，再远只给名称和编号；每一档只限个数，不截断内容。占用的提示词最多。', recommend: ['standalone'] },
       { value: 'index', label: '只放名称和编号', note: '只告诉模型「这个对象已存档」，一行一个，花费很小。', recommend: ['database'] },
       { value: 'off', label: '不放', note: '数据库里已经有同一批对象的资料、不想重复时选这个。模型可能把已存档的角色当成新人。', recommend: [] },
     ],
@@ -237,6 +237,7 @@ export function repairProfiles(profiles) {
   if (!isObj(p.cards)) p.cards = {};
   if (!isObj(p.global)) p.global = { config: {}, updatedAt: '' };
   if (!isObj(p.global.config)) p.global.config = {};
+  if (!isObj(p.authors)) p.authors = {};
   p.version = 1;
   return p;
 }
@@ -264,6 +265,79 @@ export function setGlobalSetting(profiles, key, value, { now = '' } = {}) {
   profiles.global.config = next;
   profiles.global.updatedAt = now;
   return { ok: true, errors: [] };
+}
+
+/**
+ * 作者参数（第 22d 条，§9.29）：世界书里 [mvu_kit] 条目读出来、记在本地的那份优先；没有再看卡里自带的（旧写法）。没有就是 null
+ */
+export function authorConfigOf(profiles, cardId, card) {
+  const rec = isObj(profiles) && isObj(profiles.authors) ? profiles.authors[cardId] : null;
+  if (isObj(rec) && isObj(rec.config) && !normalizeConfig(rec.config).errors.length) return rec.config;
+  return cardAuthorConfig(card);
+}
+/** 本地记下的 [mvu_kit] 条目（给控制台显示来源）：{ hash, world, source, names, updatedAt } 或 null */
+export function authorRecord(profiles, cardId) {
+  const rec = isObj(profiles) && isObj(profiles.authors) ? profiles.authors[cardId] : null;
+  return isObj(rec) ? clone(rec) : null;
+}
+
+/** 作者参数变了时，玩家这几项不跟着换（加上 userKeys 里玩家改过的） */
+export const PLAYER_KEYS = Object.freeze(['archive', 'statusPanel', 'recall.mode', 'summary.mode']);
+const AREA_LABELS = Object.freeze({
+  recall: '读取', notes: '记事', hide: '隐藏楼层', repair: '自动补写', dex: '图鉴',
+  checkpointEvery: '存底间隔', backupInterval: '备份间隔', backupKeep: '备份份数', lateRestore: '迟到读回',
+  mirror: '每轮全量存', sweep: '移出时机', summary: '原卡摘要', fillFields: '补足字段',
+});
+/** 两份作者参数哪几处不一样（给人看的说法：版块「角色」、读取、记事……） */
+export function authorChanges(before, after) {
+  const a = isObj(before) ? before : {};
+  const b = isObj(after) ? after : {};
+  const out = [];
+  const cols = x => new Map((Array.isArray(x.collections) ? x.collections : []).map(c => [c.path, c]));
+  const ca = cols(a), cb = cols(b);
+  for (const path of new Set([...ca.keys(), ...cb.keys()])) {
+    if (!ca.has(path)) out.push(`新加版块「${path}」`);
+    else if (!cb.has(path)) out.push(`去掉版块「${path}」`);
+    else if (!same(ca.get(path), cb.get(path))) out.push(`版块「${path}」`);
+  }
+  for (const [k, label] of Object.entries(AREA_LABELS)) if (!same(a[k], b[k])) out.push(label);
+  return out;
+}
+
+/**
+ * 把读到的 [mvu_kit] 条目记在本地，当作这张卡的作者参数。和上次记的一样（hash 相同）就什么都不做。
+ * 这张卡有存过的设置时，换成新的作者参数，玩家改过的项（userKeys、PLAYER_KEYS）保留。
+ * @returns {{ changed: boolean, first: boolean, items: string[], errors: string[] }}
+ *   first = 以前没有作者参数（第一次读到）；items = 哪几处变了
+ */
+export function recordAuthorEntry(profiles, cardId, card, { config, hash, world = '', source = '', names = [], now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  const old = profiles.authors[cardId];
+  if (isObj(old) && old.hash === hash) return { changed: false, first: false, items: [], errors: [] };
+  const prev = authorConfigOf(profiles, cardId, card);
+  const items = authorChanges(prev, config);
+  const p = profiles.cards[cardId];
+  if (p && isObj(p.config)) {
+    const next = clone(config);
+    for (const k of [...PLAYER_KEYS, ...(Array.isArray(p.userKeys) ? p.userKeys : [])]) {
+      const v = readSetting(p.config, k);
+      if (v !== undefined) writeSetting(next, k, clone(v));
+    }
+    const checked = normalizeConfig(next);
+    if (checked.errors.length) return { changed: false, first: !prev, items, errors: checked.errors };
+    p.config = next;
+    p.updatedAt = now;
+  }
+  profiles.authors[cardId] = { config: clone(config), hash, world, source, names: names.slice(), updatedAt: now };
+  return { changed: true, first: !prev, items, errors: [] };
+}
+/** 卡里的 [mvu_kit] 条目没了：去掉本地记的那份（这张卡存过的设置不动）。@returns 原来有没有 */
+export function clearAuthorEntry(profiles, cardId) {
+  repairProfiles(profiles);
+  const had = cardId in profiles.authors;
+  delete profiles.authors[cardId];
+  return had;
 }
 
 /** 卡里自带的那份适配配置（安装时写进卡的；卡作者、预设设的值都在这里）。没有就是 null */
@@ -467,7 +541,7 @@ export function resolveProfile(profiles, cardId, card) {
   const found = findProfile(profiles, cardId, card);
   if (!found.profile) return found;
   const p = found.profile;
-  const authorCfg = cardAuthorConfig(card);
+  const authorCfg = authorConfigOf(profiles, cardId, card);
   p.authorConfig = authorCfg ? clone(authorCfg) : null;
   p.baseConfig = clone(p.config);
   p.overrides = userOverrideKeys(p, authorCfg);
@@ -479,9 +553,9 @@ function findProfile(profiles, cardId, card) {
   const saved = getProfile(profiles, cardId);
   if (saved) return { profile: saved, source: 'saved' };
   const meta = card && card.data && card.data.extensions && card.data.extensions[META_KEY];
-  const embedded = cardAuthorConfig(card);
+  const embedded = authorConfigOf(profiles, cardId, card);
   if (embedded) {
-    const integration = INTEGRATIONS[meta.integration] ? meta.integration : 'standalone';
+    const integration = isObj(meta) && INTEGRATIONS[meta.integration] ? meta.integration : 'standalone';
     return { profile: { cardName: '', integration, config: clone(embedded), updatedAt: '' }, source: 'card' };
   }
   return { profile: null, source: 'none' };
