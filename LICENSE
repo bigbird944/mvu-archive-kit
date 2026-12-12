@@ -69,9 +69,10 @@ MVU 变量库管理插件（mvu-archive-kit）使用许可
 
 1. 本作品运行时需要的 SillyTavern、酒馆助手（JS-Slash-Runner）、MVU（MagVarUpdate）等软件不属于
    本作品，各自适用其自己的许可。
-2. 本仓库的 预设/UniPhone/ 和 预设/联动/ 两个文件夹收录了 ST-UniPhone（通用小手机）的变量结构、
-   变量更新规则、变量输出格式和初始变量（以下称「UniPhone 内容」）。具体哪些部分属于 UniPhone
-   内容，见这两个文件夹里的「来源说明.md」。
+2. 本仓库的 _旧资料_待删/预设/UniPhone/ 和 _旧资料_待删/预设/联动/ 两个文件夹收录了 ST-UniPhone（通用
+   小手机）的变量结构、变量更新规则、变量输出格式和初始变量（以下称「UniPhone 内容」）。具体哪些部分
+   属于 UniPhone 内容，见这两个文件夹里的「来源说明.md」。这两个文件夹原来是本作品的备选预设，
+   2026-12-13 起不再提供安装，本作品运行时不读取它们，预计在 1.0 版删除；删除之前本条照样适用。
    - 原作者：MTTT.Sir
    - 原帖：https://discord.com/channels/1134557553011998840/1579025355908579479
    - 仓库：https://github.com/LiarMTTT/ST-UniPhone

@@ -11,8 +11,9 @@ import { MVU_PRESETS } from '../core/mvupreset.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
-/** 预设给人看的名字（「简易」显示成「基础」，和安装下拉框一致）；认不出的照原样 */
-export const presetLabel = id => (MVU_PRESETS[id] && MVU_PRESETS[id].label) || id;
+/** 预设给人看的名字（和安装下拉框一致）。卡里装的是第 27 条拿掉的旧预设时，显示旧名字加「（旧）」；别的认不出的照原样 */
+const OLD_PRESET_LABELS = Object.freeze({ 简易: '基础', 仅记录: '仅记录', 重型: '重型', UniPhone: 'UniPhone 结构', 联动: '重型 + UniPhone 联动', 通用骨架: '通用骨架' });
+export const presetLabel = id => (MVU_PRESETS[id] && MVU_PRESETS[id].label) || (OLD_PRESET_LABELS[id] ? `${OLD_PRESET_LABELS[id]}（旧）` : id);
 
 export const EXTENSION_ID = 'mvu-archive-kit';
 /** 仓库（存档、图鉴、备份）在聊天变量里的名字。自动存档打开时，shell/runtime.mjs 算出的结果由 index.js 存到这里。 */
@@ -55,6 +56,23 @@ export function readStore(chatMetadata) {
  * 酒馆的角色对象 → 核心用的卡片形状 { name, data }；同时给出这张卡的标识（头像文件名）。
  * 没有选中角色、或角色数据还没加载全时返回 null。
  */
+/** 角色卡给人看的写法：名字加头像文件名（同名的卡在确认框里也分得出，第 27a 条） */
+export const cardTitle = (name, id) => (id ? `「${name || id}」（${id}）` : `「${name || ''}」`);
+
+/**
+ * 第 27a 条：控制台跟着「当前聊天的卡」时，会改卡的操作点下去那一刻再按酒馆此刻的当前卡核对一次。
+ * 酒馆切卡时如果弹了窗（「此角色含有内置正则」等），它已经换好了卡，插件却要等窗口关掉才收到「聊天已切换」，
+ * 这段时间控制台还停在上一张卡上（12-13 实机因此撤错过一次）。对不上就返回一句说明，调用方不动手、先刷新。
+ * @param following 控制台是不是跟着当前聊天的卡（在「看哪张卡」里另选了卡时为 false，不核对）
+ */
+export function currentCardDrift({ following, viewId, liveId }) {
+  if (!following) return '';
+  const v = String(viewId || '');
+  const l = String(liveId || '');
+  if (v === l) return '';
+  return `控制台刚才显示的是「${v || '没有选卡'}」，可酒馆现在打开的是「${l || '没有选卡'}」（多半是切卡时酒馆还有弹窗没关，插件还没收到切换）。这次没有动手，已经重新读了一遍，请看清上面写的是哪张卡再点。`;
+}
+
 export function cardOf(characters, characterId) {
   const idx = characterId === undefined || characterId === null || characterId === '' ? -1 : Number(characterId);
   const c = Array.isArray(characters) && Number.isInteger(idx) && idx >= 0 ? characters[idx] : null;

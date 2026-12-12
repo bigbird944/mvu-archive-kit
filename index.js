@@ -31,7 +31,7 @@ import { mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
 import { createFloatBall, normalizeBallPos } from './ui/ball.mjs';
 import { mountStatusPanel } from './ui/status.mjs';
-import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel } from './shell/host.mjs';
+import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel, cardTitle, currentCardDrift } from './shell/host.mjs';
 import { createRuntime } from './shell/runtime.mjs';
 import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
@@ -444,12 +444,11 @@ function describeHideStatus() {
 
 async function panelLayout() {
   const preset = state.inspection && state.inspection.installed && state.inspection.installed.mvuPreset;
-  if (!preset) return null; // 卡自己的变量结构：没有排版，面板按形状自动排
+  // 卡自己的变量结构、第 27 条拿掉的旧预设（基础、重型……）：没有排版，面板按形状自动排
+  if (!preset || !MVU_PRESETS[preset]) return null;
   try {
-    // 按版块组装的预设（必装起）：面板由各版块的 面板.json 拼出来
-    if (MVU_PRESETS[preset] && MVU_PRESETS[preset].sections) return assembleSections(preset, await readPresetFiles(preset, io.readFile)).panel;
-    const res = await fetch(new URL(`预设/${preset}/面板布局.json`, BASE));
-    return res.ok ? await res.json() : null;
+    // 面板由各版块的 面板.json 拼出来
+    return assembleSections(preset, await readPresetFiles(preset, io.readFile)).panel;
   } catch { return null; }
 }
 
@@ -888,7 +887,7 @@ function buildPage() {
     opt.value = o.value;
     ui.presetSelect.append(opt);
   }
-  ui.presetSelect.value = '简易';
+  ui.presetSelect.value = '必装';
   ui.presetSelect.addEventListener('change', renderConsole);
   ui.presetNotes = Object.fromEntries(options.map(o => [o.value, o.note]));
   ui.presetNote = el('div', 'mvk-con-note');
@@ -925,8 +924,8 @@ function buildPage() {
   ui.result.setAttribute('aria-live', 'polite');
   presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.summaryBox, ui.backupLabel, cardRow, ui.result,
     help([el('div', 'mvk-con-h2', '选中的这套'), ui.presetNote, ui.rulesNote, el('div', 'mvk-con-h2', '安装会做什么'), notes.mvuPreset.note]));
-  const shelved = options.filter(o => o.disabled);
-  if (shelved.length) presets.append(help(shelved.map(o => `${o.label}：${o.note}`), `备选预设（${shelved.length} 套，暂时不能装）`));
+  const blocked = options.filter(o => o.disabled);
+  if (blocked.length) presets.append(help(blocked.map(o => `${o.label}：${o.note}`), `暂时不能装的预设（${blocked.length} 套）`));
 
   const pane = (...nodes) => { const box = el('div', 'mvk-con-pane'); box.append(...nodes.filter(Boolean)); return box; };
   ui.noCardNote = el('div', 'mvk-con-line', '还没有选中角色卡：先在上面选一张卡；要改所有卡共用的默认，到「通用 · 默认设置」。');
@@ -1250,6 +1249,20 @@ async function afterWrite() {
   try { if (typeof c.getCharacters === 'function') await c.getCharacters(); } catch (e) { console.debug(LOG, e); }
   try { if (typeof c.updateWorldInfoList === 'function') await c.updateWorldInfoList(); } catch (e) { console.debug(LOG, e); }
 }
+/**
+ * 第 27a 条：会改卡的操作点下去时（以及确认框关掉以后）按酒馆此刻的当前卡再核对一次；对不上就不动手。
+ * 返回 true = 对不上，已经说明，调用方直接返回（guarded 收尾时会重新读一遍）。
+ */
+function stopIfDrift() {
+  const c = ctx();
+  const live = cardOf(c.characters, c.characterId);
+  const msg = currentCardDrift({ following: view.current, viewId: view.cardId, liveId: live ? live.id : '' });
+  if (!msg) return false;
+  console.warn(LOG, msg);
+  showResult('没有动手', [msg]);
+  toast('warning', msg);
+  return true;
+}
 async function guarded(work) {
   if (busy) return;
   busy = true;
@@ -1271,17 +1284,18 @@ const doInstall = () => guarded(async () => {
   const avatar = view.cardId;
   const presetId = ui.presetSelect.value;
   if (!avatar || !presetId) return false;
+  if (stopIfDrift()) return false;
   const pre = await previewInstall(io, { avatar, presetId });
   if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
   const summaryMode = pre.needSummaryMode ? ui.summarySelect.value : '';
   if (pre.needSummaryMode && !summaryMode) throw new Error('这张卡自带摘要 / 总结功能，请先在上面选好怎么处理，再点安装。');
   const label = MVU_PRESETS[presetId].label;
   const yes = await confirmBox([
-    pre.reinstall ? `要在副本「${view.card.name}」上重装预设「${label}」吗？` : `要给「${view.card.name}」装上预设「${label}」吗？`,
+    pre.reinstall ? `要在副本${cardTitle(view.card.name, avatar)}上重装预设「${label}」吗？` : `要给${cardTitle(view.card.name, avatar)}装上预设「${label}」吗？`,
     pre.reinstall ? '会先去掉上次装的，再装这一套。' : '原卡不会被改动：酒馆会先复制一份，所有改动都只落在副本上。',
     ...pre.check.warnings,
   ]);
-  if (!yes) return false;
+  if (!yes || stopIfDrift()) return false;
   const now = new Date().toISOString();
   const r = await installPreset(io, { avatar, presetId, withRules: !!ui.rulesToggle.checked, summaryMode, now });
   const c = ctx();
@@ -1303,10 +1317,11 @@ const doInstall = () => guarded(async () => {
 });
 
 const doUninstall = () => guarded(async () => {
-  if (!view.cardId) return false;
-  const yes = await confirmBox([`要撤回副本「${view.card.name}」上的预设吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
-  if (!yes) return false;
-  const r = await uninstallPreset(io, { avatar: view.cardId });
+  if (!view.cardId || stopIfDrift()) return false;
+  const avatar = view.cardId;
+  const yes = await confirmBox([`要撤回副本${cardTitle(view.card.name, avatar)}上的预设吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
+  if (!yes || stopIfDrift()) return false;
+  const r = await uninstallPreset(io, { avatar });
   showResult('撤回好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);
   toast('success', '撤回好了。');
   return true;
@@ -1332,18 +1347,19 @@ function pickFile() {
   });
 }
 const doRestore = () => guarded(async () => {
-  if (!view.cardId) return false;
+  if (!view.cardId || stopIfDrift()) return false;
+  const avatar = view.cardId;
   const file = await pickFile();
   if (!file) return false;
   let backup;
   try { backup = JSON.parse(await file.text()); } catch { throw new Error('这个文件不是合法的备份（读不出 JSON）。'); }
-  const yes = await confirmBox([`要用备份「${file.name}」还原副本「${view.card.name}」吗？`, '这张副本的世界书、正则、脚本三块会换成备份里的样子，本插件的安装记录会去掉。']);
-  if (!yes) return false;
+  const yes = await confirmBox([`要用备份「${file.name}」还原副本${cardTitle(view.card.name, avatar)}吗？`, '这张副本的世界书、正则、脚本三块会换成备份里的样子，本插件的安装记录会去掉。']);
+  if (!yes || stopIfDrift()) return false;
   let r;
-  try { r = await restoreFromBackup(io, { avatar: view.cardId, backup }); } catch (e) {
+  try { r = await restoreFromBackup(io, { avatar, backup }); } catch (e) {
     if (e.code !== 'other-card') throw e;
-    if (!await confirmBox([e.message, '仍然要用它还原当前这张副本吗？'])) return false;
-    r = await restoreFromBackup(io, { avatar: view.cardId, backup, force: true });
+    if (!await confirmBox([e.message, '仍然要用它还原当前这张副本吗？']) || stopIfDrift()) return false;
+    r = await restoreFromBackup(io, { avatar, backup, force: true });
   }
   showResult('还原好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);
   toast('success', '还原好了。');

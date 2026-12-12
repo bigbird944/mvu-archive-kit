@@ -1,0 +1,142 @@
+{
+  "_说明": "预设「简易」配套的适配配置。注入预设后，插件会把这份设为这张卡的适配配置。角色、物品、任务的键是编号，新对象由插件自动编号（uidPrefix）。",
+  "name": "简易（预设）",
+  "collections": [
+    {
+      "id": "角色",
+      "path": "角色",
+      "label": "角色",
+      "nameField": "名称",
+      "aliasField": "别名",
+      "ownerField": "",
+      "presence": {
+        "field": "活跃",
+        "absentValues": [
+          false
+        ]
+      },
+      "keepRounds": 0,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "别名",
+        "身份",
+        "与主角关系",
+        "好感",
+        "状态",
+        "位置",
+        "描述"
+      ],
+      "uidPrefix": "char"
+    },
+    {
+      "id": "物品",
+      "path": "物品",
+      "label": "物品",
+      "nameField": "名称",
+      "aliasField": "",
+      "ownerField": "归属",
+      "presence": null,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "数量",
+        "归属",
+        "描述"
+      ],
+      "uidPrefix": "item"
+    },
+    {
+      "id": "任务",
+      "path": "任务",
+      "label": "任务",
+      "nameField": "名称",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": {
+        "field": "活跃",
+        "absentValues": [
+          false
+        ]
+      },
+      "keepRounds": 0,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "状态",
+        "进度",
+        "描述"
+      ],
+      "uidPrefix": "task"
+    },
+    {
+      "id": "总结",
+      "path": "记事.总结",
+      "label": "总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "ownerField": "",
+      "presence": null,
+      "inbox": true,
+      "matchKey": false,
+      "uidPrefix": "sum"
+    },
+    {
+      "id": "大总结",
+      "path": "记事.大总结",
+      "label": "大总结",
+      "nameField": "名称",
+      "aliasField": "别称",
+      "ownerField": "",
+      "presence": null,
+      "inbox": true,
+      "matchKey": false,
+      "uidPrefix": "evt"
+    },
+    {
+      "id": "未了结",
+      "path": "记事.未了结",
+      "label": "未了结",
+      "nameField": "名称",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": {
+        "field": "活跃",
+        "absentValues": [
+          false
+        ]
+      },
+      "keepRounds": 0,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "起因",
+        "进度",
+        "关键点",
+        "关键对象"
+      ],
+      "uidPrefix": "open"
+    }
+  ],
+  "backupInterval": 20,
+  "backupKeep": 3,
+  "recall": {
+    "limit": 5,
+    "minNameLength": 2,
+    "maxChars": 900
+  },
+  "notes": {
+    "path": "记事",
+    "skipRecent": 10,
+    "showSummaries": 10,
+    "mergeAt": 20,
+    "mergeMax": 30,
+    "showDigests": 5,
+    "showEvents": 5,
+    "recallSummaries": 20,
+    "recallDigests": 10,
+    "openWarn": 12
+  },
+  "sweep": "user",
+  "mirror": true
+}

@@ -1,0 +1,75 @@
+{
+  "_说明": "预设「仅记录」配套的适配配置。总结、大总结的键是编号，新条目由插件自动编号（uidPrefix）",
+  "name": "仅记录（预设）",
+  "collections": [
+    {
+      "id": "总结",
+      "path": "记事.总结",
+      "label": "总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "ownerField": "",
+      "presence": null,
+      "inbox": true,
+      "matchKey": false,
+      "uidPrefix": "sum"
+    },
+    {
+      "id": "大总结",
+      "path": "记事.大总结",
+      "label": "大总结",
+      "nameField": "名称",
+      "aliasField": "别称",
+      "ownerField": "",
+      "presence": null,
+      "inbox": true,
+      "matchKey": false,
+      "uidPrefix": "evt"
+    },
+    {
+      "id": "未了结",
+      "path": "记事.未了结",
+      "label": "未了结",
+      "nameField": "名称",
+      "aliasField": "",
+      "ownerField": "",
+      "presence": {
+        "field": "活跃",
+        "absentValues": [
+          false
+        ]
+      },
+      "keepRounds": 0,
+      "matchKey": false,
+      "recallFields": [
+        "名称",
+        "起因",
+        "进度",
+        "关键点",
+        "关键对象"
+      ],
+      "uidPrefix": "open"
+    }
+  ],
+  "backupInterval": 20,
+  "backupKeep": 3,
+  "recall": {
+    "limit": 5,
+    "minNameLength": 2,
+    "maxChars": 900
+  },
+  "notes": {
+    "path": "记事",
+    "skipRecent": 10,
+    "showSummaries": 10,
+    "mergeAt": 20,
+    "mergeMax": 30,
+    "showDigests": 5,
+    "showEvents": 5,
+    "recallSummaries": 20,
+    "recallDigests": 10,
+    "openWarn": 12
+  },
+  "sweep": "user",
+  "mirror": true
+}

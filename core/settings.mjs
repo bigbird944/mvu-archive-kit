@@ -71,12 +71,12 @@ export const SETTING_NOTES = Object.freeze({
     options: [
       { value: '', label: '不装', note: '保持原卡的样子。原卡没有编号、「活跃」开关、记事这三样时，本插件不会自动存档。' },
       // 预设清单只在 mvupreset.mjs 里维护一份；不能装的标 disabled，并在备注里写原因
-      ...listMvuPresets().map(p => ({ value: p.id, label: p.label, note: (p.available ? p.note : `${p.note}（${p.blocked}）`) + (p.credit ? ` ${p.credit}` : ''), disabled: !p.available, shelved: p.shelved })),
+      ...listMvuPresets().map(p => ({ value: p.id, label: p.label, note: p.available ? p.note : `${p.note}（${p.blocked}）`, disabled: !p.available })),
     ],
   },
   mvuRules: {
     label: '附带通用规则（检定、熟练度、升级）',
-    note: '「必装」「战斗向」「生活向」「全面向」「重型」有（备选的「联动」也有一份，不带骰子）。一份不挑世界观的最小规则：什么时候检定、怎么算、技能怎么涨熟练度、怎么升级；战斗向另带战斗回合、受伤与消耗两条，生活向另带生理变化一条，全面向三条都带，还会给主角加经验、属性点，技能加经验，势力加声望。骰子由酒馆每次生成前给出真随机数，不需要额外脚本。卡里或世界书里已经有自己的规则时建议关掉，免得两套规则打架。装上以后也可以随时在世界书里停用其中几条。',
+    note: '四类预设都有。一份不挑世界观的最小规则：什么时候检定、怎么算、技能怎么涨熟练度、怎么升级；战斗向另带战斗回合、受伤与消耗两条，生活向另带生理变化一条，全面向三条都带，还会给主角加经验、属性点，技能加经验，势力加声望。骰子由酒馆每次生成前给出真随机数，不需要额外脚本。卡里或世界书里已经有自己的规则时建议关掉，免得两套规则打架。装上以后也可以随时在世界书里停用其中几条。',
     options: [
       { value: true, label: '装', note: '默认。' },
       { value: false, label: '不装', note: '只要变量结构，判定和成长全交给卡自己的规则或模型自由发挥。' },
@@ -144,7 +144,7 @@ export function describeSetting(key, profile) {
   const out = { key, label: meta.label, note: meta.note, current };
   if (meta.options) {
     out.options = meta.options.map(o => ({
-      value: o.value, label: o.label, note: o.note, disabled: !!o.disabled, shelved: !!o.shelved,
+      value: o.value, label: o.label, note: o.note, disabled: !!o.disabled,
       recommended: Array.isArray(o.recommend) && o.recommend.includes(integration),
     }));
   }
