@@ -1,0 +1,7 @@
+{
+  "_说明": "版块「特质」的面板部分（战斗、生活共用）",
+  "header": [],
+  "sections": [
+    { "path": "特质", "label": "特质", "kind": "collection", "nameField": "名称", "subFields": ["类型", "概要"] }
+  ]
+}

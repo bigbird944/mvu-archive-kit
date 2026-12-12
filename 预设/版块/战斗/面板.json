@@ -7,8 +7,7 @@
     { "path": "角色", "subFields": ["等级", "立场"] },
     { "path": "群组", "subFields": ["状况", "士气"] },
     { "path": "状态效果", "label": "状态效果", "kind": "collection", "nameField": "名称", "badgeField": "层数", "badgePrefix": "×", "subFields": ["归属", "倾向", "持续"], "dimWhen": { "field": "活跃", "values": [false], "label": "已结束" } },
-    { "path": "特质", "label": "特质", "kind": "collection", "nameField": "名称", "subFields": ["类型", "概要"] },
-    { "path": "形态", "label": "形态", "kind": "collection", "nameField": "名称", "subFields": ["类型", "概要"] },
+    { "path": "形态","label": "形态", "kind": "collection", "nameField": "名称", "subFields": ["类型", "概要"] },
     { "path": "效果", "label": "效果", "kind": "collection", "nameField": "名称", "subFields": ["概要"] }
   ]
 }

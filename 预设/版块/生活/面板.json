@@ -1,0 +1,11 @@
+{
+  "_说明": "版块「生活」的面板部分；路径和基础版块相同的块不另起，往那一块上补副字段",
+  "header": [
+    { "path": "当前场景.温度" }
+  ],
+  "sections": [
+    { "path": "角色", "subFields": ["同行状态", "心情"] },
+    { "path": "事项", "subFields": ["重复"] },
+    { "path": "传闻", "label": "传闻", "kind": "collection", "nameField": "名称", "badgeField": "可信度", "subFields": ["类型", "热度", "归属"] }
+  ]
+}

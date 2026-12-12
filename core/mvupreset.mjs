@@ -79,6 +79,9 @@ export const SECTIONS = Object.freeze({
   核心: Object.freeze({ label: '核心' }),
   基础: Object.freeze({ label: '基础字段' }),
   战斗: Object.freeze({ label: '战斗' }),
+  生活: Object.freeze({ label: '生活' }),
+  // 第 25 条：特质（主角、角色身上的特质编号和「特质」这一类）战斗、生活都用，单独一块，免得两个版块的作者参数都写「特质」算冲突
+  特质: Object.freeze({ label: '特质' }),
   // 第 24 条：通用规则是可选的一块（§9.25.12）：除了五样文件，还有几条玩法规则（玩法/*.md），发给写正文的模型；
   // with = 装了那个版块才带这一条
   通用规则: Object.freeze({
@@ -89,6 +92,7 @@ export const SECTIONS = Object.freeze({
       Object.freeze({ id: '升级' }),
       Object.freeze({ id: '战斗回合', with: '战斗' }),
       Object.freeze({ id: '受伤与消耗', with: '战斗' }),
+      Object.freeze({ id: '生理变化', with: '生活' }),
     ]),
   }),
 });
@@ -117,7 +121,21 @@ export const MVU_PRESETS = Object.freeze({
   战斗向: Object.freeze({
     label: '战斗向（新结构，测试中）',
     note: '必装（核心记事 + 基础字段）再加战斗版块：主角、角色加等级、属性、资源（生命、能量、护盾）、防御、士气、立场；技能、物品加熟练度、射程、消耗、装备、弹药这些栏；群组能记部队和杂兵；新加状态效果（中毒、加速……跟着中了它的人走）和效果、形态、特质三种设定资料；当前场景记战斗中、回合、我方、敌方。战斗字段都可以空着，用得上才写。每轮要写的变量比必装多，建议在 MVU 设置里用额外模型更新变量（不强制）。还在测试中。',
-    sections: Object.freeze(['核心', '基础', '战斗']),
+    sections: Object.freeze(['核心', '基础', '特质', '战斗']),
+    optionalSections: Object.freeze(['通用规则']),
+    files: Object.freeze({
+      outputFormat: OUTPUT_FORMAT_FILE,
+      recordRules: RECORD_RULES,
+    }),
+    requires: Object.freeze([]),
+    pending: '',
+    needsExtraModel: false,
+  }),
+  // 第 25 条：生活向 = 必装 + 生活版块（§9.25.11）；可以叠通用规则
+  生活向: Object.freeze({
+    label: '生活向（新结构，测试中）',
+    note: '必装（核心记事 + 基础字段）再加生活版块：主角、角色加装扮（上装、下装……七个部位）、生理（饱腹、水分、精力、清洁，随时间往下掉）、心情、心声、姿态与交互、喜好，角色另有同行状态、和别的角色的关系、离场时的最后互动摘要；事项能记日程（重复、地点、提醒）；据点能当居所（房间、门禁）；载具加型号、牌照、驾驶者；当前场景记温度、经过天数、世界现状；新加传闻（新闻、传闻、怪谈，被提到时才进变量）和特质（职业、血统）。生活字段大多可以空着，用得上才写。每轮要写的变量比必装多，建议在 MVU 设置里用额外模型更新变量（不强制）。还在测试中。',
+    sections: Object.freeze(['核心', '基础', '特质', '生活']),
     optionalSections: Object.freeze(['通用规则']),
     files: Object.freeze({
       outputFormat: OUTPUT_FORMAT_FILE,
