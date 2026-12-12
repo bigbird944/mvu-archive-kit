@@ -32,6 +32,7 @@ export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
   manual: '玩家手动改的（比对补记）',
   correct: '校正写入',
+  dupe: '同名处理（合并、改名）',
   absent: '离场时存档',
   overflow: '超出保留数量后存档',
   ondemand: '按需型：用不着时移出变量',

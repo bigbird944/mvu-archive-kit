@@ -202,6 +202,8 @@ export function normalizeConfig(raw) {
       if (presence) errors.push(`${at}.onDemand 不能和 presence 一起用（按需型不靠离场移出）`);
       if (c.inbox === true) errors.push(`${at}.onDemand 不能和 inbox 一起用`);
     }
+    // 同名检查（第 22c 条）：同一个集合里名字一样还要归属一样才算撞上（地点：每家客栈都有「后院」）
+    if (c.dupByOwner !== undefined && typeof c.dupByOwner !== 'boolean') errors.push(`${at}.dupByOwner 应为 true 或 false`);
     return {
       id, path, label: str(c.label, `${at}.label`, false) || id,
       dexNamed: typeof c.dexNamed === 'boolean' ? c.dexNamed : (!!uidRule && c.inbox !== true),
@@ -220,6 +222,7 @@ export function normalizeConfig(raw) {
       keepLatest: num(c.keepLatest, 0, `${at}.keepLatest`),
       matchKey: c.matchKey === true,
       onDemand: c.onDemand === true,
+      dupByOwner: c.dupByOwner === true,
       recallFields,
       briefFields,
       uid: uidRule,
@@ -512,6 +515,8 @@ export function rollback(store, floor) {
     if (Array.isArray(store.notes.marks)) store.notes.marks = store.notes.marks.filter(x => x.floor < floor);
     if (Array.isArray(store.notes.pending)) store.notes.pending = store.notes.pending.filter(x => isObj(x) && x.to < floor); // 等着写大总结的：在撤销范围里了结的不算了
   }
+  // 同名检查（第 22c 条，core/dupes.mjs）：这一层及以后才查出来的待处理撤掉；玩家点过的「忽略」不撤
+  if (isObj(store.dupes) && Array.isArray(store.dupes.pending)) store.dupes.pending = store.dupes.pending.filter(p => !(isObj(p) && Number.isInteger(p.floor) && p.floor >= floor));
   return store;
 }
 
@@ -860,7 +865,7 @@ export function applyMerges(variables, merge) {
 }
 
 /** 存档里「还在变量里」的那几种原因：最新节点是这几种的对象，按理此刻应该在变量里 */
-const LIVE_REASONS = new Set(['live', 'manual', 'correct']);
+const LIVE_REASONS = new Set(['live', 'manual', 'correct', 'dupe']);
 
 /**
  * 比对补记（规格书 §9.28.7）：玩家手动改了变量（酒馆助手的变量管理器、别的脚本写变量都不发事件），插件在固定的时机拿
@@ -907,7 +912,7 @@ export function syncManual({ store, config, stat, floor }) {
  * @param targets [{ collection, key }]
  * @returns {{ changed: { collection, key }[] }}
  */
-export function recordCorrect({ store, config, stat, floor, targets }) {
+export function recordCorrect({ store, config, stat, floor, targets, reason = 'correct' }) {
   repairStore(store);
   const out = { changed: [] };
   if (!config || !isObj(stat) || !isNonNegInt(floor)) return out;
@@ -918,10 +923,10 @@ export function recordCorrect({ store, config, stat, floor, targets }) {
     if (!isObj(items) || !(t.key in items)) continue;
     const snap = latest(store.objects[col.id] && store.objects[col.id][t.key]);
     if (snap && same(snap.data, items[t.key])) continue;
-    saveSnapshot(store, config, col, t.key, items[t.key], floor, 'correct');
+    saveSnapshot(store, config, col, t.key, items[t.key], floor, reason);
     out.changed.push({ collection: col.id, key: t.key });
   }
-  if (out.changed.length) addLog(store, floor, 'info', `校正写入：${out.changed.map(x => `${x.collection}/${x.key}`).join('、')}`);
+  if (out.changed.length) addLog(store, floor, 'info', `${reason === 'dupe' ? '同名处理' : '校正写入'}：${out.changed.map(x => `${x.collection}/${x.key}`).join('、')}`);
   return out;
 }
 

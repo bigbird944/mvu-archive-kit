@@ -101,6 +101,8 @@ export function createConsoleDialog(opts) {
     },
     close,
     show,
+    /** 改页签上的字（比如「待处理 2」） */
+    setLabel(id, text) { const i = tabs.findIndex(t => t.id === id); if (i >= 0) btns[i].textContent = text; },
     isOpen: () => !!dlg.open,
     tab: () => current,
     dialog: dlg,

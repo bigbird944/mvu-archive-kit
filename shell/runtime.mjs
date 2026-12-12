@@ -21,6 +21,7 @@ import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
 import { buildRecall, createReadApi } from '../core/read.mjs';
 import { onDemandPass, onDemandCols, formatRemind } from '../core/ondemand.mjs';
+import { findDupes, listDupes, dupeCount, resolveDupe } from '../core/dupes.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -344,6 +345,12 @@ export function createRuntime(host) {
           if (od.restored.length || od.evicted.length) host.log('info', `第 ${floor} 层按需型：调回 ${od.restored.join('、') || '无'}；移出 ${od.evicted.join('、') || '无'}`);
           if (od.skipped.length) host.log('info', `第 ${floor} 层按需型：提到了但没调回 ${od.skipped.join('、')}（同名分不清或超过每轮上限）`);
         }
+        // 同名检查（第 22c 条）：每轮回复结束、变量更新完后查；撞上的进资料库「待处理」，悬浮球亮红点
+        if (!isUser) {
+          const dp = findDupes({ store: s, config, stat, floor });
+          // 不弹提示（驾驶员 12-12 定：固定入口 + 红点），外壳刷新时亮悬浮球红点、资料库页签和扩展面板写条数
+          if (dp.added.length) host.log('info', `第 ${floor} 层同名检查：${dp.added.map(g => `「${g.name}」${g.members.map(m => m.key).join('、')}`).join('；')}，放进资料库「待处理」`);
+        }
         const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
         // 未了结这一层了结了：等这一层处理完，单独调用一次模型写大总结（§9.28.10）
         const closed = trackClosures({ store: s, config, before: prev, floor });
@@ -588,6 +595,48 @@ export function createRuntime(host) {
 
     /** 这张卡通用的图鉴（给控制台、图鉴页面用；改了以后调 saveCardDex） */
     cardDex() { return guard('读取图鉴时出错', getCard); },
+    /** 同名检查（第 22c 条）：资料库「待处理」用的列表 */
+    dupes() {
+      return guard('读取待处理时出错', () => { const config = host.getConfig(); return config ? listDupes({ store: getStore(), config, stat: host.getStat() || {} }) : []; }) || [];
+    },
+    /** 待处理条数（「以后再说」的不算）：悬浮球红点、扩展面板入口用 */
+    dupeCount() { return guard('读取待处理时出错', () => (host.getConfig() ? dupeCount(getStore()) : 0)) || 0; },
+    /**
+     * 处理一组待处理（core/dupes.mjs 的 resolveDupe）。要改变量的：用 host.writeLatestStat(floor, stat) 写进最新一层（不新建楼层），
+     * 被删的在存档里记「被删除」，改到的记「同名处理」。写变量失败时待处理、忽略都不变。
+     * @returns {Promise<{ ok, reason? }>}
+     */
+    async resolveDupe(args) {
+      const config = host.getConfig();
+      if (!config) return { ok: false, reason: '这张卡没开自动存档' };
+      const s = getStore();
+      const latest = typeof host.getLatestStat === 'function' ? host.getLatestStat() : null;
+      const floor = latest && Number.isInteger(latest.floor) ? latest.floor : -1;
+      const stat = latest && isObj(latest.data) ? JSON.parse(JSON.stringify(latest.data)) : {};
+      const saved = JSON.stringify(s.dupes || {});
+      const r = resolveDupe({ ...args, store: s, config, stat });
+      if (!r.ok) return r;
+      try {
+        if (r.statChanged) {
+          if (floor < 0 || typeof host.writeLatestStat !== 'function') throw new Error('这段聊天里还没有变量，或者写不了变量（没有 MVU）');
+          await host.writeLatestStat(floor, stat);
+        }
+      } catch (e) {
+        s.dupes = JSON.parse(saved);
+        return { ok: false, reason: e && e.message ? e.message : String(e) };
+      }
+      const at = floor >= 0 ? floor : 0;
+      for (const x of r.removed) {
+        core.recordObject(s, config, x.collection, x.key, x.data, at, 'removed');
+        if (s.tracking[x.collection]) delete s.tracking[x.collection][x.key];
+      }
+      for (const w of r.archiveWrites) core.recordObject(s, config, w.collection, w.key, w.data, at, 'dupe');
+      const targets = r.changed.filter(c => c.collection);
+      if (targets.length) core.recordCorrect({ store: s, config, stat, floor: at, targets, reason: 'dupe' });
+      host.writeStore(s);
+      host.log('info', `同名处理（${args.action}）：删 ${r.removed.map(x => x.key).join('、') || '无'}；改 ${[...targets, ...r.archiveWrites].map(x => x.key).join('、') || '无'}`);
+      return r;
+    },
     /** 读取口（第 22 条）：给 EJS、世界书用的只读接口，每次调用现取此刻的存档、配置、变量 */
     readApi() {
       return createReadApi(() => {

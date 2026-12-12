@@ -41,6 +41,7 @@ const SECTION_KEYS = {
   图鉴比对字段: ['dexMatch'],
   常见对象字段: ['commonField'],
   按需: ['onDemand', 'bool'],
+  同名看归属: ['dupByOwner', 'bool'],
 };
 
 /** 插件设置下面的几组：中文名 → { 配置里放在哪（'' = 顶层）, 项: { 中文名: [键, 值怎么换] } } */

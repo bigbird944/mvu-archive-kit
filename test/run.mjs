@@ -31,6 +31,7 @@ import * as native from '../ui/native.mjs';
 import * as readMod from '../core/read.mjs';
 import * as kitMod from '../core/kitentry.mjs';
 import * as odMod from '../core/ondemand.mjs';
+import * as duMod from '../core/dupes.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -1692,7 +1693,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const libOf = () => all(body).find(n => n.tag === 'dialog' && n.className === 'mvk-con-dialog' && n !== pg && !n.removed);
     const dlg = libOf();
     ok(dlg && dlg.open && selTab(dlg) === '变量面板' && all(dlg).some(n => n.textContent === '变量面板 · 基础'), '点「打开变量面板」：打开资料库的「变量面板」页签，用的是这套预设的排版');
-    eq(tabsOf(dlg).map(n => n.textContent), ['变量面板', '存档', '图鉴', '备份'], '资料库四个页签');
+    eq(tabsOf(dlg).map(n => n.textContent), ['待处理', '变量面板', '存档', '图鉴', '备份'], '资料库五个页签（第 22c 条起多了「待处理」，放在最前面）');
     context.chat.push({ mes: '回复', swipe_id: 0, variables: [{ stat_data: { ...JSON.parse(readPreset('简易').initVar), 角色: { 艾莉娅: { 身份: '船长', 好感: 5, 在场: true } } } }] });
     for (const f of handlers.message_received) f();
     await new Promise(r => setTimeout(r, 420));
@@ -4478,6 +4479,178 @@ await test('按需型：配置检查和作者参数', async () => {
   eq(odMod.onDemandCols(base).map(c => c.id), ['地点', '势力', '据点', '群组'], '必装的按需型集合');
   eq(odMod.formatRemind([]), '', '没有提醒时是空的');
   eq(rt.recallBlock('', 'full', 'X'), '<存档资料>\nX\n</存档资料>', '只有存在提醒时也放 <存档资料>');
+});
+
+// ───────── 第 22c 条：同名检查 ─────────
+/** fakeHost 加上「最新一层的变量」读写（同名处理写回用） */
+const dupeHost = async (st = odStat(), patch) => {
+  const h = fakeHost(await mustConfig(patch), st);
+  h.host.getLatestStat = () => ({ floor: h.floor, data: clone(h.stat) });
+  h.statWrites = 0;
+  h.host.writeLatestStat = async (floor, s) => { if (h.failWrite) throw new Error('写不进去'); h.stat = clone(s); h.statWrites++; };
+  h.notes = [];
+  h.host.notify = (level, text) => h.notes.push(text);
+  h.messages = ['……', '……'];
+  return h;
+};
+const pend = h => (h.saved && h.saved.dupes ? h.saved.dupes.pending : []);
+
+await test('同名检查：回复结束后查；名称一样、或名字是对方的公开名号就算撞上；地点同名但归属不同不算；玩家发消息那层不查', async () => {
+  const h = await dupeHost();
+  h.turn(2, [], s => { s.角色.char00002 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true, 身份: '铁匠', 所在地: 'loc00001' }; });
+  eq(pend(h).map(p => [p.name, p.members.map(m => m.key)]), [['周铁山', ['char00001', 'char00002']]], '两个周铁山连成一组，先出现的在前');
+  ok(h.logs.some(l => l.includes('同名检查：「周铁山」char00001、char00002')), '记了日志');
+  eq(h.notes, [], '不弹提示（驾驶员定：固定入口 + 红点）');
+  eq(h.rt.dupeCount(), 1, '条数 1');
+  ok(!pend(h).some(p => p.name === '东市'), '两个「东市」归属不同（临江城、白石镇）：不算');
+  h.turn(3, [], s => { s.角色.char00003 = { 名称: '铁臂周', 公开名号: [], 归属: [], 活跃: true }; });
+  eq(pend(h).map(p => p.members.map(m => m.key)), [['char00001', 'char00002', 'char00003']], '「铁臂周」是周铁山的公开名号：并进同一组');
+  const before = JSON.stringify(pend(h));
+  h.turn(4, [], s => { s.角色.char00004 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true }; }, true);
+  eq(JSON.stringify(pend(h)), before, '玩家发消息那层不查');
+  const list = h.rt.dupes();
+  eq(list[0].members.map(m => m.label), ['在变量里', '在变量里', '在变量里'], '列表带「在变量里」');
+  eq(list[0].members[1].data.身份, '铁匠', '列表带资料');
+});
+
+await test('同名检查：这一层新建的和存档里的比（把离场的人又建了一个）；被删的存档不算', async () => {
+  const h = await dupeHost();
+  h.turn(2, [], s => { s.角色.char00001.活跃 = false; });
+  h.turn(3, [], () => {}, true);
+  ok(!('char00001' in h.stat.角色), '准备：周铁山离场后存档、移出');
+  eq(pend(h), [], '还没有撞上的');
+  h.turn(4, [], s => { s.角色.char00007 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true }; });
+  eq(pend(h).map(p => p.members.map(m => m.key)), [['char00001', 'char00007']], '新建的周铁山撞上存档里的那个');
+  eq(h.rt.dupes()[0].members.map(m => m.label), ['在存档里', '在变量里'], '标出谁在存档里');
+  // 同一个对象之后几层不再和存档比（只在新出现那一层比），但已经在待处理里的照样留着
+  h.turn(5, [], () => {});
+  eq(pend(h).length, 1, '待处理还在');
+  // 被删的存档
+  const h2 = await dupeHost();
+  h2.turn(2, [], s => { delete s.角色.char00001; });
+  h2.turn(3, [], s => { s.角色.char00008 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true }; });
+  eq(pend(h2), [], '被删掉的周铁山不算');
+});
+
+await test('同名检查：忽略记住这一组，多出一个同名的照样提醒；以后再说不算条数、下一轮又算；回退撤掉那几层查出来的', async () => {
+  const h = await dupeHost();
+  h.turn(2, [], s => { s.角色.char00002 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true }; });
+  const id = pend(h)[0].id;
+  eq((await h.rt.resolveDupe({ id, action: 'later' })).ok, true, '以后再说');
+  eq([h.rt.dupeCount(), pend(h).length], [0, 1], '不算条数，但还在');
+  h.turn(3, [], () => {});
+  eq(h.rt.dupeCount(), 1, '下一轮查完又算进来');
+  ok((await h.rt.resolveDupe({ id, action: 'ignore' })).ok, '忽略');
+  eq([pend(h).length, h.saved.dupes.ignored.length, h.statWrites], [0, 1, 0], '待处理清掉、记下忽略、不碰变量');
+  h.turn(4, [], () => {});
+  eq(pend(h), [], '忽略过的这一组不再提醒');
+  h.turn(5, [], s => { s.角色.char00003 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true }; });
+  eq(pend(h).map(p => p.members.length), [3], '多出第三个：整组再提醒');
+  const s = clone(h.saved);
+  core.rollback(s, 5);
+  eq([s.dupes.pending.length, s.dupes.ignored.length], [0, 1], '回退到第 5 层之前：第 5 层查出来的撤掉，忽略保留');
+  ok((await h.rt.resolveDupe({ id: 'nope', action: 'ignore' })).reason.includes('不在待处理'), '处理不存在的组：说清楚');
+});
+
+await test('同名处理：合并（默认以老版本为准）——留老编号，两边不一样的照老的，没写的补上，名号取并集，别处写着新编号的改成老编号，并掉的存档记「被删除」', async () => {
+  const st = odStat();
+  st.角色.char00001.身份 = '镖师';
+  const h = await dupeHost(st);
+  h.turn(2, [], s => {
+    s.角色.char00002 = { 名称: '周铁山', 公开名号: ['老周'], 归属: [], 活跃: true, 身份: '铁匠', 性格: '爽快', 所在地: 'loc00001' };
+    s.物品.item00001 = { 名称: '铁锤', 公开名号: [], 归属: ['char00002'], 活跃: true, 数量: 1 };
+  });
+  const g = h.rt.dupes()[0];
+  eq(duMod.mergeConflicts(g.members[0].data, g.members[1].data), [{ field: '身份', keep: '镖师', drop: '铁匠' }], '合并前能看到两边不一样的字段');
+  const r = await h.rt.resolveDupe({ id: g.id, action: 'merge', keep: { collection: '角色', key: 'char00001' }, drop: { collection: '角色', key: 'char00002' } });
+  ok(r.ok, `合并成功 ${r.reason || ''}`);
+  ok(!('char00002' in h.stat.角色), '并掉的从变量里删掉');
+  const c = h.stat.角色.char00001;
+  eq([c.身份, c.性格, c.公开名号], ['镖师', '爽快', ['铁臂周', '老周']], '以老版本为准；老的没写的从新的补；名号取并集');
+  eq(h.stat.物品.item00001.归属, ['char00001'], '物品的归属改成老编号');
+  eq([core.getArchived(h.saved, '角色', 'char00002').reason, core.getArchived(h.saved, '角色', 'char00002').data.身份], ['removed', '铁匠'], '并掉的在存档里记「被删除」，资料留着');
+  eq(core.getTimeline(h.saved, '角色', 'char00001').slice(-1)[0].reason, 'dupe', '留下的记「同名处理」');
+  eq(core.getTimeline(h.saved, '物品', 'item00001').slice(-1)[0].reason, 'dupe', '改了归属的物品也记');
+  eq([pend(h).length, h.statWrites], [0, 1], '待处理清掉；写了一次变量（最新一层）');
+  ok(h.saved.log.some(l => String(l.message || l.text || l).includes('同名处理')), '仓库日志写「同名处理」');
+  h.turn(3, [], () => {});
+  eq(pend(h), [], '下一轮不再撞上');
+});
+
+await test('同名处理：合并以新版本为准、手写；老的在存档里先调回；不同版块不能合并；写变量失败什么都不变', async () => {
+  const mk = async () => {
+    const h = await dupeHost();
+    h.turn(2, [], s => { s.角色.char00002 = { 名称: '周铁山', 公开名号: [], 归属: ['fac00001'], 活跃: true, 所在地: 'loc00002' }; });
+    return [h, pend(h)[0].id];
+  };
+  const K = { collection: '角色', key: 'char00001' };
+  const D = { collection: '角色', key: 'char00002' };
+  let [h, id] = await mk();
+  ok((await h.rt.resolveDupe({ id, action: 'merge', keep: K, drop: D, mode: 'new' })).ok, '以新版本为准');
+  eq([h.stat.角色.char00001.归属, h.stat.角色.char00001.所在地], [['fac00001', 'fac00002'], 'loc00002'], '两边都写了的照新的；字符串列表照样取并集（新的在前）');
+  [h, id] = await mk();
+  ok((await h.rt.resolveDupe({ id, action: 'merge', keep: K, drop: D, mode: 'manual', data: null })).reason.includes('手写'), '手写的不是一份资料：报错');
+  ok((await h.rt.resolveDupe({ id, action: 'merge', keep: K, drop: D, mode: 'manual', data: { 名称: '周铁山', 身份: '手写的' } })).ok, '手写');
+  eq(h.stat.角色.char00001.身份, '手写的', '用手写的那份');
+  [h, id] = await mk();
+  h.failWrite = true;
+  const bad = await h.rt.resolveDupe({ id, action: 'merge', keep: K, drop: D });
+  ok(!bad.ok && bad.reason.includes('写不进去'), '写变量失败：报出来');
+  eq([pend(h).length, 'char00002' in h.stat.角色], [1, true], '待处理、变量都没变');
+  // 老的在存档里
+  const h2 = await dupeHost();
+  h2.turn(2, [], s => { s.角色.char00001.活跃 = false; });
+  h2.turn(3, [], () => {}, true);
+  h2.turn(4, [], s => { s.角色.char00009 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true, 身份: '回来了' }; });
+  ok((await h2.rt.resolveDupe({ id: pend(h2)[0].id, action: 'merge', keep: K, drop: { collection: '角色', key: 'char00009' } })).ok, '老的在存档里也能合并');
+  ok('char00001' in h2.stat.角色 && !('char00009' in h2.stat.角色), '老的调回变量，新的删掉');
+  eq(h2.stat.角色.char00001.身份, '回来了', '老的没写的从新的补');
+  eq(h2.stat.角色.char00001.活跃, true, '老的在存档里是「不活跃」：在不在场照变量里那个（不然下一轮又被移出去）');
+  h2.messages = ['……', '……'];
+  h2.turn(6, [], () => {}, true);
+  ok('char00001' in h2.stat.角色, '玩家再发消息：还在变量里');
+  // 不同版块
+  const h3 = await dupeHost();
+  h3.turn(2, [], s => { s.特定名词.term00001 = { 名称: '周铁山', 公开名号: [], 概要: '写错版块了' }; });
+  const r3 = await h3.rt.resolveDupe({ id: pend(h3)[0].id, action: 'merge', keep: K, drop: { collection: '特定名词', key: 'term00001' } });
+  ok(!r3.ok && r3.reason.includes('同一个版块'), '不同版块：不能合并，提示删掉写错的');
+  ok((await h3.rt.resolveDupe({ id: pend(h3)[0].id, action: 'delete', target: { collection: '特定名词', key: 'term00001' } })).ok, '删除写错的那个');
+  eq([Object.keys(h3.stat.特定名词), core.getArchived(h3.saved, '特定名词', 'term00001').reason, pend(h3).length], [[], 'removed', 0], '删掉、存档记「被删除」、组里只剩一个就清掉');
+});
+
+await test('同名处理：改名区分（旧名进公开名号、这一组不再提醒）；加序号（守卫1、守卫2）', async () => {
+  const h = await dupeHost();
+  h.turn(2, [], s => { s.角色.char00002 = { 名称: '周铁山', 公开名号: [], 归属: [], 活跃: true }; });
+  const id = pend(h)[0].id;
+  ok((await h.rt.resolveDupe({ id, action: 'rename', target: { collection: '角色', key: 'char00002' }, name: '' })).reason.includes('新名字'), '没写新名字：报错');
+  ok((await h.rt.resolveDupe({ id, action: 'rename', target: { collection: '角色', key: 'char00002' }, name: '周小山' })).ok, '改名');
+  eq([h.stat.角色.char00002.名称, h.stat.角色.char00002.公开名号], ['周小山', ['周铁山']], '新名字；旧名进公开名号');
+  h.turn(3, [], () => {});
+  eq(pend(h), [], '旧名还在公开名号里，但这一组记成忽略了，不再提醒');
+  const g = await dupeHost();
+  g.turn(2, [], s => { s.角色.char00002 = { 名称: '守卫', 公开名号: [], 归属: [], 活跃: true }; s.角色.char00003 = { 名称: '守卫', 公开名号: [], 归属: [], 活跃: true }; });
+  ok((await g.rt.resolveDupe({ id: pend(g)[0].id, action: 'number' })).ok, '加序号');
+  eq([g.stat.角色.char00002.名称, g.stat.角色.char00003.名称], ['守卫1', '守卫2'], '按先后加序号');
+  g.turn(3, [], () => {});
+  eq(pend(g), [], '不再撞上');
+});
+
+await test('同名检查：配置「同名看归属」、必装的设置、合并资料的规则', async () => {
+  const c = await mustConfig();
+  eq(c.collections.filter(x => x.dupByOwner).map(x => x.id).sort(), ['地点', '技能', '物品', '载具'].sort(), '必装：地点、技能、物品、载具同名看归属');
+  ok(core.normalizeConfig({ collections: [{ id: 'x', path: 'x', dupByOwner: '是' }] }).errors.join('').includes('dupByOwner 应为 true 或 false'), '写错报出来');
+  const r = kitMod.parseKitEntries({ entries: [{ comment: '[mvu_kit]', disable: true, content: '地点:\n  名称字段: 名称\n  同名看归属: 是\n' }], parse: kitParse });
+  eq(core.normalizeConfig(r.config).config.collections[0].dupByOwner, true, '作者参数「同名看归属」');
+  eq(duMod.mergeData({ a: '老', b: '', c: ['x'], d: { e: 1 } }, { a: '新', b: '补', c: ['y', 'x'], d: { f: 2 }, g: 3 }), { a: '老', b: '补', c: ['x', 'y'], d: { e: 1, f: 2 }, g: 3 }, '以老为准：空的从新的补，列表取并集，小表逐项');
+  eq(duMod.mergeData({ a: '老' }, { a: '新' }, 'new'), { a: '新' }, '以新为准');
+  eq(duMod.mergeConflicts({ 装扮: { 整体: '布衫', 鞋: '草鞋' }, 名号: ['甲'], 好感: 5 }, { 装扮: { 整体: '', 鞋: '布鞋' }, 名号: ['乙'], 好感: 0 }),
+    [{ field: '装扮.鞋', keep: '草鞋', drop: '布鞋' }, { field: '好感', keep: 5, drop: 0 }], '不一样的字段：小表逐项比、空的不算、名号列表不算');
+  // 物品同名、同一个人的才算
+  const h = await dupeHost();
+  h.turn(2, [], s => { s.物品.item00001 = { 名称: '长剑', 公开名号: [], 归属: ['char00001'], 活跃: true }; s.物品.item00002 = { 名称: '长剑', 公开名号: [], 归属: ['主角'], 活跃: true }; });
+  eq(pend(h), [], '两个人各有一把长剑：不算');
+  h.turn(3, [], s => { s.物品.item00003 = { 名称: '长剑', 公开名号: [], 归属: ['主角'], 活跃: true }; });
+  eq(pend(h).map(p => p.members.map(m => m.key)), [['item00002', 'item00003']], '主角有两把长剑：提醒');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

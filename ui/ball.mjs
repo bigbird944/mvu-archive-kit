@@ -44,6 +44,11 @@ export function createFloatBall(opts) {
   icon.className = 'fa-solid fa-box-archive mvk-ball-icon';
   icon.setAttribute('aria-hidden', 'true');
   ball.append(icon);
+  // 红点（第 22c 条：资料库有待处理时亮，数字是条数）
+  const badge = doc.createElement('span');
+  badge.className = 'mvk-ball-badge';
+  badge.hidden = true;
+  ball.append(badge);
   let pos = normalizeBallPos(opts.pos);
   let drag = null;
   const items = Array.isArray(opts.items) ? opts.items.filter(x => x && typeof x.onClick === 'function') : [];
@@ -154,6 +159,13 @@ export function createFloatBall(opts) {
     menu,
     setPos(next) { pos = normalizeBallPos(next); closeMenu(); place(); },
     setHidden(h) { ball.hidden = !!h; if (h) closeMenu(); },
+    /** 红点：n > 0 时亮，显示条数（超过 9 写 9+） */
+    setBadge(n) {
+      const k = Number.isInteger(n) && n > 0 ? n : 0;
+      badge.hidden = !k;
+      badge.textContent = k > 9 ? '9+' : String(k || '');
+      ball.title = `${opts.title}${k ? `（资料库有 ${k} 条待处理）` : ''}（按住可以拖动）`;
+    },
     isMenuOpen: () => !!(menu && !menu.hidden),
     closeMenu,
     destroy() {

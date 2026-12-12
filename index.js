@@ -39,6 +39,7 @@ import { statAt } from './shell/host.mjs';
 import { createInlineBars } from './ui/inline.mjs';
 import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry } from './shell/cardio.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
+import { renderDupes } from './ui/dupes.mjs';
 import { MVU_PRESETS, readPresetFiles, assembleSections } from './core/mvupreset.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
 import { createNativeBlock } from './ui/native.mjs';
@@ -256,6 +257,19 @@ const runtime = createRuntime({
   getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
   // 比对补记（§9.28.7）：最新一层有变量的楼层和它的变量
   getLatestStat: () => latestStatData(ctx().chat),
+  // 同名处理（第 22c 条）：改好的变量写进最新一层（不新建楼层、不跑 MVU 指令），写完存聊天、刷新页面
+  async writeLatestStat(floor, stat) {
+    const M = globalThis.Mvu;
+    if (!M || typeof M.replaceMvuData !== 'function' || typeof M.getMvuData !== 'function') throw new Error('没有 MVU（或这一版 MVU 没有需要的接口）');
+    const latest = latestStatData(ctx().chat);
+    if (!latest || latest.floor !== floor) throw new Error('聊天变了（有了新楼层或删了楼层），请重新打开待处理');
+    const vars = M.getMvuData({ type: 'message', message_id: floor });
+    if (!vars || typeof vars !== 'object') throw new Error('读不到这一层的变量');
+    vars.stat_data = stat;
+    await M.replaceMvuData(vars, { type: 'message', message_id: floor });
+    try { await ctx().saveChat(); } catch (e) { console.debug(LOG, e); }
+    scheduleRefresh();
+  },
   // 这张卡通用的图鉴（§9.28.1 第 2 条）：存在扩展设置里，按头像文件名分卡（和按卡保存的设置同一个标识）
   readCardDex: () => {
     const c = ctx();
@@ -454,11 +468,14 @@ function buildLibrary() {
   lib.panelMount = el('div', 'mvk-lib-mount');
   lib.viewerBox = el('div', 'mvk-con-viewer');
   lib.dexMount = el('div', 'mvk-lib-mount');
+  lib.dupesMount = el('div', 'mvk-lib-dupes');
   const pane = () => el('div', 'mvk-con-pane');
-  lib.panes = { panel: pane(), archive: pane(), dex: pane(), backup: pane() };
+  lib.panes = { dupes: pane(), panel: pane(), archive: pane(), dex: pane(), backup: pane() };
+  lib.panes.dupes.append(lib.dupesMount);
   lib.panes.panel.append(lib.floorLine, lib.panelMount);
   lib.panes.dex.append(lib.dexMount);
   return [
+    { id: 'dupes', label: '待处理', panel: lib.panes.dupes },
     { id: 'panel', label: '变量面板', panel: lib.panes.panel },
     { id: 'archive', label: '存档', panel: lib.panes.archive },
     { id: 'dex', label: '图鉴', panel: lib.panes.dex },
@@ -470,6 +487,7 @@ function buildLibrary() {
  * target：{ floor }（变量面板看指定那一层）、{ archive: 编号 }（存档里打开那个对象）、{ dex: 编号 }（图鉴里打开那个条目）
  */
 function openLibrary(tab, target) {
+  const first = !libraryPage;
   if (!libraryPage) {
     libraryPage = createConsoleDialog({ title: 'MVU 变量库管理 · 资料库', tabs: buildLibrary(), onShow: id => { onLibraryTab(id).catch(fail); } });
     cleanups.push(() => {
@@ -484,7 +502,9 @@ function openLibrary(tab, target) {
   else if (tab === 'panel') libFloor = null;
   if (target && target.archive) lib.pendingArchive = target.archive;
   if (target && target.dex) lib.pendingDex = target.dex;
-  libraryPage.open(tab);
+  // 第一次打开、没指定页签：有待处理就先看待处理，没有就看变量面板
+  libraryPage.open(tab || (first ? (runtime.dupeCount() ? 'dupes' : 'panel') : undefined));
+  updateDupeBadge();
 }
 async function onLibraryTab(id) {
   if (!libraryPage) return;
@@ -493,8 +513,11 @@ async function onLibraryTab(id) {
   lib.whose.textContent = !state.card ? '还没有打开聊天。'
     : id === 'dex' ? (archiveConfig() ? `当前聊天（${name}）的图鉴：可以改值，改了不回写变量。` : `当前聊天（${name}）的图鉴：这张卡没开自动存档，这段聊天的只能看；「这张卡通用」的能改。`)
     : id === 'panel' ? `当前聊天（${name}）的变量，只能看。`
+    : id === 'dupes' ? `当前聊天（${name}）里名字撞上的对象。`
     : `当前聊天（${name}）的${id === 'archive' ? '存档' : '备份'}，只能看，不改变量。`;
-  if (id === 'panel') {
+  if (id === 'dupes') {
+    renderDupesPane();
+  } else if (id === 'panel') {
     await refreshState();
     const chat = ctx().chat;
     if (libFloor !== null && !(libFloor >= 0 && libFloor < chat.length)) libFloor = null;
@@ -518,8 +541,40 @@ async function onLibraryTab(id) {
 }
 /** 新消息、换聊天之后：资料库开着就按最新的数据重画现在这个页签 */
 function refreshLibrary() {
+  updateDupeBadge();
   if (libraryPage && libraryPage.isOpen()) return onLibraryTab(libraryPage.tab());
   return undefined;
+}
+
+// ───────── 同名检查（第 22c 条）：资料库「待处理」页签、悬浮球红点、扩展面板里的条数 ─────────
+function renderDupesPane() {
+  const cfg = archiveConfig();
+  if (!cfg) { lib.dupesMount.replaceChildren(el('div', 'mvk-con-note', '这张卡没开自动存档，不做同名检查。')); return; }
+  const col = id => cfg.collections.find(c => c.id === id);
+  renderDupes(lib.dupesMount, {
+    el, button,
+    groups: runtime.dupes(),
+    labelOf: id => (col(id) && col(id).label) || id,
+    nameFieldOf: id => (col(id) && col(id).nameField) || '',
+    aliasFieldsOf: id => (col(id) && col(id).aliasFields) || [],
+    briefFieldsOf: id => (col(id) && col(id).briefFields) || [],
+    presenceFieldOf: id => (col(id) && col(id).presence && col(id).presence.field) || '',
+    async onAction(args) {
+      const r = await runtime.resolveDupe(args);
+      if (r && r.ok) {
+        toast('success', { ignore: '这一组以后不再提醒', later: '先放着，下一轮回复后再提醒', delete: '删掉了，存档里还留着', merge: '合并好了', rename: '改好名字了', number: '加好序号了' }[args.action] || '处理好了');
+        updateDupeBadge();
+        if (libraryPage && libraryPage.isOpen() && libraryPage.tab() === 'dupes') renderDupesPane();
+      }
+      return r;
+    },
+  });
+}
+function updateDupeBadge() {
+  const n = state.card ? runtime.dupeCount() : 0;
+  if (ball && typeof ball.setBadge === 'function') ball.setBadge(n);
+  if (libraryPage) libraryPage.setLabel('dupes', n ? `待处理 ${n}` : '待处理');
+  if (ui.drawerDupes) { ui.drawerDupes.hidden = !n; ui.drawerDupes.textContent = `资料库有 ${n} 条待处理（名字撞上的对象）`; }
 }
 
 /** 查看页要的数据（当前这段聊天的仓库）。楼层里的「存档」入口和控制台的「存档」页签都用它 */
@@ -688,7 +743,11 @@ function buildDrawer() {
   const ballCheck = check('悬浮球（点一下选控制台或资料库；按住可以拖，松手贴边）', () => setEntry('ball', !!ui.ballToggle.checked));
   ui.ballToggle = ballCheck.input;
   entries.append(wandCheck.label, ballCheck.label);
-  entry.append(ui.drawerStatus, row, entries, help(['控制台管设置和卡（装预设、撤回、备份、按卡和所有卡的设置）；资料库看当前聊天的变量面板、存档、图鉴、备份。这里的两个按钮一直在。魔法棒菜单和悬浮球是另外的入口，不用的可以关掉。',
+  ui.drawerDupes = el('a', 'mvk-con-note mvk-con-dupes');
+  ui.drawerDupes.href = '#';
+  ui.drawerDupes.hidden = true;
+  ui.drawerDupes.addEventListener('click', ev => { ev.preventDefault(); openLibrary('dupes'); });
+  entry.append(ui.drawerStatus, ui.drawerDupes, row, entries, help(['控制台管设置和卡（装预设、撤回、备份、按卡和所有卡的设置）；资料库看当前聊天的变量面板、存档、图鉴、备份。这里的两个按钮一直在。魔法棒菜单和悬浮球是另外的入口，不用的可以关掉。',
     '还可以：聊天框里输入 /mvk（也可以写进快速回复 QR 的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。/mvk 后面写「资料库」「存档」「图鉴」「面板」打开资料库的那一页，写「卡设置」「默认设置」「模型接口」这些打开控制台的那一页。']));
   body.append(ver, entry);
   drawer.append(head, body);
@@ -1467,7 +1526,7 @@ const OPEN_TARGETS = {
   '': ['console', null], 控制台: ['console', null], console: ['console', null],
   角色卡: ['console', 'card'], card: ['console', 'card'], 设置: ['console', 'settings'], 卡设置: ['console', 'settings'], settings: ['console', 'settings'],
   默认设置: ['console', 'defaults'], 全局: ['console', 'defaults'], defaults: ['console', 'defaults'], 模型接口: ['console', 'model'], model: ['console', 'model'],
-  资料库: ['library', null], library: ['library', null], 面板: ['library', 'panel'], 变量面板: ['library', 'panel'], panel: ['library', 'panel'],
+  资料库: ['library', null], library: ['library', null], 待处理: ['library', 'dupes'], dupes: ['library', 'dupes'], 面板: ['library', 'panel'], 变量面板: ['library', 'panel'], panel: ['library', 'panel'],
   存档: ['library', 'archive'], archive: ['library', 'archive'], 图鉴: ['library', 'dex'], dex: ['library', 'dex'], 备份: ['library', 'backup'], backup: ['library', 'backup'],
 };
 /** 打开事件的名字：酒馆助手脚本里 eventEmit('mvu_archive_kit_open', '存档') 就能打开（第二个参数和 /mvk 后面写的一样，可以不写） */
@@ -1510,6 +1569,7 @@ function mountBall() {
     ],
     onMove(pos) { Object.assign(ballSettings(), pos); saveSettings(); },
   });
+  updateDupeBadge();
 }
 
 /** 卸掉本扩展放进页面的东西（界面、事件监听、定时器） */

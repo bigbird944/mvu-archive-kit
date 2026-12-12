@@ -96,6 +96,31 @@
 .mvk-ball-right:hover, .mvk-ball-right:focus-visible, .mvk-ball-right:active { right: 6px; }
 .mvk-ball:hover .mvk-ball-icon, .mvk-ball:focus-visible .mvk-ball-icon, .mvk-ball:active .mvk-ball-icon, .mvk-ball-drag .mvk-ball-icon { transform: none; }
 .mvk-ball:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor, #e1a35a); outline-offset: 2px; }
+/* 红点（第 22c 条）：球一半藏在屏幕边外，红点放在露出来的那一侧上角；有红点时球不那么淡 */
+.mvk-ball-badge { position: absolute; top: -4px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px;
+  background: #d9443a; color: #fff; font-size: 10px; line-height: 16px; text-align: center; font-weight: 700; pointer-events: none; }
+.mvk-ball-badge[hidden] { display: none; }
+.mvk-ball-left .mvk-ball-badge { right: -2px; }
+.mvk-ball-right .mvk-ball-badge { left: -2px; }
+.mvk-ball:has(.mvk-ball-badge:not([hidden])) { opacity: .9; }
+/* 资料库「待处理」页签（第 22c 条） */
+.mvk-con-page .mvk-dupe { margin: 10px 0; padding: 8px 10px; border: 1px solid var(--mvk-line); border-radius: 6px; }
+.mvk-con-page .mvk-dupe-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 4px; }
+.mvk-con-page .mvk-dupe-member { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--SmartThemeQuoteColor, #e1a35a);
+  background: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 5%, transparent); }
+.mvk-con-page .mvk-dupe-mhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.mvk-con-page .mvk-dupe-mhead .mvk-con-note, .mvk-con-page .mvk-dupe-head .mvk-con-note { margin: 0; }
+.mvk-con-page .mvk-dupe-brief { margin: 4px 0; padding-left: 18px; font-size: .9em; overflow-wrap: anywhere; }
+.mvk-con-page .mvk-dupe-all > summary { cursor: pointer; font-size: .88em; opacity: .8; }
+.mvk-con-page .mvk-dupe-all > pre { max-height: 240px; overflow: auto; font-size: .82em; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+.mvk-con-page .mvk-dupe-rename > input { flex: 1; min-width: 8em; width: auto; }
+.mvk-con-page .mvk-dupe-merge { margin: 6px 0; padding: 6px 8px; border: 1px dashed var(--mvk-line); border-radius: 6px; }
+.mvk-con-page .mvk-dupe-modes { gap: 4px 14px; }
+.mvk-con-page .mvk-dupe-mode { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.mvk-con-page .mvk-dupe-out { width: 100%; box-sizing: border-box; font-family: monospace; font-size: .85em; }
+.mvk-con-page .mvk-dupe-out[readonly] { opacity: .8; }
+.mvk-con-page .mvk-dupe-msg { color: var(--SmartThemeQuoteColor, #e1a35a); opacity: 1; }
+.mvk-console .mvk-con-dupes { display: block; color: var(--SmartThemeQuoteColor, #e1a35a); opacity: 1; cursor: pointer; }
 @media (prefers-reduced-motion: no-preference) {
   .mvk-ball:not(.mvk-ball-drag) { transition: left .18s, right .18s, opacity .18s; }
 }
