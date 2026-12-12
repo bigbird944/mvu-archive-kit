@@ -59,7 +59,7 @@ function runFloor(ctx, floor, mutate, paths = []) {
   const ref = core.resolveReferences({ store: ctx.store, config: ctx.config, variables: working, paths });
   core.applyRestores(working, ref.restore);
   mutate(working);
-  const res = core.onUpdateEnded({ store: ctx.store, config: ctx.config, before, after: working, floor });
+  const res = core.onUpdateEnded({ store: ctx.store, config: ctx.config, before, after: working, floor, readBack: ref.restore.map(r => ({ collection: r.collection, key: r.key })) });
   core.applyMerges(working, res.merge);
   core.applyEvictions(working, res.evict);
   ctx.floors[floor] = working;
@@ -745,6 +745,16 @@ await test('迟到读回：正常读回的不重复处理；可以关闭', () =>
   eq([r2.res.merge, r2.vars.人.a1], [[], { 在: true }], '关闭后不补');
 });
 
+await test('迟到读回：同一轮先读回、再删掉一栏的，更新结束时不把删掉的栏补回来（第 26 条实机发现）', () => {
+  const ctx = { store: core.createStore(), config: people().config, floors: [], initial: peopleInit() };
+  evictA1(ctx);
+  const r = runFloor(ctx, 4, v => { v.人.a1.在 = true; delete v.人.a1.代号; }, ['人.a1.代号', '人.a1.在']);
+  eq(r.ref.restore.map(x => x.key), ['a1'], '指令解析时读回了');
+  eq([r.res.merge, '代号' in r.vars.人.a1, r.vars.人.a1.好感], [[], false, 50], '删掉的代号没被补回，别的栏还在');
+  const old = core.onUpdateEnded({ store: core.createStore(), config: people().config, before: {}, after: { 人: {} }, floor: 0 });
+  eq(old.merge, [], '不给 readBack 也照常（旧的调用方式）');
+});
+
 await test('迟到读回：被删除的对象默认不补（免得把已经删掉的人复活），设成 all 才补', () => {
   const mk = top => ({ store: core.createStore(), config: people({ _top: top }).config, floors: [], initial: peopleInit() });
   const a = mk({});
@@ -1418,10 +1428,10 @@ await test('MVU 预设「联动」（方案四）：小手机部分与方案二�
 
 await test('MVU 预设：四套方案都在清单里且都能装；用到小手机内容的两套带署名', () => {
   const list = mvu.listMvuPresets();
-  eq(list.map(p => [p.id, p.available]), [['必装', true], ['战斗向', true], ['生活向', true], ['简易', true], ['仅记录', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', true]], '清单与可用状态：小手机系两套列为备选');
-  eq(list.map(p => !!p.credit), [false, false, false, false, false, true, false, true, false], '只有用到小手机内容的两套带署名');
+  eq(list.map(p => [p.id, p.available]), [['必装', true], ['战斗向', true], ['生活向', true], ['全面向', true], ['简易', true], ['仅记录', true], ['UniPhone', false], ['重型', true], ['联动', false], ['通用骨架', true]], '清单与可用状态：小手机系两套列为备选');
+  eq(list.map(p => !!p.credit), [false, false, false, false, false, false, true, false, true, false], '只有用到小手机内容的两套带署名');
   const d = set.describeSetting('mvuPreset', null);
-  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['必装', false], ['战斗向', false], ['生活向', false], ['简易', false], ['仅记录', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', false]], '控制台选项跟着清单走');
+  eq(d.options.map(o => [o.value, o.disabled]), [['', false], ['必装', false], ['战斗向', false], ['生活向', false], ['全面向', false], ['简易', false], ['仅记录', false], ['UniPhone', true], ['重型', false], ['联动', true], ['通用骨架', false]], '控制台选项跟着清单走');
   ok(d.options.filter(o => o.disabled).every(o => /备选/.test(o.note) && /原作者/.test(o.note)), '不能装的选项写明原因');
   for (const id of ['UniPhone', '联动']) {
     const o = d.options.find(x => x.value === id);
@@ -1903,7 +1913,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
     eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['备选预设（2 套，暂时不能装）', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；备选的预设单独列出');
-    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('必装（新结构，测试中）|战斗向（新结构，测试中）|生活向（新结构，测试中）|基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设（新结构的必装排第一）');
+    ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|').startsWith('必装（新结构，测试中）|战斗向（新结构，测试中）|生活向（新结构，测试中）|全面向（新结构，测试中）|基础|仅记录|重型（全面）|通用骨架'), '安装列表里只有能装的预设（新结构的必装排第一）');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 
     // 第 5 步 5a：控制台里选别的卡（这时当前聊天用的是「原卡.png」；假酒馆里几张卡的名字都叫「无变量卡」，按头像文件名认）
@@ -4723,19 +4733,27 @@ await test('战斗向：作者参数——战斗只写新加的四类；状态�
 
 await test('战斗向：结构真跑一遍；每个版块的签名、模板都和结构对上；战斗的字段空着不出现（本机有 Zod 时）', async () => {
   if (!zodLib) return;
+  const sortKeys = v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])])) : v);
   for (const [id, withRules] of [['必装', true], ['战斗向', false], ['战斗向', true], ['生活向', false], ['生活向', true]]) {
     const files = await readSections(id);
     const ids = mvu.sectionsInUse(mvu.MVU_PRESETS[id], withRules);
     checkSignatures(files, ids);
     const parts = mvu.assembleSections(id, files, { withRules });
     const S = runSections(parts.schema);
-    eq(S.parse(parts.initVar), parts.initVar, `${id}${withRules ? '（带通用规则）' : ''}：初始变量通过校验且原样不变`);
+    // 顺序不论：战斗的初始变量带主角的属性、资源，通用规则带等级，拼起来的先后和结构里的不一样（MVU 读初始变量时照结构排）
+    eq(sortKeys(S.parse(parts.initVar)), sortKeys(parts.initVar), `${id}${withRules ? '（带通用规则）' : ''}：初始变量通过校验且原样不变`);
   }
   const files = await readSections('战斗向');
   const reg = registryOf(files, ['核心', '基础', '战斗', '通用规则']);
   eq(reg.主角.filter(k => ['等级', '属性', '经验', '属性点'].includes(k)), ['等级', '属性', '经验', '属性点'], '战斗、通用规则都写了等级、属性：只有一份，位置照战斗的');
   const S = runSections(mvu.assembleSections('战斗向', files, { withRules: true }).schema);
-  eq(Object.keys(S.parse({ 角色: { c: {} } }).角色.c), ['名称', '公开名号', '归属', '私人称呼', '活跃', '身份', '与主角关系', '好感', '外貌', '性格', '状态', '所在地', '装扮'], '战斗字段空着时角色和必装一样，不多出空栏');
+  const blankRole = S.parse({ 角色: { c: {} } }).角色.c;
+  eq(Object.keys(blankRole), ['名称', '公开名号', '归属', '私人称呼', '活跃', '身份', '与主角关系', '好感', '外貌', '性格', '状态', '所在地', '装扮', '属性', '资源'], '战斗字段空着时角色只多出常驻的属性、资源，别的空栏不出现');
+  eq([blankRole.属性, blankRole.资源], [{ 力量: 10, 敏捷: 10, 体质: 10, 精神: 10, 魅力: 10 }, { 生命: { 当前: 100, 上限: 100 }, 能量: { 当前: 50, 上限: 50 } }], '新角色没写属性、资源时带默认值（第 26 条驾驶员定）');
+  const p = S.parse({ 主角: { 属性: {}, 资源: { 生命: { 当前: 80, 上限: 100 }, 灵力: { 当前: 60, 上限: 60 } } } }).主角;
+  eq([p.属性.力量, Object.keys(p.资源)], [10, ['生命', '灵力']], '写成空的回到默认；照卡改名整栏换掉的就照卡的');
+  const lifeOnly = runSections(mvu.assembleSections('生活向', await readSections('生活向'), { withRules: true }).schema).parse({}).主角;
+  ok(!('属性' in lifeOnly) && !('资源' in lifeOnly), '没装战斗时（生活向 + 通用规则）属性仍是可选、空着不出现，也没有资源');
   const tpls = [...files.sections.find(s => s.id === '战斗').rules.replace(/\r/g, '').matchAll(/^\{"op": "insert", "path": "\/([^/]+)\/新#1", "value": (\{.*\})\}$/gm)].map(m => [m[1], JSON.parse(m[2])]);
   eq(tpls.map(t => t[0]), ['状态效果'], '战斗规则里的模板');
   for (const [name, value] of tpls) eq(Object.keys(S.parse({ [name]: { x00001: value } })[name].x00001), Object.keys(value), `「${name}」的模板照写出来一项不多一项不少`);
@@ -4760,7 +4778,8 @@ await test('战斗向：结构真跑一遍；每个版块的签名、模板都�
     物品: { i: { 名称: '剑', 已装备: false, 载量: { 当前: 0, 上限: 0, 单位: '' }, 防御加成: {} } },
     主角: { 名称: '陆远', 属性点: 0, 资源: { 生命: { 当前: 0, 上限: 30 } } },
   });
-  eq(Object.keys(e.角色.c).filter(k => ['附属', '当前形态', '特质', '资源', '属性'].includes(k)), ['属性'], '角色：空的附属、当前形态、特质、全零的资源去掉，有数的属性留着');
+  eq(Object.keys(e.角色.c).filter(k => ['附属', '当前形态', '特质', '资源', '属性'].includes(k)), ['属性', '资源'], '角色：空的附属、当前形态、特质去掉；属性、资源常驻');
+  eq([e.角色.c.属性, e.角色.c.资源.生命], [{ 力量: 12 }, { 当前: 100, 上限: 100 }], '有数的属性照留；全零占位的资源回到默认值');
   ok(!('构成' in e.群组.g) && !('附属' in e.群组.g), '群组：空的构成、全空的附属去掉');
   eq([e.物品.i.已装备, '载量' in e.物品.i, '防御加成' in e.物品.i], [false, false, false], '物品：已装备 false 留着，全零的载量、空的防御加成去掉');
   eq([e.主角.属性点, e.主角.资源], [0, { 生命: { 当前: 0, 上限: 30 } }], '主角：属性点 0 留着（以后要 delta），生命打到 0 但上限还在的照留');
@@ -4875,6 +4894,47 @@ await test('生活向：传闻是按需型——被提到的留着，没人提�
   h.turn(3, [], () => {});
   h.turn(4, [], () => {}, true);
   ok(!('rumor00001' in h.stat.传闻) && core.getArchived(h.saved, '传闻', 'rumor00001'), '没人提了：存档、移出');
+});
+
+// ───────── 第 26 条：全面向（必装 + 特质 + 战斗 + 生活，默认带通用规则） ─────────
+await test('全面向：战斗、生活一起拼——各块字段都在、能源只有一份、特质只有一份、玩法规则六条都带', async () => {
+  const files = await readSections('全面向');
+  eq(files.sections.map(s => s.id), ['核心', '基础', '特质', '战斗', '生活', '通用规则'], '核心、基础、特质、战斗、生活，加上可选的通用规则');
+  const parts = mvu.assembleSections('全面向', files, { withRules: true });
+  checkSyntax(parts.schema, 'full26');
+  eq(Object.keys(parts.initVar), ['当前场景', '世界', '世界法则', '主角', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词', '特质', '状态效果', '效果', '形态', '传闻', '记事'], '初始变量：特质、战斗的三类、传闻依次接在后面，记事在最后');
+  eq(Object.keys(parts.initVar.当前场景), ['当前世界', '时间', '当前地点', '天气', '环境', '战斗中', '回合', '战况', '我方', '敌方', '温度', '经过天数', '世界现状'], '当前场景：战斗、生活的几栏都合进来');
+  eq(status.checkLayout(parts.panel), [], '拼出来的面板合格');
+  eq(parts.panel.sections.map(s => s.path).filter((p, i, a) => a.indexOf(p) !== i), [], '面板里同一块不出现两次');
+  eq(parts.panel.sections.find(s => s.path === '角色').subFields, ['身份', '所在地', '等级', '立场', '同行状态', '心情'], '角色卡片：战斗、生活补的副字段都在');
+  for (const s of parts.panel.sections) ok(status.getPath(parts.initVar, s.path) !== undefined, `面板里的「${s.path}」在初始变量里`);
+  const built = mvu.buildMvuComponents('全面向', files, { parseYaml: kitParse, withRules: true });
+  eq(built.components.entries.map(e => e.comment).filter(n => n.includes('通用规则·')).map(n => n.split('·')[1]), ['检定', '技能成长', '升级', '战斗回合', '受伤与消耗', '生理变化'], '勾上通用规则：六条玩法规则都带');
+  const c = core.normalizeConfig(built.adapterConfig);
+  eq(c.errors, [], '作者参数配置检查通过（特质、能源两个版块都用，不冲突）');
+  eq(['状态效果', '特质', '传闻'].map(k => c.config.collections.filter(x => x.id === k).length), [1, 1, 1], '状态效果、特质、传闻各一份');
+  ok(mvu.presetHasRules(mvu.MVU_PRESETS.全面向) && built.notes.some(n => n.includes('生理变化')), '有「附带通用规则」，说明里列出带了哪几条');
+  ok(mvu.MVU_PRESETS.全面向.note.includes('额外模型'), '说明里写明代价、建议额外模型');
+  if (!zodLib) return;
+  // 键的先后不比：主角的等级在结构里跟着战斗的栏目，初始变量里是通用规则后加的；MVU 按结构的顺序存，结果一样
+  const sorted = v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v);
+  for (const withRules of [false, true]) {
+    const ids = mvu.sectionsInUse(mvu.MVU_PRESETS.全面向, withRules);
+    checkSignatures(files, ids);
+    const p = mvu.assembleSections('全面向', files, { withRules });
+    eq(sorted(runSections(p.schema).parse(p.initVar)), sorted(p.initVar), `全面向${withRules ? '（带通用规则）' : ''}：初始变量通过校验且内容不变`);
+  }
+  const reg = registryOf(files, ['核心', '基础', '特质', '战斗', '生活', '通用规则']);
+  eq(reg.载具.filter(k => k === '能源').length, 1, '载具的能源战斗、生活都写，只有一份');
+  const S = runSections(parts.schema);
+  const v = S.parse({
+    角色: { c: { 名称: '老兵', 资源: { 生命: { 当前: 20, 上限: 40 } }, 生理: { 饱腹: 15 }, 士气: '动摇', 心情: '烦躁', 装扮: { 上装: '破夹克' } } },
+    载具: { v: { 名称: '皮卡', 能源: { 当前: '12', 上限: 60 }, 完整度: { 当前: 70, 上限: 100 }, 座位: 4 } },
+    状态效果: { b: { 名称: '饥饿', 归属: ['c'], 层数: 1, 倾向: '减益' } },
+  });
+  eq([v.角色.c.资源.生命.当前, v.角色.c.生理.饱腹, v.角色.c.士气, v.角色.c.心情], [20, 15, '动摇', '烦躁'], '角色：战斗的资源、士气和生活的生理、心情同时在');
+  eq([v.载具.v.能源, v.载具.v.完整度.当前, v.载具.v.座位], [{ 当前: 12, 上限: 60 }, 70, 4], '载具：能源、完整度、座位都收');
+  eq(v.状态效果.b.活跃, true, '饥饿记成状态效果');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

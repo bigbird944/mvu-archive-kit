@@ -130,6 +130,7 @@ export function createRuntime(host) {
   let store = null;
   let prompted = false;
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
+  let readBack = []; // 这一轮「指令解析完」时整份读回的对象：更新结束时不再迟到补齐（不然同一轮删掉的栏会被补回来）
   let staleFloor = -1; // 哪一层的回复里写了变量更新、变量却没变（没有就是 -1）；之后有一层正常更新了、或者这一层被重来，就清掉
   let aligned = null; // 打开这段聊天时回退掉的那一段 { from, to }（已知问题 11）；没有就是 null
   let pendingDelete = null; // 攒着还没对齐的删楼：删完以后的楼层数（已知问题 12）；没有就是 null
@@ -275,6 +276,7 @@ export function createRuntime(host) {
      */
     onCommandParsed(variables, commands, text) {
       flushDeleted();
+      readBack = [];
       processing = guard('认楼层时出错', () => locateFloor(text));
       if (processing && processing.old) { skipOld(processing.floor); return { skipped: true, floor: processing.floor }; }
       return guard('读回存档时出错', () => {
@@ -291,6 +293,7 @@ export function createRuntime(host) {
         if (!paths.length) return { restored: 0, assigned: ids.assigned.length };
         const ref = core.resolveReferences({ store: getStore(), config, variables: stat, paths });
         core.applyRestores(stat, ref.restore);
+        readBack = ref.restore.map(r => ({ collection: r.collection, key: r.key }));
         last.restored = ref.restore.length;
         if (ref.restore.length) host.log('info', `读回了 ${ref.restore.length} 个存档对象`);
         return { restored: ref.restore.length, assigned: ids.assigned.length };
@@ -307,6 +310,8 @@ export function createRuntime(host) {
       // 前面「指令解析完」认出 MVU 在重跑旧楼层：不存档，只清空投递口。其余情形认出来的都是最后一层，这里照旧取最后一层
       const at = processing;
       processing = null;
+      const rb = readBack;
+      readBack = [];
       if (at && at.old) {
         guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
         return { skipped: true, floor: at.floor };
@@ -327,7 +332,7 @@ export function createRuntime(host) {
         const stale = inspectUpdate(reply, config.repair && config.repair.thinkTags).armed && JSON.stringify(prev) === JSON.stringify(stat);
         if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
         const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
-        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig });
+        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb });
         // 这一层第一次出现的对象建具名图鉴（在移出之前看：变量里还是完整的样子）
         const dx = dexOnUpdate({ store: s, config, stat, floor, card: getCard() });
         if (dx.cardChanged) saveCard();
@@ -541,6 +546,7 @@ export function createRuntime(host) {
       card = null;
       Object.assign(last, blank());
       touched = [];
+      readBack = [];
       staleFloor = -1;
       aligned = null;
       dropPendingDelete();

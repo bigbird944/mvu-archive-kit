@@ -709,10 +709,13 @@ function collectOwned(config, lookup, rootKey) {
  * - 投递口（集合的 inbox）：里面的对象存档后立刻移出
  * @param isUser  正在处理的是不是用户发出的那一层；config.sweep 为 user 时，只在这种楼层移出离场的对象
  * @param sig     这一层消息的标识（外壳给，例如发送时间）；记下来，删了中间楼层时用来认出删的是哪几层
+ * @param readBack 这一轮在「指令解析完」时已经整份读回的对象（[{ collection, key }]）：不再做迟到读回的补齐，
+ *                 否则模型同一轮删掉的栏会被存档补回来（第 26 条实机发现）
  * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean, mirrored: number }}
  */
-export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '' }) {
+export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '', readBack = [] }) {
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
+  const readSet = new Set((Array.isArray(readBack) ? readBack : []).filter(r => r && r.collection && r.key).map(r => `${r.collection}\u0000${r.key}`));
   repairStore(store);
   rollback(store, floor);
   if (typeof sig === 'string' && sig) store.floorSigs[floor] = sig;
@@ -762,7 +765,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
       }
       const wanted = stub || (!(key in bItems) && snap && config.lateRestore !== 'off'
         && (config.lateRestore === 'all' || snap.reason === 'absent' || snap.reason === 'overflow' || snap.reason === 'ondemand'));
-      if (wanted && snap && isObj(item) && isObj(snap.data)) {
+      if (wanted && snap && isObj(item) && isObj(snap.data) && !readSet.has(`${col.id}\u0000${key}`)) {
         const merged = clone(item);
         if (fillMissing(merged, snap.data)) {
           item = merged;
