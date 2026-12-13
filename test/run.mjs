@@ -1232,8 +1232,10 @@ await test('MVU 预设：清单里只有四类版块预设（第 27 条拿掉旧
   msg = '';
   try { mvu.buildMvuComponents('不存在', {}); } catch (e) { msg = e.message; }
   ok(msg.includes('不认识'), '不认识的预设');
-  ok(!existsSync(plugin('适配配置示例')) && !existsSync(plugin('预设/简易')) && !existsSync(plugin('参考规范/MVU骨架.zod.js')), '旧文件不在插件目录里了（挪进 _旧资料_待删/）');
-  ok(readFileSync(plugin('_旧资料_待删/勿读.md'), 'utf8').includes('插件不读'), '备份文件夹有「勿读」标记');
+  ok(!existsSync(plugin('适配配置示例')) && !existsSync(plugin('预设/简易')) && !existsSync(plugin('参考规范/MVU骨架.zod.js')), '旧文件不在插件目录里了（v0.9.0 起只在开发者本地的归档）');
+  ok(readFileSync(plugin('.gitignore'), 'utf8').split(/\r?\n/).includes('归档/'), '开发归档、备份不进仓库（.gitignore 里有 归档/）');
+  // v0.9 发布：扩展页抽屉里下载的两份给卡作者的文档在插件目录里
+  for (const f of ['文档/接口列表.md', '文档/用存档插件制卡.md']) ok(existsSync(plugin(f)) && readFileSync(plugin(f), 'utf8').includes('v0.9.0'), `${f} 在、写着 v0.9.0`);
 });
 
 // 小手机系两套结构里照搬的那一段，以及在本机有 Zod 时把结构真跑起来
@@ -1451,7 +1453,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     await settle();
     const con = find(`${host.EXTENSION_ID}-console`);
     ok(con && con.className.includes('inline-drawer'), '抽屉放进了酒馆的扩展设置区');
-    eq(all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent), ['重新检查', '更新', '刷新页面', '打开控制台', '打开资料库'], '抽屉只做入口：版本与更新、打开控制台、打开资料库');
+    eq(all(con).filter(n => n.attrs.role === 'button').map(n => n.textContent), ['重新检查', '更新', '刷新页面', '打开控制台', '打开资料库', '下载：用存档插件制卡', '下载：接口列表'], '抽屉只做入口：版本与更新、打开控制台、打开资料库；外加两份给卡作者的文档下载');
     ok(all(con).some(n => String(n.textContent).startsWith('当前角色卡「无变量卡」：变量面板开，自动存档开')), '抽屉里一行状态');
     eq(all(body).filter(n => n.tag === 'dialog').length, 0, '控制台页面要点了才建');
     all(con).find(n => n.attrs.role === 'button' && n.textContent === '打开控制台').listeners.click();
@@ -1471,7 +1473,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const texts = () => [...all(con), ...all(pg)].map(n => String(n.textContent)).filter(Boolean);
     const checkOf = text => all(pg).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
     ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「必装（测试中）」')), '显示当前角色卡和检查结果（预设用给人看的名字，和安装下拉框一致）');
-    ok(texts().some(t => t.includes('当前版本 0.8.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
+    ok(texts().some(t => t.includes('当前版本 0.9.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     let wand = find(`${host.EXTENSION_ID}-wand`);
@@ -1706,7 +1708,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的，第五个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；后面是字段分层、模型接口、向量化的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
+    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（前三个在抽屉里：更新、入口、给卡作者的文档；第五个是原生卡适配那块的，第六个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；后面是字段分层、模型接口、向量化的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
     ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|') === '必装（测试中）|战斗向（测试中）|生活向（测试中）|全面向（测试中）', '安装列表里只有四类预设，必装排第一（第 27 条拿掉了旧预设）');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 

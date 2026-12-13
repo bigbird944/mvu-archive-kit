@@ -168,7 +168,7 @@ async function refreshState() {
   if (found) noteKit(await syncKit(found, state.stat), found.id);
   const profile = state.cardId ? settings.resolveProfile(profiles(), state.cardId, state.card).profile : null;
   state.profile = profile;
-  state.panel = settings.resolveStatusPanel(profile, state.inspection);
+  state.panel = settings.resolveStatusPanel(profile, state.inspection, { labelOf: presetLabel });
   state.archive = settings.resolveArchive(profile);
   cfgCache = null; // 角色数据可能刚补全，让自动存档重新取一次配置
   state.layout = state.panel.enabled ? await panelLayout() : null;
@@ -195,7 +195,7 @@ async function refreshView() {
   const inspection = found ? inspectCard(found.card) : null;
   Object.assign(view, {
     cardId: found ? found.id : '', card: found ? found.card : null, inspection, bare: found ? inspectCard(removeInjection(found.card)) : null,
-    profile, panel: settings.resolveStatusPanel(profile, inspection), archive: settings.resolveArchive(profile), current: false,
+    profile, panel: settings.resolveStatusPanel(profile, inspection, { labelOf: presetLabel }), archive: settings.resolveArchive(profile), current: false,
   });
 }
 
@@ -863,6 +863,8 @@ function check(text, onChange) {
   label.append(input, el('span', '', text));
   return { label, input };
 }
+/** 扩展页抽屉里能下载的文档：[按钮文字, 文档/ 下的文件名] */
+const CREATOR_DOCS = [['下载：用存档插件制卡', '用存档插件制卡.md'], ['下载：接口列表', '接口列表.md']];
 /** 扩展页里的抽屉：只做入口——版本与更新、一行状态、「打开控制台」 */
 function buildDrawer() {
   const drawer = el('div', 'inline-drawer mvk-console');
@@ -914,7 +916,18 @@ function buildDrawer() {
   ui.drawerDupes.addEventListener('click', ev => { ev.preventDefault(); openLibrary('dupes'); });
   entry.append(ui.drawerStatus, ui.drawerDupes, row, entries, help(['控制台管设置和卡（装预设、撤回、备份、按卡和所有卡的设置）；资料库看当前聊天的变量面板、存档、图鉴、备份。这里的两个按钮一直在。魔法棒菜单和悬浮球是另外的入口，不用的可以关掉。',
     '还可以：聊天框里输入 /mvk（也可以写进快速回复 QR 的按钮）；酒馆助手脚本里 eventEmit(\'mvu_archive_kit_open\')。/mvk 后面写「资料库」「存档」「图鉴」「面板」打开资料库的那一页，写「卡设置」「默认设置」「模型接口」这些打开控制台的那一页。']));
-  body.append(ver, entry);
+  // 给卡作者的两份文档（v0.9 发布前）：读插件自带的文件，交给浏览器下载
+  const docs = el('div', 'mvk-con-sec');
+  docs.append(el('div', 'mvk-con-h2', '给卡作者的文档'));
+  const docRow = el('div', 'mvk-con-row');
+  for (const [label, file] of CREATOR_DOCS) {
+    docRow.append(button(label, async () => {
+      saveFile(`MVU变量库管理插件-${file}`, await io.readFile(`文档/${file}`), 'text/markdown;charset=utf-8');
+      toast('success', `已下载《${file.replace(/.md$/, '')}》。`);
+    }));
+  }
+  docs.append(docRow, help(['「用存档插件制卡」讲怎么做一张配合插件用的卡（选哪条路、变量怎么设计、作者参数和更新规则怎么写、怎么测、怎么分享）；「接口列表」列读取口 MvuArchive、[mvu_kit] 作者参数、适配配置字段、提示词里的标签、命名约定。都是 Markdown 文字文件，GitHub 仓库的「文档」文件夹里也有。']));
+  body.append(ver, entry, docs);
   drawer.append(head, body);
   return drawer;
 }
@@ -1678,8 +1691,8 @@ async function confirmBox(lines) {
 function showResult(title, notes) {
   ui.result.replaceChildren(el('div', 'mvk-con-h', title), ...notes.map(t => el('div', 'mvk-con-line', `· ${t}`)));
 }
-function saveFile(name, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+function saveFile(name, text, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const a = el('a');
   a.href = url;
   a.download = name;

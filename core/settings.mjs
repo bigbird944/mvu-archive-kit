@@ -171,13 +171,14 @@ function writeSetting(config, key, value) {
  * @param profile     这张卡的设置（可为空）
  * @param inspection  cardkit.inspectCard 的结果（可为空）
  * @param pendingPreset  正在安装、还没写进卡里的预设名（安装向导里用）
+ * @param labelOf       预设编号 → 给人看的名字（外壳传 presetLabel：旧预设写「基础（旧）」）；不给就照写编号
  * @returns {{ enabled: boolean, source: 'user'|'default', defaultValue: boolean, reason: string }}
  */
-export function resolveStatusPanel(profile, inspection, { pendingPreset = '' } = {}) {
+export function resolveStatusPanel(profile, inspection, { pendingPreset = '', labelOf = x => x } = {}) {
   const preset = pendingPreset || (inspection && inspection.installed && inspection.installed.mvuPreset) || '';
   let defaultValue = false;
   let reason = '这张卡没有 MVU 变量，没有内容可以显示。';
-  if (preset) { defaultValue = true; reason = `这张卡用的是本插件自带的预设「${preset}」，预设不带状态栏，所以默认打开。`; }
+  if (preset) { defaultValue = true; reason = `这张卡用的是本插件自带的预设「${labelOf(preset)}」，预设不带状态栏，所以默认打开。`; }
   else if (inspection && inspection.hasMvu) reason = '这张卡自己带有 MVU 变量结构，通常也有自己的状态栏，所以默认关闭，免得重复或冲突。';
   const chosen = readSetting(profile && profile.config, 'statusPanel');
   if (typeof chosen === 'boolean') return { enabled: chosen, source: 'user', defaultValue, reason: chosen === defaultValue ? reason : `你手动${chosen ? '打开' : '关闭'}了它。${reason}` };
