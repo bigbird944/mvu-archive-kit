@@ -364,7 +364,8 @@ function describeArchiveStatus() {
   if (s.error) return `最近一次出错：${s.error}`;
   // 打开这段聊天时回退掉的那一段（已知问题 11：分支、检查点把仓库连后面楼层的存档一起抄过来）
   const alignNote = s.aligned ? ` 打开这段聊天时，存档记到了第 ${s.aligned.to} 层、聊天只有 ${s.aligned.from} 层（多半是从别的聊天分出来的），已把多出来的第 ${s.aligned.from}–${s.aligned.to} 层回退掉。` : '';
-  if (s.floor < 0) return `这段聊天里还没有处理过变量更新。${alignNote}`;
+  // 状态只记这次打开页面以后的（刷新后清零），所以写「这次打开页面后」：12-13 实机刷新后显示「还没有处理过」，可这段聊天其实更新过
+  if (s.floor < 0) return `这次打开页面后，这段聊天里还没有处理过变量更新。${alignNote}`;
   const parts = [`更新存档 ${s.mirrored} 个`, `移出 ${s.evicted} 个`, `读回 ${s.restored} 个`];
   const n = runtime.notes();
   if (n) parts.push(`记事：摘要 ${n.summaries} 条（${n.unmerged} 条没合并）、总结 ${n.digests} 条、大总结 ${n.events} 条、未了结 ${n.open} 条`);
@@ -1593,7 +1594,7 @@ function renderConsole() {
       for (const b of broken.slice(-10)) row.append(button(`补写第 ${b.floor} 层`, () => doRepairFloor(b.floor)));
       ui.repairMid.append(row);
       if (broken.length > 10) ui.repairMid.append(el('div', 'mvk-con-note', `只列了最近的 10 层，更早的还有 ${broken.length - 10} 层。`));
-      ui.repairMid.append(el('div', 'mvk-con-note', '补写中间楼层：模型只看到那一层为止的聊天；补好后把这一层的变化重演到最后一层（中间各层的变量、存档不改写）。MVU 的「自动清理旧变量」清掉了那一层之前的变量时，只能修文字。'));
+      ui.repairMid.append(el('div', 'mvk-con-note', '补写中间楼层：模型只看到那一层为止的聊天；补好后把这一层的变化重演到最后一层（中间各层的变量、存档不改写）。MVU 的「自动清理变量」清掉了那一层之前的变量时，只能修文字。'));
     }
   }
   // 字段分层：这张卡开着自动存档、有集合时才出现
@@ -2201,7 +2202,9 @@ function phoneAppDef() {
     id: PHONE_APP_ID, name: '资料库', icon: 'archive', color: '#8a6d3b', pluginId: EXTENSION_ID, order: 90, pinToHome: true,
     // 这张卡开了存档才出现（UP 附加装好、或者别的方式给它配了存档）
     shouldShow: () => !!archiveConfig(),
-    view: () => '<div class="mvk-phone-app" data-mvk-phone=""><div class="mvk-con-note">正在读存档…</div></div>',
+    // is-camp-studio：UniPhone 给自己的创意工坊留的口子。它有一条「#is-phone-root 里所有元素 margin、padding 清零」的规则（带 ID，比插件的样式优先），
+    // 只跳过带这个类的元素；不带的话手机里的资料库页签、列表全挤在一起（12-13 实机：UniPhone v1.2.5）
+    view: () => '<div class="mvk-phone-app is-camp-studio" data-mvk-phone=""><div class="mvk-con-note">正在读存档…</div></div>',
     mounted: (_c, root) => {
       const box = root && root.querySelector ? root.querySelector('[data-mvk-phone]') : null;
       if (!box) return;

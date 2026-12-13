@@ -1234,6 +1234,7 @@ await test('MVU 预设：清单里只有四类版块预设（第 27 条拿掉旧
   ok(msg.includes('不认识'), '不认识的预设');
   ok(!existsSync(plugin('适配配置示例')) && !existsSync(plugin('预设/简易')) && !existsSync(plugin('参考规范/MVU骨架.zod.js')), '旧文件不在插件目录里了（v0.9.0 起只在开发者本地的归档）');
   ok(readFileSync(plugin('.gitignore'), 'utf8').split(/\r?\n/).includes('归档/'), '开发归档、备份不进仓库（.gitignore 里有 归档/）');
+  ok(/class="mvk-phone-app is-camp-studio"/.test(readFileSync(plugin('index.js'), 'utf8')), '手机资料库 APP 带 is-camp-studio（躲开 UniPhone 清零 margin、padding 的规则）');
   // v0.9 发布：扩展页抽屉里下载的两份给卡作者的文档在插件目录里
   for (const f of ['文档/接口列表.md', '文档/用存档插件制卡.md']) ok(existsSync(plugin(f)) && readFileSync(plugin(f), 'utf8').includes('v0.9.0'), `${f} 在、写着 v0.9.0`);
 });

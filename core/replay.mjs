@@ -52,7 +52,7 @@ export function replayStats(start, steps) {
 
 /**
  * 要重演的楼层够不够：第 N 层之前要有一层带变量（起点），第 N 层之后带变量的楼层都要连得上。
- * MVU 的「自动清理旧变量」会删掉旧楼层的变量：起点被删了就没法重演。
+ * MVU 的「自动清理变量」会删掉旧楼层的变量：起点被删了就没法重演。
  * @param floors  [{ floor, has }]：第 0 层到最后一层，每层有没有变量（stat_data）
  * @param n       补写的那一层
  * @returns {{ ok, from?, steps?: number[], reason? }}  from = 起点楼层；steps = 第 N 层之后要叠的楼层（有变量的）
@@ -63,7 +63,7 @@ export function planReplay(floors, n) {
   if (!Number.isInteger(n) || n < 1 || n >= last) return { ok: false, reason: '只有中间楼层（不是最后一层、也不是开场白）才要重演' };
   let from = -1;
   for (let i = n - 1; i >= 0; i--) if (list[i] && list[i].has) { from = i; break; }
-  if (from < 0) return { ok: false, reason: `第 ${n} 层之前的楼层都没有变量（可能被 MVU 的「自动清理旧变量」清掉了），没法从这里重演` };
+  if (from < 0) return { ok: false, reason: `第 ${n} 层之前的楼层都没有变量（可能被 MVU 的「自动清理变量」清掉了），没法从这里重演` };
   // 起点和第 N 层之间不该有带变量的楼层（有的话起点就是它）；第 N 层之后：第一个有变量的楼层之后不能再有缺口
   const after = [];
   for (let i = n; i <= last; i++) if (list[i] && list[i].has) after.push(i);
