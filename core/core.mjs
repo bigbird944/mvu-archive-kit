@@ -6,7 +6,7 @@ import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry,
 export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 
-export const CORE_VERSION = '0.4.0';
+export const CORE_VERSION = '0.8.0';
 
 export const DEFAULTS = Object.freeze({
   checkpointEvery: 20, // 存档轨迹：只记改动的节点攒满几个就存一份整份（重算时最多往后叠这么多步）

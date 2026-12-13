@@ -4,7 +4,7 @@
 // 卡片结构依据：ST-UniPhone 提交 54bf570 的注入代码（data.character_book.entries、
 // data.extensions.regex_scripts、data.extensions.tavern_helper.scripts）。未在真实酒馆验证。
 
-export const KIT_VERSION = '0.4.0';
+export const KIT_VERSION = '0.8.0';
 export const META_KEY = 'mvk_archive';      // 写在 card.data.extensions 下的安装记录
 export const ID_PREFIX = 'mvk-';            // 本插件加进卡里的脚本、正则的编号前缀
 export const ENTRY_MARK = 'mvk_module';     // 本插件加进卡里的世界书条目的标记（在条目的 extensions 里）

@@ -1469,7 +1469,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const texts = () => [...all(con), ...all(pg)].map(n => String(n.textContent)).filter(Boolean);
     const checkOf = text => all(pg).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
     ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「必装（测试中）」')), '显示当前角色卡和检查结果（预设用给人看的名字，和安装下拉框一致）');
-    ok(texts().some(t => t.includes('当前版本 0.4.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
+    ok(texts().some(t => t.includes('当前版本 0.8.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     let wand = find(`${host.EXTENSION_ID}-wand`);

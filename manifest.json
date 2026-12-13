@@ -4,7 +4,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "血色凤凰",
-  "version": "0.4.0",
+  "version": "0.8.0",
   "homePage": "https://github.com/bigbird944/mvu-archive-kit",
   "auto_update": false,
   "minimum_client_version": "1.18.0",
