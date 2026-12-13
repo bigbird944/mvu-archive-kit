@@ -3,16 +3,18 @@
 //   1. 适配配置：告诉插件这张卡的变量里哪些是对象集合（人物、物品……）。可以让模型照变量的结构轮廓写一份（§7，发结构轮廓、不发剧情），
 //      也可以手改 JSON；核对用这段聊天最新的变量，确认了才保存（只存进扩展设置里这张卡的设置，不改卡）。
 //   2. 核心记事三选一：①停用原卡的总结字段（插件找出像摘要、总结的字段和写到它们的世界书条目，列给用户手动改）；
-//      ②只用原卡的变量结构（不推荐：存档、图鉴能用，没有核心记事，调用不稳定）；③用智能助手改结构（还没做）。
+//      ②只用原卡的变量结构（不推荐：存档、图鉴能用，没有核心记事，调用不稳定）；③用智能助手改结构（第 14 条，§9.25.25）：
+//      模型照原来的结构脚本改一份（加核心记事，可选给几组对象加「活跃」），插件核对、给你看，你确认后复制一份副本装上。
 //      选择存在扩展设置的 native[头像文件名].choice。选②时适配配置里不带记事（notes）。
 // 这里不碰酒馆：数据和保存都经 deps（index.js）走。所有内容用 textContent 写。
 import { buildAdapterMessages, parseAdapterReply, validateConfig, extractJson } from '../core/assistant.mjs';
 import { guessNoteFields } from '../core/cardkit.mjs';
+import { findSchemaScripts, activeCandidates, buildReworkAsk, parseReworkReply, checkRework } from '../core/rework.mjs';
 
 export const NATIVE_CHOICES = Object.freeze({
-  disable: { label: '① 停用原卡的总结字段', note: '插件按字段名找出原卡里像摘要、总结的字段，以及世界书里写到它们的条目，列在下面，由你手动改、删（改世界书里的更新规则）。插件的核心记事要等③做好后才能装进原生卡（原卡的变量结构会丢掉它不认识的字段）；不懂怎么改的，建议等③。' },
+  disable: { label: '① 停用原卡的总结字段', note: '插件按字段名找出原卡里像摘要、总结的字段，以及世界书里写到它们的条目，列在下面，由你手动改、删（改世界书里的更新规则）。这一项不装插件的核心记事（原卡的变量结构会丢掉它不认识的字段）；要装核心记事请选③。' },
   structure: { label: '② 只用原卡的变量结构（不推荐）', note: '存档和图鉴能用，但没有核心记事（摘要、总结、大总结、未了结），提到旧事时调用不稳定。' },
-  assistant: { label: '③ 用智能助手改成适配的结构（还没做）', note: '备份原卡的变量脚本并停用，复制一份后由智能助手改。会花模型接口的额度。还没做。', disabled: true },
+  assistant: { label: '③ 用智能助手改成适配的结构', note: '让模型照原卡的变量结构脚本改一份：原样保留，加上插件的核心记事，可选给几组对象加「活跃」开关。插件核对后给你看，你确认了才复制一份副本装上（原卡不动；副本里原来的脚本停用、留着，撤回时恢复）。会花模型接口的额度。' },
 });
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -71,6 +73,24 @@ export function createNativeBlock(deps) {
   const fieldsBox = el('div', 'mvk-con-list');
   let v = null;
   let busy = false;
+  // ③：改结构
+  const rwBox = el('div', 'mvk-con-sub');
+  const rwLine = el('div', 'mvk-con-line');
+  const rwActive = el('div', 'mvk-con-list');
+  const rwRow = el('div', 'mvk-con-row');
+  const rwResult = el('div', 'mvk-con-result');
+  rwResult.setAttribute('aria-live', 'polite');
+  const rwEditor = el('textarea', 'text_pole mvk-con-json');
+  rwEditor.rows = 16;
+  rwEditor.setAttribute('aria-label', '改好的变量结构脚本');
+  const rwEditRow = el('div', 'mvk-con-row');
+  const rwEditBox = el('div', 'mvk-con-editbox');
+  rwEditBox.append(rwEditor, rwEditRow);
+  rwEditBox.hidden = true;
+  let rwChecks = [];
+  let rwNotes = '';
+  const rwAdd = () => rwChecks.filter(x => x.input.checked).map(x => x.path);
+  const rwOriginal = () => { const list = v && v.card ? findSchemaScripts({ data: v.card.data }) : []; return list[0] || null; };
 
   const show = (title, lines) => result.replaceChildren(el('div', 'mvk-con-h', title), ...lines.map(t => el('div', 'mvk-con-line', `· ${t}`)));
   const openEditor = (cfg, title) => {
@@ -112,6 +132,61 @@ export function createNativeBlock(deps) {
     openEditor(v.config || { name: v.card ? v.card.name : '', collections: [] }, '改下面的 JSON，点「核对」再「保存」。格式见说明。');
   });
   row.append(askBtn, editBtn);
+
+  const showCheck = (title, r, extra = []) => {
+    const lines = [...r.errors.map(t => `· 错误：${t}`), ...r.warnings.map(t => `· 提醒：${t}`)];
+    const nodes = lines.map(t => el('div', 'mvk-con-line', t));
+    if (r.missing && r.missing.length) nodes.push(el('div', 'mvk-con-note', '原脚本里在新脚本找不到的行：'), el('pre', 'mvk-con-pre', r.missing.slice(0, 40).join('\n') + (r.missing.length > 40 ? `\n……共 ${r.missing.length} 行` : '')));
+    rwResult.replaceChildren(el('div', 'mvk-con-h', title), ...nodes, ...extra);
+  };
+  const recheck = () => {
+    const orig = rwOriginal();
+    return checkRework({ original: orig ? String(orig.content || '') : '', code: rwEditor.value, notesBlock: rwNotes, addActive: rwAdd() });
+  };
+  const rwAsk = button('让模型改结构', async () => {
+    if (!v || busy) return;
+    const orig = rwOriginal();
+    if (!orig) { deps.toast('error', '这张卡的脚本库最外层没找到注册变量结构的脚本，插件没法改。'); return; }
+    if (!v.config) { deps.toast('error', '先在上面写好适配配置并保存（③装好后插件靠它给副本存档）。'); return; }
+    const len = String(orig.content || '').length;
+    const yes = await deps.confirm([
+      `让模型（${deps.modelLabel()}）改这张卡的变量结构脚本「${orig.name || orig.id}」？`,
+      `发给模型的是这段脚本（约 ${len} 字）和插件要加的记事定义，不发聊天记录。模型要把整段脚本写回来，回复比发过去的还长；脚本长时请在「模型接口」里把最多回复多少 token 调大（约 ${Math.ceil(len / 1.5) + 1500} 以上）。`,
+      '回来的脚本插件先核对，放进下面的编辑框给你看；你确认了才复制副本装上。会花这个接口的额度。',
+    ]);
+    if (!yes) return;
+    busy = true; rwAsk.textContent = '正在问模型…';
+    let reply = '';
+    let error = '';
+    try {
+      rwNotes = await deps.readNotesBlock();
+      const ask = buildReworkAsk({ cardName: v.card ? v.card.name : '', script: String(orig.content || ''), notesBlock: rwNotes, addActive: rwAdd() });
+      reply = String(await deps.askModel(ask) || '');
+    } catch (e) { error = e && e.message ? e.message : String(e); }
+    busy = false; rwAsk.textContent = '让模型改结构';
+    if (error) { rwResult.replaceChildren(el('div', 'mvk-con-h', '没问成'), el('div', 'mvk-con-line', error)); return; }
+    rwEditor.value = parseReworkReply(reply);
+    rwEditBox.hidden = false;
+    const r = recheck();
+    showCheck(r.ok ? '模型改好了，核对通过（还没装）' : '模型改的有问题（还没装）', r, [el('div', 'mvk-con-note', '可以在编辑框里直接改，改了点「核对」。模型的原话：'), el('pre', 'mvk-con-pre', reply || '（模型什么都没回）')]);
+  });
+  rwRow.append(rwAsk);
+  rwEditRow.append(
+    button('核对', async () => {
+      if (!rwNotes) { try { rwNotes = await deps.readNotesBlock(); } catch { /* 下面会报缺 */ } }
+      const r = recheck();
+      showCheck(r.ok ? '核对通过（还没装）' : '有错误，不能装', r);
+    }),
+    button('复制一份并装上', async () => {
+      if (!v) return;
+      if (!rwNotes) { try { rwNotes = await deps.readNotesBlock(); } catch { /* 下面会报缺 */ } }
+      const r = recheck();
+      if (!r.ok) { showCheck('有错误，不能装', r); return; }
+      const res = await deps.installRework({ cardId: v.cardId, cardName: v.card ? v.card.name : '', code: rwEditor.value, addActive: rwAdd(), warnings: r.warnings });
+      if (res) { rwEditBox.hidden = true; rwResult.replaceChildren(); }
+    }),
+    button('取消', () => { rwEditBox.hidden = true; rwResult.replaceChildren(); }));
+  rwBox.append(rwLine, rwActive, rwRow, rwEditBox, rwResult);
   editRow.append(
     button('核对', () => {
       const r = checkEditor();
@@ -134,10 +209,11 @@ export function createNativeBlock(deps) {
     button('取消', () => { editBox.hidden = true; result.replaceChildren(); }));
   editBox.hidden = true;
 
-  node.append(cfgLine, why, row, editBox, result, el('div', 'mvk-con-h2', '核心记事：三选一'), choiceBox, fieldsBox, help([
+  node.append(cfgLine, why, row, editBox, result, el('div', 'mvk-con-h2', '核心记事：三选一'), choiceBox, fieldsBox, rwBox, help([
     '插件要靠三样东西保证聊了上千楼也能回溯：对象的编号、「在场／活跃」开关、核心记事（摘要、总结、大总结、未了结）。原生卡自己有变量结构，插件不改原卡，所以要先写适配配置，再选核心记事怎么办。',
     '适配配置是一段 JSON：collections 里每一项是一组同类对象（以名字或编号做键），写清 path（在变量里的路径）、nameField（名字字段，键就是名字时留空）、presence（表示离场的字段和取值，没有写 null）。让模型写的时候只发变量的结构轮廓。',
-    '原生卡的 Zod 结构默认会丢掉它不认识的字段，直接往变量里加核心记事会被丢掉，所以核心记事要等③智能助手改结构时一起装；现在①只帮你找出要改的字段和世界书条目。',
+    '原生卡的 Zod 结构默认会丢掉它不认识的字段，直接往变量里加核心记事会被丢掉，所以核心记事要靠③改结构一起装；①只帮你找出要改的字段和世界书条目。',
+    '③的结果在副本上：原卡不动；副本里原来的结构脚本停用、留着，加上改好的脚本、核心记事的初始变量和更新规则（在副本自己的世界书里），适配配置带上记事。不满意就在「给没有 MVU 的卡装上变量结构」那块撤回，原来的脚本恢复启用。装好后开新聊天。',
   ]));
 
   function renderChoice() {
@@ -169,6 +245,28 @@ export function createNativeBlock(deps) {
     for (const f of found) fieldsBox.append(el('div', 'mvk-con-line', `· ${f.path}：像「${f.label}」${mentionText(f.mentionedIn)}`));
     fieldsBox.append(el('div', 'mvk-con-note', '要停用的话：在酒馆的世界书里改、删这些条目里写到这些字段的更新规则；变量结构里的字段要改卡的脚本。插件不替你改原卡。'));
   }
+  function renderRework() {
+    const on = deps.getChoice(v.cardId) === 'assistant';
+    rwBox.hidden = !on;
+    if (!on) return;
+    const orig = rwOriginal();
+    const cands = activeCandidates(v.config);
+    const keep = new Set(rwAdd());
+    rwChecks = cands.map(c => {
+      const label = el('label', 'checkbox_label mvk-con-check');
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = keep.has(c.path);
+      label.append(input, el('span', '', `给「${c.label}」（${c.path}）加「活跃」开关`));
+      return { path: c.path, input, label };
+    });
+    rwActive.replaceChildren(...(cands.length ? [el('div', 'mvk-con-note', '适配配置里这几组对象没有离场字段（离场时不会移出变量）。勾上的，让模型给它们加「活跃」开关：离场写 false，插件在你发下一条消息时把它存档、移出变量。'), ...rwChecks.map(x => x.label)] : []));
+    if (!v.current) rwLine.textContent = '这张卡不是当前聊天用的卡：先切到用它的聊天。';
+    else if (!orig) rwLine.textContent = '这张卡的脚本库最外层没找到注册变量结构（registerMvuSchema）的脚本：插件没法改（放在文件夹里的脚本暂时认不出）。';
+    else if (!v.config) rwLine.textContent = `找到结构脚本「${orig.name || orig.id}」（约 ${String(orig.content || '').length} 字）。先在上面写好适配配置并保存，再让模型改结构。`;
+    else rwLine.textContent = `找到结构脚本「${orig.name || orig.id}」（约 ${String(orig.content || '').length} 字）。让模型改好、核对、确认后，复制一份副本装上。`;
+    rwAsk.hidden = !v.current || !orig || !v.config;
+  }
   function render(next) {
     v = next;
     node.hidden = !v || !v.native;
@@ -179,6 +277,7 @@ export function createNativeBlock(deps) {
     askBtn.hidden = !v.current;
     renderChoice();
     renderFields();
+    renderRework();
   }
   return { node, render };
 }

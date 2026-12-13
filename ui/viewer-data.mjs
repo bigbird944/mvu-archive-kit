@@ -10,6 +10,7 @@ const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
 const text = v => (typeof v === 'string' ? v : '');
 
 const DEX_FIELDS = ['图鉴', '图鉴编号', 'dex'];
+const WHERE_FIELDS = ['所在', '位置', '当前位置', '所在地'];
 /** 查看页里「摘要」这一组的内部 id（不会和集合 id 撞） */
 export const SUMMARY_GROUP = '$摘要';
 
@@ -77,6 +78,7 @@ export function buildViewModel(input) {
         aliases: Array.isArray(entry.aliases) ? entry.aliases.filter(a => typeof a === 'string' && a) : [],
         floor: last.floor,
         reason: last.reason,
+        where: WHERE_FIELDS.map(f => lastData[f]).find(v => typeof v === 'string' && v) || '', // 在哪（重名时给人区分用）
         active: isObj(activeKeys) ? active.has(key) : null, // null = 外壳没告知
         // 时间线，新的在前；changed = 这一层改了哪几项（整份的节点为 null）
         snapshots: timelineOf(entry).filter(n => Number.isInteger(n.floor)).map(n => ({ floor: n.floor, reason: n.reason, changed: n.changed })).reverse(),
@@ -146,8 +148,32 @@ export function buildViewModel(input) {
   const links = Object.create(null);
   for (const [word, c] of cand) if (!c.clash) links[word] = c.target;
 
+  // 正文里点名字（第 18 条，§9.10 方案 B）：名字、别名 → 所有叫这个的对象（重名的都留着，点的时候让人选）；编号 → 唯一的那个
+  const names = new Map();
+  const ids = new Map();
+  const put = (word, t) => {
+    if (typeof word !== 'string' || word.trim().length < 2) return;
+    const list = names.get(word) || [];
+    if (!list.some(x => x.tab === t.tab && x.id === t.id)) list.push(t);
+    names.set(word, list);
+  };
+  for (const g of groups) if (g.id !== SUMMARY_GROUP) for (const it of g.items) {
+    const t = { tab: 'archive', id: it.id, name: it.name, key: it.key, category: g.label, floor: it.floor, aliases: it.aliases, where: it.where || '', reason: it.reason };
+    ids.set(it.key, t);
+    for (const w of [it.name, ...it.aliases]) put(w, t);
+  }
+  for (const d of dexItems) {
+    const t = { tab: 'dex', id: d.id, name: d.name, key: d.id, category: `图鉴 · ${d.category}`, floor: d.floor, aliases: [], where: '', reason: 'dex' };
+    if (!ids.has(d.id)) ids.set(d.id, t);
+    // 存档里已经有叫这个的对象：点名字看存档就够了，图鉴不再列进候选（具名图鉴多半就是它）
+    if ((names.get(d.name) || []).some(x => x.tab === 'archive')) continue;
+    put(d.name, t);
+  }
+
   return {
     links,
+    names,
+    ids,
     archive: { groups, total: groups.reduce((n, g) => n + g.items.length, 0) },
     dex: { items: dexItems, total: dexItems.length },
     backups,

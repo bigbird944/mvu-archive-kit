@@ -468,6 +468,7 @@ export function saveProfile(profiles, cardId, { config, integration, cardName = 
   if (checked.errors.length) return { ok: false, errors: checked.errors };
   profiles.cards[cardId] = { cardName: cardName || (old && old.cardName) || '', integration: mode, config: raw, updatedAt: now };
   if (old && Array.isArray(old.userKeys)) profiles.cards[cardId].userKeys = [...old.userKeys];
+  if (old && isObj(old.fieldLayers)) profiles.cards[cardId].fieldLayers = clone(old.fieldLayers); // 字段分层不跟着配置被冲掉
   return { ok: true, errors: [], profile: clone(profiles.cards[cardId]) };
 }
 
@@ -573,5 +574,34 @@ function findProfile(profiles, cardId, card) {
 /** 当前这张卡实际生效的配置（补全默认值之后的）；没有设置时返回 null */
 export function effectiveConfig(profile) {
   if (!profile || !isObj(profile.config)) return null;
-  return normalizeConfig(profile.config).config;
+  const cfg = normalizeConfig(profile.config).config;
+  // 字段分层（第 11 条）：玩家在控制台里给某个集合设的简要、只写不读，盖在配置上（卡作者参数更新时不会被冲掉）
+  const layers = isObj(profile.fieldLayers) ? profile.fieldLayers : {};
+  for (const c of cfg.collections) {
+    const l = layers[c.path];
+    if (!isObj(l)) continue;
+    if (Array.isArray(l.brief)) { c.briefFields = l.brief.filter(f => typeof f === 'string' && f); c.briefSet = true; } // 玩家设过：空的就是简要一个字段都不带，不再按字段名猜
+    if (Array.isArray(l.hidden)) c.hiddenFields = Array.from(new Set(l.hidden.filter(f => typeof f === 'string' && f)));
+  }
+  return cfg;
+}
+
+/**
+ * 字段分层（第 11 条）：给这张卡的某个集合设「简要」带哪些字段、哪些「只写不读」。layer = null 时去掉（回到卡作者的）。
+ * 这张卡还没保存过设置时，以 base（卡里自带的配置）为底先建一份。
+ */
+export function setFieldLayer(profiles, cardId, path, layer, { base = null, cardName = '', now = '' } = {}) {
+  needId(cardId);
+  repairProfiles(profiles);
+  if (!profiles.cards[cardId]) {
+    const r = saveProfile(profiles, cardId, { config: base || { collections: [] }, cardName, now });
+    if (!r.ok) return r;
+  }
+  const p = profiles.cards[cardId];
+  const all = isObj(p.fieldLayers) ? p.fieldLayers : {};
+  if (layer === null) delete all[path];
+  else all[path] = { brief: (layer.brief || []).slice(), hidden: (layer.hidden || []).slice() };
+  if (Object.keys(all).length) p.fieldLayers = all; else delete p.fieldLayers;
+  p.updatedAt = now;
+  return { ok: true, errors: [] };
 }

@@ -20,6 +20,8 @@ import { inspectCard, planInjection, removeInjection, makeBackup, restoreBackup,
 import { MVU_PRESETS, buildMvuComponents, checkMvuInjection, readPresetFiles } from '../core/mvupreset.mjs';
 import { presetBackup } from '../core/dex.mjs';
 import { inspectUp, readUpAddonFiles, buildUpAddon, ADDON_KEY, UP_ADDON_VERSION } from '../core/upaddon.mjs';
+import { findSchemaScripts, readReworkFiles, extractNotesBlock, checkRework, mergeReworkConfig, buildReworkComponents, REWORK_VERSION, REWORK_SCRIPT_ID, REWORK_SCRIPT_NAME } from '../core/rework.mjs';
+import { parseKitEntries } from '../core/kitentry.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -501,4 +503,82 @@ export async function uninstallUpAddon(io, { avatar } = {}) {
   if (bookNote) notes.push(bookNote);
   notes.push('聊天里已经有的「记事」等变量还在（插件不改聊天记录），不影响 UniPhone。');
   return { target: avatar, targetName: nameOf(check), world, removed, notes };
+}
+
+// ───────── 第 14 条：智能助手改结构（原生 MVU 卡③，规格书 §9.25.25） ─────────
+/**
+ * 给原生 MVU 卡装上模型改好的结构：复制一份副本，副本里原来的结构脚本停用（记下来，撤回时恢复），加上改好的脚本、
+ * 核心记事的初始变量和更新规则（在副本自己的世界书里），适配配置（原生卡写好的那份 + 记事）写进卡里的安装记录。
+ * 撤回、导出、还原都走普通副本的那一套（uninstallPreset 等）。
+ * @param code          模型改好、用户确认过的脚本
+ * @param nativeConfig  这张原生卡在「原生 MVU 卡：适配」里存好的适配配置（原样，不是补全后的）
+ * @param addActive     要加「活跃」开关的集合路径
+ */
+export async function installNativeRework(io, { avatar, code, nativeConfig, addActive = [], now = '' } = {}) {
+  const card = await getCard(io, avatar);
+  if (metaOf(card)) throw new Error('这张卡已经是本插件的副本，不能再改结构。要换就先撤回，再到原卡上做。');
+  if (isObj(card.data.extensions) && isObj(card.data.extensions[ADDON_KEY])) throw new Error('这张卡装着 UP 附加，不能再改结构。');
+  const world = await originalWorld(io, card);
+  const inspection = inspectCard(card, { extraEntries: world.linkedEntries || undefined });
+  if (!inspection.hasMvu) throw new Error('这张卡没有 MVU 变量结构，用不着改结构：直接装一套预设。');
+  const originals = findSchemaScripts(card);
+  if (!originals.length) throw new Error('这张卡的脚本库最外层没找到注册变量结构（registerMvuSchema）的脚本，插件没法改。');
+  const files = await readReworkFiles(io.readFile);
+  const notesBlock = extractNotesBlock(files.coreSchema);
+  const chk = checkRework({ original: str(originals[0].content), code, notesBlock, addActive });
+  if (!chk.ok) throw new Error(`改好的脚本没通过核对：${chk.errors.join('；')}`);
+  if (typeof io.parseYaml !== 'function') throw new Error('读不了作者参数（这一版酒馆没有 YAML 解析）');
+  const kit = parseKitEntries({ entries: [{ comment: '[mvu_kit][存档插件]原生附加', content: files.kit, disable: true }], parse: io.parseYaml, variables: null });
+  if (kit.errors.length || !kit.config) throw new Error(`原生附加的作者参数有问题：${kit.errors.join('；')}`);
+  const adapterConfig = mergeReworkConfig(nativeConfig, kit.config, addActive);
+  const built = buildReworkComponents({ files, code, originals, addActive });
+
+  // 到这里为止没有改过任何东西。下面开始写：先复制
+  const dup = await io.post('/api/characters/duplicate', { avatar_url: avatar });
+  if (!isObj(dup) || !dup.path) throw new Error('复制角色卡失败（酒馆没有返回副本的文件名），什么都没有改。');
+  const target = dup.path;
+  const copy = await getCard(io, target);
+  const summaryMode = inspection.summary.findings.some(f => f.confidence === 'high') ? 'merge' : '';
+  const plan = planInjection(copy, { components: built.components, summaryMode, inspection, adapterConfig, duplicatedFrom: avatar, now, disableScripts: built.disable });
+  const after = plan.card;
+  const ext = after.data.extensions;
+  const worldName = worldNameFor(target);
+  const versionBefore = typeof copy.data.character_version === 'string' ? copy.data.character_version : null;
+  ext[META_KEY].shell = { world: worldName, previousWorld: world.previousWorld, hadWorldKey: world.hadWorldKey, versionBefore,
+    hadBook: isObj(copy.data.character_book), bookName: str(copy.data.character_book && copy.data.character_book.name) };
+  ext[META_KEY].nativeRework = { version: REWORK_VERSION, addActive: addActive.slice(), originals: originals.map(s => str(s.name) || str(s.id)) };
+  if (isObj(after.data.character_book) && !isObj(after.data.character_book.extensions)) after.data.character_book.extensions = {};
+  ext.world = worldName;
+  after.data.character_version = [versionBefore, COPY_LABEL].filter(Boolean).join(' · ');
+  const book = buildWorldEntries(after, world.linkedEntries, []);
+  const backup = makeBackup(copy, { avatar: target, now });
+  backup.data.extensions.world = world.previousWorld;
+  const leftover = `副本「${target}」已经建好但没有写成功，可以在角色列表里直接删掉它；原卡没有被改动。`;
+  try {
+    await putBook(io, worldName, { entries: book.entries });
+    await writeCard(io, target, copy, after);
+  } catch (e) {
+    await deleteOurWorld(io, worldName);
+    throw new Error(`写入失败：${e.message || e}。${leftover}`);
+  }
+  // 读回来核对
+  const back = await getCard(io, target);
+  const m = metaOf(back);
+  const scripts = ((back.data.extensions.tavern_helper || {}).scripts || []);
+  const backWorld = await readWorld(io, worldName);
+  const problems = [];
+  if (!m || !isObj(m.nativeRework)) problems.push('卡里没有读到安装记录');
+  if (!scripts.some(s => s && s.id === REWORK_SCRIPT_ID && s.enabled !== false)) problems.push('新的结构脚本没写上');
+  if (scripts.some(s => s && built.disable.includes(str(s.id) || str(s.name)) && s.enabled !== false)) problems.push('原来的结构脚本没停用');
+  if (str(back.data.extensions.world) !== worldName) problems.push('世界书没有绑上');
+  if (!backWorld || backWorld.filter(isOurWorldEntry).length !== book.ours || backWorld.length !== book.total) problems.push('世界书条目数对不上');
+  if (problems.length) throw new Error(`写完读回来核对不一致：${problems.join('、')}。${leftover}`);
+  const notes = [
+    `原卡没有被改动。改的是复制出来的副本，在角色列表里找「角色版本」一栏带「${COPY_LABEL}」的那张。`,
+    `副本里原来的结构脚本「${originals.map(s => str(s.name) || str(s.id)).join('、')}」停用了（没删，撤回时恢复），换成「${REWORK_SCRIPT_NAME}」。`,
+    `给副本单独建了一本世界书「${worldName}」（原来的 ${book.total - book.ours} 条 + 插件的 ${book.ours} 条：核心记事的初始变量和更新规则）；原来那本没有被改动。`,
+    `适配配置（${adapterConfig.collections.length} 组对象，带记事${addActive.length ? `；${addActive.join('、')} 按「活跃」离场` : ''}）写进了副本。`,
+  ];
+  if (!world.linkedEntries && book.total > book.ours) notes.push('原卡没有绑定独立世界书，这次用的是卡里内嵌的那份条目。');
+  return { target, targetName: nameOf(back), duplicatedFrom: avatar, worldName, notes, backup, adapterConfig, check: chk };
 }

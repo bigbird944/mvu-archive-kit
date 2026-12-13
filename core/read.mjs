@@ -182,11 +182,13 @@ export function formatList(ctx, list, tier) {
  * text = 要扫描的最近几条消息；latest = 最后一条（通常是玩家刚发的），这里面点了名的排前面。
  * 第 1 层 = 点了名、此刻不在变量里的存档对象；往外每层是上一层的关联对象（relatedOf）。
  * 已经在变量里的不放、也不从它往外走（模型本来就看得到）；图鉴模板不放（有 <图鉴> 那一段管）。
- * @returns {{ items: object[], omitted: { full, brief, anchor }, total: number }}
+ * semantic = 向量化找回来的存档对象（[{ collection, key }]，最像的在前；§9.30）：关键词没点到名的，按简要一档补进第 1 层，
+ *   占「简要」的名额（rc.brief），标 semantic: true；只给名称和编号的档位里按锚点补，占 rc.limit。不给就和以前一样
+ * @returns {{ items: object[], omitted: { full, brief, anchor }, total: number, semantic: number }}
  *   items 每个 = resolve() 的结果加 tier、layer、via（从哪个对象关联过来的名字）
  */
-export function buildRecall({ store, config, variables, card = null, text, latest = '' }) {
-  const out = { items: [], omitted: { full: 0, brief: 0, anchor: 0 }, total: 0 };
+export function buildRecall({ store, config, variables, card = null, text, latest = '', semantic = null }) {
+  const out = { items: [], omitted: { full: 0, brief: 0, anchor: 0 }, total: 0, semantic: 0 };
   const rc = config.recall;
   if (!text || rc.mode === 'off' || rc.limit === 0) return out;
   const ctx = readContext({ store, config, variables, card });
@@ -195,9 +197,18 @@ export function buildRecall({ store, config, variables, card = null, text, lates
     const inLatest = makeMatcher(latest, config);
     hits = [...hits.filter(h => inLatest(h.matched)), ...hits.filter(h => !inLatest(h.matched))];
   }
-  if (rc.mode === 'index') { // 只给名称和编号：只列点了名的，按旧的条数
+  // 向量化找回来的：此刻不在变量里、关键词没点到名的存档对象
+  const named = new Set(hits.map(h => h.key));
+  const semObjs = (Array.isArray(semantic) ? semantic : []).filter(x => x && !named.has(x.key))
+    .map(x => resolve(ctx, x.key)).filter(o => o && o.source === 'archive');
+  if (rc.mode === 'index') { // 只给名称和编号：只列点了名的，按旧的条数；向量化的接着补
     out.items = hits.slice(0, rc.limit).map(h => resolve(ctx, h.key)).filter(Boolean).map(o => ({ ...o, tier: 'anchor', layer: 1 }));
-    out.total = hits.length;
+    for (const o of semObjs) {
+      if (out.items.length >= rc.limit) break;
+      out.items.push({ ...o, tier: 'anchor', layer: 1, via: '', semantic: true });
+      out.semantic++;
+    }
+    out.total = hits.length + semObjs.length;
     return out;
   }
   const cap = { full: rc.full, brief: rc.brief, anchor: rc.anchor };
@@ -219,6 +230,14 @@ export function buildRecall({ store, config, variables, card = null, text, lates
       }
     }
     layer = next;
+  }
+  // 向量化的补在最后：用简要一档的剩余名额，不往外走关联
+  for (const o of semObjs) {
+    if (seen.has(o.key)) continue;
+    seen.add(o.key);
+    out.total++;
+    if (out.items.filter(it => it.tier === 'brief').length < cap.brief) { out.items.push({ ...o, tier: 'brief', layer: 1, via: '', semantic: true }); out.semantic++; }
+    else out.omitted.brief++;
   }
   return out;
 }

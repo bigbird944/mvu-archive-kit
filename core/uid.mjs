@@ -130,3 +130,63 @@ export function assignUids({ config, stat, store, commands, floor }) {
   if (isObj(counter)) for (const [prefix, n] of Object.entries(next)) if (!(counter[prefix] >= n)) counter[prefix] = n;
   return out;
 }
+
+/**
+ * 引用校验（第 18 条，参考规范 §4.3「指向不存在的编号就丢弃」）：这一轮指令写进去的值里，长得像编号（某个编号集合的前缀 + 5 位数字）、
+ * 但变量里、仓库里都没有、这一轮也没新建的，是模型编出来或抄错的编号。
+ *   整条指令的值就是这个编号（比如「归属」写成 char00099）→ 这条指令丢掉，字段保持原样
+ *   值是一整个对象或列表，里面有这样的编号 → 只把那一项去掉，别的照写
+ * 只看写进去的值，不看路径（路径上编出来的编号由读回、同名检查那边处理，这里只记一句）。
+ * 要在 assignUids 之后调（临时键已经换成正式编号，算「这一轮新建的」）。会修改 commands（删掉的指令从数组里拿掉）。
+ * @param created 这一轮新发的编号
+ * @returns {{ dropped: { path: string, value: string }[], pruned: { path: string, value: string }[], unknownPaths: string[] }}
+ */
+export function checkReferences({ config, stat, store, commands, created = [] }) {
+  const out = { dropped: [], pruned: [], unknownPaths: [] };
+  const cols = (config && Array.isArray(config.collections) ? config.collections : []).filter(c => c.uid);
+  if (!cols.length || !Array.isArray(commands) || !commands.length) return out;
+  const prefixes = new Set();
+  for (const c of cols) {
+    if (c.uid.prefix) prefixes.add(c.uid.prefix);
+    if (c.uid.by && isObj(c.uid.by.map)) for (const p of Object.values(c.uid.by.map)) prefixes.add(p);
+  }
+  if (!prefixes.size) return out;
+  const idRe = new RegExp(`^(?:${[...prefixes].join('|')})\\d{5}$`);
+  const known = new Set(created);
+  for (const c of cols) { const items = getPath(stat, c.path); if (isObj(items)) Object.keys(items).forEach(k => known.add(k)); }
+  for (const objs of Object.values((store && store.objects) || {})) if (isObj(objs)) Object.keys(objs).forEach(k => known.add(k));
+  // 这一轮路径上写到的编号（比如 insert 一个带编号键的对象）也算有：它马上就会在变量里
+  for (const c of commands) { const segs = commandTarget(c); if (segs) for (const s of segs) if (idRe.test(s)) { if (!known.has(s)) out.unknownPaths.push(s); } }
+  for (const s of out.unknownPaths) known.add(s);
+  const bad = v => typeof v === 'string' && idRe.test(v) && !known.has(v);
+  const pathOf = c => (Array.isArray(c.args) ? String(c.args[0]) : '');
+  const prune = (v, path) => {
+    if (Array.isArray(v)) {
+      const keep = [];
+      for (const x of v) { if (bad(x)) out.pruned.push({ path, value: x }); else keep.push(prune(x, path)); }
+      return keep;
+    }
+    if (isObj(v)) {
+      const o = {};
+      for (const [k, x] of Object.entries(v)) { if (bad(x)) out.pruned.push({ path: `${path}.${k}`, value: x }); else o[k] = prune(x, `${path}.${k}`); }
+      return o;
+    }
+    return v;
+  };
+  for (let i = commands.length - 1; i >= 0; i--) {
+    const c = commands[i];
+    if (!isObj(c) || !Array.isArray(c.args) || c.type === 'delete' || c.type === 'remove' || c.type === 'move') continue;
+    // 值在哪个参数：insert 写三个参数时是第三个，其余是第二个（set 的 [路径, 旧值, 新值] 取最后一个）
+    const at = c.type === 'insert' && c.args.length >= 3 ? 2 : c.args.length - 1;
+    if (at < 1) continue;
+    const raw = c.args[at];
+    const value = parseValue(raw);
+    if (bad(value)) { out.dropped.push({ path: pathOf(c), value }); commands.splice(i, 1); continue; }
+    if (!isObj(value) && !Array.isArray(value)) continue;
+    const before = out.pruned.length;
+    const next = prune(value, pathOf(c));
+    if (out.pruned.length !== before) c.args[at] = typeof raw === 'string' ? JSON.stringify(next) : next;
+  }
+  out.dropped.reverse();
+  return out;
+}

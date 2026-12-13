@@ -15,7 +15,7 @@
 //   - SillyTavern 1.18.0：eventSource.emit 按注册顺序逐个等处理函数做完。
 
 import * as core from '../core/core.mjs';
-import { assignUids, commandTarget } from '../core/uid.mjs';
+import { assignUids, commandTarget, checkReferences } from '../core/uid.mjs';
 import { collectNotes, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
@@ -76,11 +76,13 @@ export function moveRenames(config, commands) {
 }
 
 /** 放进提示词的那段文字：告诉模型这些对象存档时是什么样；remind = 按需型的存在提醒（formatRemind 排好的，没有就空） */
-export function recallBlock(body, mode, remind = '') {
+export function recallBlock(body, mode, remind = '', { uidHint = false } = {}) {
   if (!body && !remind) return '';
-  const head = mode === 'index'
+  const head0 = mode === 'index'
     ? '下面这些对象目前不在变量里，但有存档。剧情需要它们时照常写更新指令，存档的数据会自动回来：'
     : '下面这些对象目前不在变量里，这是它们存档时的状态。剧情需要它们时照常写更新指令，存档的数据会自动回来，不要从头新建：';
+  // 正文格式约束（第 18 条，可选；§9.10 方案 A 只用在重名上）：重名的对象在正文里带编号，玩家点名字能直接看到对的那个
+  const head = uidHint ? `${head0}\n（正文里写到和别的对象同名的人或物时，在名字后面加〔编号〕，比如「守卫〔char00057〕」；不重名的照常只写名字。）` : head0;
   return `<存档资料>\n${[body ? `${head}\n${body}` : '', remind].filter(Boolean).join('\n\n')}\n</存档资料>`;
 }
 
@@ -164,6 +166,7 @@ export function createRuntime(host) {
   let processing = null;
   let eventsBusy = false; // 单独写大总结的请求正在跑（writeEvents）
   let card = null; // 这张卡通用的图鉴（换卡、换聊天时重新读）
+  let semantic = null; // 向量化在这次生成前找回来的（§9.30；外壳在拦截器里设），没开就是 null
   const getCard = () => {
     if (!card) card = repairCardDex(typeof host.readCardDex === 'function' ? host.readCardDex() : {});
     return card;
@@ -171,7 +174,7 @@ export function createRuntime(host) {
   const saveCard = () => { if (card && typeof host.writeCardDex === 'function') host.writeCardDex(card); };
   const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
   const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
-  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, sent: null, error: '' });
+  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, error: '' });
   const last = blank();
 
   const getStore = () => {
@@ -238,9 +241,10 @@ export function createRuntime(host) {
     const latest = core.buildScanText(messages, 1); // 最后一条消息（通常是用户刚发的）：调旧摘要时，这里面提到的对象先挑
     const off = config.recall.mode === 'off' || config.recall.limit === 0;
     const variables = isObj(stat) ? stat : (host.getStat() || {});
-    const recalled = text && !off ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest }) : { items: [], omitted: {}, total: 0 };
+    const recalled = text && !off ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest, semantic: semantic && semantic.objects }) : { items: [], omitted: {}, total: 0, semantic: 0 };
     const items = recalled.items;
-    const notes = buildNotesBlock({ store: getStore(), config, text, latest, sent: Array.isArray(sent) ? sent : predictSent(config) });
+    const notes = buildNotesBlock({ store: getStore(), config, text, latest, semantic, sent: Array.isArray(sent) ? sent : predictSent(config) });
+    last.semantic = (recalled.semantic || 0) + notes.semantic.summaries + notes.semantic.digests + notes.semantic.events;
     const dex = config.dex && config.dex.enabled
       ? formatDex(pickDex({ store: getStore(), config, card: getCard(), variables, text }), config)
       : { text: '', tokens: 0, over: false };
@@ -251,7 +255,7 @@ export function createRuntime(host) {
     if (evo.keys.length) host.log('info', `玩家要了演变史：${evo.keys.join('、')}（估算 ${evo.tokens} token）`);
     if (evo.missing.length) host.log('warn', `演变史：存档里没有 ${evo.missing.join('、')}，没放`);
     if (evo.over) host.log('warn', `这一轮的演变史估算有 ${evo.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
-    const recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages));
+    const recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages), { uidHint: typeof host.uidHint === 'function' && !!host.uidHint() });
     const recallTokens = recallText ? estimateTokens(recallText) : 0;
     if (recallTokens > config.recall.warnTokens) host.log('warn', `这一轮放进提示词的存档资料估算有 ${recallTokens} token，超过了 ${config.recall.warnTokens}（只提醒，没有截断）`);
     const block = [recallText, notes.text, dex.text, evo.text].filter(Boolean).join('\n\n');
@@ -313,6 +317,11 @@ export function createRuntime(host) {
         last.assigned = ids.assigned.length;
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
+        // 引用校验（第 18 条）：写进去的编号变量里、仓库里都没有的，丢掉那条指令（或那一项）
+        const refs = checkReferences({ config, stat, store: getStore(), commands, created: ids.assigned.map(a => a.uid) });
+        last.droppedRefs = refs.dropped.length + refs.pruned.length;
+        if (refs.dropped.length) host.log('warn', `这些指令指向不存在的编号，没有执行：${refs.dropped.map(d => `${d.path} = ${d.value}`).join('，')}`);
+        if (refs.pruned.length) host.log('warn', `这些地方写了不存在的编号，去掉了这一项：${refs.pruned.map(d => `${d.path} = ${d.value}`).join('，')}`);
         renames = moveRenames(config, commands);
         const paths = commandPaths(commands);
         touched = Array.from(new Set(paths.map(p => core.locate(config, p)).filter(Boolean).map(h => h.key)));
@@ -495,7 +504,7 @@ export function createRuntime(host) {
         const sent = floors.slice(-n);
         const msgs = host.getMessages();
         const notes = buildNotesBlock({
-          store: getStore(), config, sent,
+          store: getStore(), config, sent, semantic,
           text: core.buildScanText(msgs, config.recall.scanDepth),
           latest: core.buildScanText(msgs, 1),
         });
@@ -572,6 +581,7 @@ export function createRuntime(host) {
     reload() {
       store = null;
       card = null;
+      semantic = null;
       Object.assign(last, blank());
       touched = [];
       readBack = [];
@@ -581,6 +591,11 @@ export function createRuntime(host) {
       dropPendingDelete();
       guard('撤掉存档资料时出错', clearPrompt);
     },
+
+    /** 向量化（§9.30）：外壳在生成前找回来的结果交进来，接着拼提示词时和关键词命中的一起用；null = 这一轮不用 */
+    setSemantic(picks) { semantic = picks && typeof picks === 'object' ? picks : null; },
+    /** 向量化要的材料：这段聊天的仓库和配置。自动存档关着（没有配置）时给 null */
+    vectorSource() { return guard('读取存档时出错', () => { const config = host.getConfig(); return config ? { store: getStore(), config } : null; }); },
 
     /** 最近一次干了什么（给控制台显示） */
     status() { return { ...last, staleFloor, aligned }; },

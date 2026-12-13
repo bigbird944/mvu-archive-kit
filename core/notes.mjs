@@ -180,11 +180,13 @@ function entriesOf(store, id) {
  * @param text  最近几条消息的文字（用来判断提到了谁、提到了哪件事）
  * @param sent  这次实际发给模型的楼层号（不知道就不给）：这些楼层的摘要聊天记录里看得到，不重复放
  * @param latest 最后一条消息的文字（通常是用户刚发的）：这里面提到的对象，调旧摘要时排在前面
- * @returns {{ text: string, fixed: {summaries, digests, events}, recalled: {summaries, digests, events}, merge: boolean, unmerged: number }}
+ * @param semantic 向量化找回来的（core/vector.mjs 的 semanticPicks，最像的在前）：摘要编号、总结键、大总结键。
+ *                 和关键词命中的一起用原来的名额（§9.30），不另加条数；不给就和以前一样只看关键词
+ * @returns {{ text: string, fixed: {summaries, digests, events}, recalled: {summaries, digests, events}, merge: boolean, unmerged: number, semantic: {summaries, digests, events} }}
  */
-export function buildNotesBlock({ store, config, text = '', sent = null, latest = '' }) {
+export function buildNotesBlock({ store, config, text = '', sent = null, latest = '', semantic = null }) {
   const nc = config && config.notes;
-  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0 };
+  const out = { text: '', fixed: { summaries: 0, digests: 0, events: 0 }, recalled: { summaries: 0, digests: 0, events: 0 }, merge: false, unmerged: 0, semantic: { summaries: 0, digests: 0, events: 0 } };
   if (!nc) return out;
   const notes = repairNotes(store);
   const name = namer(store, config);
@@ -261,14 +263,23 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
     return residents.get(key);
   };
   const extra = [];
+  const sem = {
+    summaries: new Set(semantic && Array.isArray(semantic.summaries) ? semantic.summaries : []),
+    digests: semantic && Array.isArray(semantic.digests) ? semantic.digests : [],
+    events: new Set(semantic && Array.isArray(semantic.events) ? semantic.events : []),
+  };
   const oldEvents = events.slice(0, events.length - fixedEvents.length);
   for (const e of oldEvents.slice().reverse()) {
     if (named(e)) { extra.push(eventFull(e)); out.recalled.events++; }
     else if (list(e.snap.data.关键对象).some(u => mentioned.has(u) && !resident(u))) { extra.push(eventBrief(e)); out.recalled.events++; }
+    else if (sem.events.has(e.key)) { extra.push(eventBrief(e)); out.recalled.events++; out.semantic.events++; } // 向量化找回来的：放简版
   }
-  const oldDigests = digests.slice(0, digests.length - fixedDigests.length).reverse()
-    .filter(d => matches([str(d.snap.data.名称), ...list(d.snap.data.关键词)])).slice(0, nc.recallDigests);
-  for (const d of oldDigests) { extra.push(digestLine(d)); out.recalled.digests++; }
+  // 旧总结：关键词命中的在前，向量化找回来的接着补，合起来最多 recallDigests 条
+  const oldDigestList = digests.slice(0, digests.length - fixedDigests.length).reverse();
+  const byWord = oldDigestList.filter(d => matches([str(d.snap.data.名称), ...list(d.snap.data.关键词)]));
+  const bySem = sem.digests.map(k => oldDigestList.find(d => d.key === k)).filter(d => d && !byWord.includes(d));
+  const oldDigests = [...byWord, ...bySem].slice(0, nc.recallDigests);
+  for (const d of oldDigests) { extra.push(digestLine(d)); out.recalled.digests++; if (!byWord.includes(d)) out.semantic.digests++; }
   if (nc.recallSummaries && older.length) {
     // 旧摘要按「来源」轮流挑（§9.22 问题二），挑满 recallSummaries 条为止。来源有三种，每个来源一队：
     //   1. 被提到的对象：贴着它编号的摘要，加上文字里写到它名字、别名的摘要（编号是按「这一轮的更新指令动了谁」贴的，
@@ -300,6 +311,9 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
       const source = new Set(all.slice(at ? notes.marks[at - 1].count : 0, notes.marks[at].count));
       queues.push(team(s => source.has(s) && words.some(makeMatcher(String(s.text), config))));
     }
+    // 向量化找回来的摘要单独成一队（按相似度排，最像的先挑），和上面几队轮流分名额
+    const semQueue = older.filter(s => sem.summaries.has(s.id)).sort((a, b) => semantic.summaries.indexOf(a.id) - semantic.summaries.indexOf(b.id));
+    if (semQueue.length) queues.splice(Math.min(1, queues.length), 0, semQueue);
     const picked = new Set();
     for (let more = true; more && picked.size < nc.recallSummaries;) {
       more = false;
@@ -310,7 +324,7 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
         more = true;
       }
     }
-    for (const s of older) if (picked.has(s)) { extra.push(sumLine(s)); out.recalled.summaries++; } // 放出来时按楼层从早到晚
+    for (const s of older) if (picked.has(s)) { extra.push(sumLine(s)); out.recalled.summaries++; if (sem.summaries.has(s.id)) out.semantic.summaries++; } // 放出来时按楼层从早到晚
   }
   if (extra.length) lines.push('【和眼下有关的旧记录】', ...extra);
 

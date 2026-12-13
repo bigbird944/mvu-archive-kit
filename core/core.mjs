@@ -161,6 +161,12 @@ export function normalizeConfig(raw) {
       if (!Array.isArray(c.briefFields) || c.briefFields.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.briefFields 应为字段名数组`);
       else briefFields = c.briefFields.slice();
     }
+    // 只写不读（第 11 条，§9.25.4）：模型照常写、插件照常存档读回，只是不放进 <存档资料>、具名图鉴、读取口
+    let hiddenFields = [];
+    if (c.hiddenFields !== undefined && c.hiddenFields !== null) {
+      if (!Array.isArray(c.hiddenFields) || c.hiddenFields.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.hiddenFields 应为字段名数组`);
+      else hiddenFields = Array.from(new Set(c.hiddenFields));
+    }
     let aliasFields = [];
     if (Array.isArray(c.aliasField)) {
       if (c.aliasField.some(f => typeof f !== 'string')) errors.push(`${at}.aliasField 应为字段名或字段名数组`);
@@ -225,6 +231,7 @@ export function normalizeConfig(raw) {
       dupByOwner: c.dupByOwner === true,
       recallFields,
       briefFields,
+      hiddenFields,
       uid: uidRule,
     };
   }).filter(Boolean);
@@ -1208,8 +1215,17 @@ export const BRIEF_GUESS = Object.freeze(['身份', '类型', '现状', '状态'
 
 /** 这个对象「简要」一档带哪几个字段：集合写了 briefFields（或旧的 recallFields）用它，没写按 BRIEF_GUESS 找 */
 export function briefFieldsOf(col, data) {
-  if (col && Array.isArray(col.briefFields) && col.briefFields.length) return col.briefFields;
-  return BRIEF_GUESS.filter(f => isObj(data) && f in data);
+  const hidden = new Set(col && Array.isArray(col.hiddenFields) ? col.hiddenFields : []);
+  if (col && Array.isArray(col.briefFields) && (col.briefFields.length || col.briefSet)) return col.briefFields.filter(f => !hidden.has(f));
+  return BRIEF_GUESS.filter(f => isObj(data) && f in data && !hidden.has(f));
+}
+
+/** 去掉不给模型读的字段：`$` 开头的（各层）和这个集合标了「只写不读」的（第一层）。返回新的对象，不改传进来的 */
+export function stripHidden(col, data) {
+  const clean = stripPrivate(clone(data));
+  const hidden = col && Array.isArray(col.hiddenFields) ? col.hiddenFields : [];
+  if (isObj(clean)) for (const f of hidden) delete clean[f];
+  return clean;
 }
 
 /**
@@ -1218,7 +1234,7 @@ export function briefFieldsOf(col, data) {
  */
 export function shapeData(col, data, tier = 'full') {
   if (tier === 'anchor') return null;
-  const clean = stripPrivate(clone(data));
+  const clean = stripHidden(col, data);
   if (tier !== 'brief' || !isObj(clean)) return clean;
   return Object.fromEntries(briefFieldsOf(col, clean).filter(f => f in clean).map(f => [f, clean[f]]));
 }
@@ -1237,7 +1253,7 @@ const sourceLabel = it => (it.source === 'variables' ? '当前' : it.source === 
  */
 export function formatObjectLine(it, col) {
   const tier = it.tier || 'full';
-  const via = it.via ? `｜和 ${it.via} 有关` : '';
+  const via = it.semantic ? '｜没被点名，意思和眼下的话相近' : it.via ? `｜和 ${it.via} 有关` : '';
   if (tier === 'anchor') {
     const aka = Array.isArray(it.aliases) && it.aliases.length ? `｜又称：${it.aliases.join('、')}` : '';
     return `${titleOf(it)}${aka}${via}｜${it.source === 'variables' ? '当前在变量里' : it.source === 'dex' ? '图鉴' : '已存档'}`;

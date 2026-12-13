@@ -32,6 +32,7 @@ const SECTION_KEYS = {
   编号前缀: ['uidPrefix'],
   按字段换前缀: ['uidPrefixBy', 'prefixBy'],
   简要字段: ['briefFields'],
+  只写不读字段: ['hiddenFields'],
   留桩字段: ['stubFields'],
   缓冲层数: ['keepRounds'],
   只留最新: ['keepLatest'],

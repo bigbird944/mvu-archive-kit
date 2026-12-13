@@ -25,7 +25,9 @@
 
 import { createAutoUpdater, extensionNameFromUrl } from './core/updater.mjs';
 import { inspectCard, removeInjection, SUMMARY_MODE_LABELS, META_KEY } from './core/cardkit.mjs';
-import { normalizeConfig } from './core/core.mjs';
+import { normalizeConfig, stripNonStory } from './core/core.mjs';
+import { createVectorService, KEY_STORAGE as VECTOR_KEY, RERANK_KEY_STORAGE } from './shell/vectors.mjs';
+import { normalizeVectorSettings, vectorQueryText, TAVERN_SOURCES, effectiveModel } from './core/vector.mjs';
 import * as settings from './core/settings.mjs';
 import { mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
@@ -37,13 +39,17 @@ import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
 import { statAt } from './shell/host.mjs';
 import { createInlineBars } from './ui/inline.mjs';
-import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry, installUpAddon, uninstallUpAddon, previewUpAddon } from './shell/cardio.mjs';
+import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry, installUpAddon, uninstallUpAddon, previewUpAddon, installNativeRework } from './shell/cardio.mjs';
+import { extractNotesBlock } from './core/rework.mjs';
 import { inspectUp } from './core/upaddon.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
 import { renderDupes } from './ui/dupes.mjs';
 import { MVU_PRESETS, readPresetFiles, assembleSections, presetHasRules } from './core/mvupreset.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
 import { createNativeBlock } from './ui/native.mjs';
+import { createFieldLayerBlock } from './ui/fields.mjs';
+import { createChatNames } from './ui/chatnames.mjs';
+import { buildViewModel } from './ui/viewer-data.mjs';
 import { parseKitEntries, kitEntriesOf } from './core/kitentry.mjs';
 
 const BASE = new URL('.', import.meta.url);
@@ -237,6 +243,61 @@ function saveModelSettings(patchObj) {
   own.model = storableModelSettings({ ...modelCaller.settings(), ...patchObj });
   saveSettings();
 }
+// ───────── v0.8 第 12 条：向量化（shell/vectors.mjs，规格书 §9.30）。设置存在扩展设置的 vector 里（不含密钥），默认关 ─────────
+const vectors = createVectorService({
+  ctx,
+  getSettings: () => { profiles(); return ctx().extensionSettings[EXTENSION_ID].vector; },
+  storage: globalThis.localStorage,
+  log: (level, message) => console.warn(LOG, message),
+});
+function saveVectorSettings(patchObj) {
+  profiles();
+  const own = ctx().extensionSettings[EXTENSION_ID];
+  const cur = vectors.settings();
+  const next = normalizeVectorSettings({ ...cur, ...patchObj, rerank: { ...cur.rerank, ...(patchObj.rerank || {}) } });
+  own.vector = next;
+  saveSettings();
+  if (next.enabled) scheduleVectorSync(0);
+}
+const chatIdNow = () => { try { const c = ctx(); return typeof c.getCurrentChatId === 'function' ? c.getCurrentChatId() || '' : ''; } catch { return ''; } };
+let vectorTimer = null;
+/** 仓库存了以后过一会儿（攒一攒）把向量库对齐；没开、没有配置时什么都不做 */
+function scheduleVectorSync(ms = 4000) {
+  if (!vectors.settings().enabled) return;
+  clearTimeout(vectorTimer);
+  vectorTimer = setTimeout(() => {
+    vectorTimer = null;
+    const src = runtime.vectorSource();
+    const chatId = chatIdNow();
+    if (!src || !chatId) return;
+    vectors.sync({ ...src, chatId }).then(() => { if (ui.vecStatus) renderVector(); }).catch(e => console.debug(LOG, e));
+  }, ms);
+}
+cleanups.push(() => clearTimeout(vectorTimer));
+
+// ───────── 第 18 条：正文里点名字看档案（ui/chatnames.mjs，规格书 §9.10 方案 B） ─────────
+let storeVersion = 0; // 仓库每写一次加 1：名字表按它重算
+let namesCache = null;
+/** 当前聊天能点的名字（存档、图鉴里的名称和别名 → 对象）；这张卡没开自动存档时 null */
+function namesView() {
+  const cfg = archiveConfig();
+  if (!cfg) return null;
+  const key = `${chatIdNow()}|${storeVersion}`;
+  if (namesCache && namesCache.key === key) return namesCache.view;
+  const vm = buildViewModel({ store: readStore(ctx().chatMetadata), config: cfg });
+  namesCache = { key, view: { names: vm.names, ids: vm.ids, version: key } };
+  return namesCache.view;
+}
+const chatNames = createChatNames({
+  document,
+  chatRoot: () => document.getElementById('chat'),
+  enabled: () => !!entrySetting('names').enabled,
+  view: namesView,
+  open: t => (t.tab === 'dex' ? openLibrary('dex', { dex: t.id }) : openLibrary('archive', { archive: { tab: 'archive', id: t.id } })),
+  notify: (level, text) => toast(level, text),
+});
+cleanups.push(() => chatNames.destroy());
+
 // 插件自己让 MVU 执行指令（校正的预览）时，MVU 照样发「指令解析完」「变量更新结束」事件；这段时间里自动存档不接这些事件（§9.28.2d）
 let quietParse = 0;
 
@@ -248,7 +309,11 @@ const runtime = createRuntime({
     if (!c.chatMetadata.variables || typeof c.chatMetadata.variables !== 'object') c.chatMetadata.variables = {};
     c.chatMetadata.variables[STORE_KEY] = store;
     c.saveMetadataDebounced();
+    storeVersion++;
+    scheduleVectorSync();
   },
+  // 第 18 条：重名的对象让模型在正文里带〔编号〕（可选，默认关）
+  uidHint: () => { const n = entrySetting('names'); return !!(n.enabled && n.uidHint); },
   getFloor: () => ctx().chat.length - 1,
   // MVU 在处理哪一层：用它「指令解析完」事件带的那段文字，从后往前在聊天里找原文一样的楼层
   findFloorByText: text => { const c = ctx().chat; for (let i = c.length - 1; i >= 0; i--) if (c[i] && c[i].mes === text) return i; return -1; },
@@ -417,6 +482,16 @@ function extraModelHistory() {
   } catch { return 0; }
 }
 async function interceptGeneration(chat, _contextSize, _abort, type) {
+  // 向量化（§9.30）：拿最近两条消息去找意思相近的旧记录，交给 runtime，下面拼提示词时一起用。超时、出错都只记一笔，这一轮照旧只用关键词
+  runtime.setSemantic(null);
+  if (type !== 'quiet' && vectors.settings().enabled) {
+    try {
+      const src = runtime.vectorSource();
+      const msgs = (Array.isArray(chat) ? chat : []).filter(m => m && !m.is_system && typeof m.mes === 'string').slice(-2).map(m => stripNonStory(m.mes));
+      const text = vectorQueryText(msgs, vectors.settings().queryChars);
+      if (src && text) runtime.setSemantic(await vectors.query({ ...src, chatId: chatIdNow(), text }));
+    } catch (e) { console.debug(LOG, e); }
+  }
   // 后台请求（quiet）本来不截；插件自己补写更新块的那一次要和正常生成一样截，所以换个名字传进去
   runtime.onIntercept(chat, repairing && type === 'quiet' ? 'repair' : type, floorFinder());
   try { renderConsole(); } catch (e) { console.debug(LOG, e); }
@@ -743,7 +818,18 @@ function buildDrawer() {
   ui.wandToggle = wandCheck.input;
   const ballCheck = check('悬浮球（点一下选控制台或资料库；按住可以拖，松手贴边）', () => setEntry('ball', !!ui.ballToggle.checked));
   ui.ballToggle = ballCheck.input;
-  entries.append(wandCheck.label, ballCheck.label);
+  // 第 18 条：正文里点名字看档案；重名带编号是它下面的一个小选项（会让模型多写几个字）
+  const namesCheck = check('正文里的名字可以点（点了看它的存档、图鉴；重名时先选是哪一个）', () => setEntry('names', !!ui.namesToggle.checked));
+  ui.namesToggle = namesCheck.input;
+  const uidCheck = check('重名的对象让模型在正文里带编号（写成「守卫〔char00057〕」，编号不显示；每次多写几个字）', () => {
+    entrySetting('names').uidHint = !!ui.uidHintToggle.checked;
+    saveSettings();
+    runtime.reload();
+  });
+  ui.uidHintToggle = uidCheck.input;
+  ui.uidHintLabel = uidCheck.label;
+  ui.uidHintLabel.classList.add('mvk-con-sub');
+  entries.append(wandCheck.label, ballCheck.label, namesCheck.label, uidCheck.label);
   ui.drawerDupes = el('a', 'mvk-con-note mvk-con-dupes');
   ui.drawerDupes.href = '#';
   ui.drawerDupes.hidden = true;
@@ -932,10 +1018,15 @@ function buildPage() {
   const pane = (...nodes) => { const box = el('div', 'mvk-con-pane'); box.append(...nodes.filter(Boolean)); return box; };
   ui.noCardNote = el('div', 'mvk-con-line', '还没有选中角色卡：先在上面选一张卡；要改所有卡共用的默认，到「通用 · 默认设置」。');
   ui.settingsBlock = pane(ui.otherNote, ui.noCardNote, ui.layerBox, show);
+  // 第 11 条：字段分层（只在「这张卡 · 卡设置」里，ui/fields.mjs）
+  ui.fields = createFieldLayerBlock({ el, button, help, save: (path, layer) => saveFieldLayer(path, layer) });
   // 5e：原生 MVU 卡的适配（适配配置、核心记事三选一），只在选中的是原生卡时出现（ui/native.mjs）
   ui.native = createNativeBlock({
     el, button, help, toast, confirm: lines => confirmBox(lines),
     askModel: a => modelCaller.call(a), modelLabel: () => modelCaller.describe(),
+    // ③智能助手改结构（第 14 条）
+    readNotesBlock: async () => extractNotesBlock(await io.readFile('预设/版块/核心/结构.js')),
+    installRework: async a => { let ok = false; await guarded(async () => { ok = await doNativeRework(a); return ok; }); return ok; },
     getChoice: id => { profiles(); const n = ctx().extensionSettings[EXTENSION_ID].native; return n && n[id] && typeof n[id].choice === 'string' ? n[id].choice : ''; },
     setChoice: (id, choice) => { profiles(); const own = ctx().extensionSettings[EXTENSION_ID]; (own.native ||= {})[id] = { ...(own.native[id] || {}), choice }; saveSettings(); },
     saveConfig(id, config, cardName) {
@@ -976,6 +1067,7 @@ function buildPage() {
     { id: 'settings', group: 'card', label: '卡设置', panel: ui.slots.settings },
     { id: 'defaults', group: 'common', label: '默认设置', panel: ui.slots.defaults },
     { id: 'model', group: 'common', label: '模型接口', panel: model },
+    { id: 'vector', group: 'common', label: '向量化', panel: pane(buildVectorSection()) },
   ];
 }
 
@@ -987,6 +1079,195 @@ function openConsole(tab) {
     cleanups.push(() => { consolePage.close(); consolePage.dialog.remove(); consolePage = null; });
   }
   consolePage.open(tab);
+}
+/** 「通用 · 向量化」页签（v0.8 第 12 条，§9.30）：默认关；接口由用户自己填。自己填的密钥只进这个浏览器 */
+function buildVectorSection() {
+  const sec = section('向量化（按意思找旧记录）');
+  ui.vecNow = el('div', 'mvk-con-line');
+  const on = check('打开向量化（每次生成前多一次向量请求，第一次打开会把这段聊天的存档全部算一遍）', () => saveVectorSettings({ enabled: !!ui.vecOn.checked }));
+  ui.vecOn = on.input;
+  const pick = (label, options, onChange) => {
+    const line = el('label', 'mvk-con-num mvk-con-pick');
+    const sel = el('select', 'text_pole mvk-con-select');
+    sel.setAttribute('aria-label', label);
+    for (const [v, t] of options) { const o = el('option', '', t); o.value = v; sel.append(o); }
+    sel.addEventListener('change', () => onChange(sel.value));
+    line.append(el('span', '', label), sel);
+    return { line, sel };
+  };
+  const input = (label, type, placeholder, onChange) => {
+    const line = el('label', 'mvk-con-num mvk-con-pick');
+    const inp = el('input', 'text_pole');
+    inp.type = type;
+    inp.placeholder = placeholder;
+    inp.setAttribute('aria-label', label);
+    if (onChange) inp.addEventListener('change', () => onChange(inp.value));
+    line.append(el('span', '', label), inp);
+    return { line, inp };
+  };
+  const keyRow = (storageName, inp, note) => {
+    const row = el('div', 'mvk-con-row');
+    row.append(
+      button('存密钥', () => {
+        if (!inp.value) { toast('error', '先在上面填密钥。'); return; }
+        if (!vectors.setKey(storageName, inp.value)) { toast('error', '没能存进浏览器（浏览器不让存）。'); return; }
+        inp.value = '';
+        toast('success', '密钥存进这个浏览器了（没写进扩展设置、角色卡和日志）。');
+        renderVector();
+      }),
+      button('清掉密钥', () => { vectors.setKey(storageName, ''); inp.value = ''; renderVector(); }));
+    return [row, note];
+  };
+  const backend = pick('用哪种', [['tavern', '酒馆自带的向量接口（推荐）'], ['custom', '自己填写（OpenAI 兼容的 /embeddings）']], v => { saveVectorSettings({ backend: v }); renderVector(); });
+  ui.vecBackend = backend.sel;
+  // 酒馆自带
+  ui.vecTavernBox = el('div', 'mvk-con-hide');
+  const source = pick('来源', Object.entries(TAVERN_SOURCES).map(([k, v]) => [k, v.label]), v => { saveVectorSettings({ source: v }); renderVector(); });
+  ui.vecSource = source.sel;
+  const tModel = input('模型', 'text', '', v => { saveVectorSettings({ model: v }); renderVector(); });
+  ui.vecTModel = tModel.inp; ui.vecTModelLine = tModel.line;
+  const apiUrl = input('地址', 'text', '形如 http://127.0.0.1:11434', v => { saveVectorSettings({ apiUrl: v }); renderVector(); });
+  ui.vecApiUrl = apiUrl.inp; ui.vecApiUrlLine = apiUrl.line;
+  const sf = pick('硅基流动站点', [['cn', '国内站 api.siliconflow.cn'], ['intl', '国际站']], v => saveVectorSettings({ siliconflowEndpoint: v }));
+  ui.vecSf = sf.sel; ui.vecSfLine = sf.line;
+  const wa = input('Cloudflare 账号 ID', 'text', '', v => saveVectorSettings({ workersAccountId: v }));
+  ui.vecWa = wa.inp; ui.vecWaLine = wa.line;
+  ui.vecTavernNote = el('div', 'mvk-con-note', '密钥在酒馆里填：酒馆顶部「API 连接」里选这个来源填好密钥（或在酒馆自带的「向量存储」扩展里设好），插件不碰密钥。向量存在酒馆服务器上（data 目录下的 vectors）。');
+  ui.vecTavernBox.append(source.line, tModel.line, apiUrl.line, sf.line, wa.line, ui.vecTavernNote);
+  // 自己填写
+  ui.vecCustomBox = el('div', 'mvk-con-hide');
+  const cUrl = input('接口地址', 'text', '形如 https://api.siliconflow.cn/v1', v => { saveVectorSettings({ url: v }); renderVector(); });
+  ui.vecUrl = cUrl.inp;
+  const cModel = input('模型', 'text', '形如 BAAI/bge-m3', v => { saveVectorSettings({ model: v }); renderVector(); });
+  ui.vecCModel = cModel.inp;
+  const cKey = input('密钥', 'password', '', null);
+  ui.vecKey = cKey.inp; ui.vecKey.autocomplete = 'off';
+  ui.vecKeyNote = el('div', 'mvk-con-note');
+  ui.vecCustomBox.append(cUrl.line, cModel.line, cKey.line, ...keyRow(VECTOR_KEY, ui.vecKey, ui.vecKeyNote),
+    el('div', 'mvk-con-note', '浏览器直接发请求，向量存在这个浏览器里（换浏览器要重新算）。接口不允许网页直接访问（跨域）时连不上，改用酒馆自带的。'));
+  // 数量
+  const nums = el('div', '');
+  const numInput = (label, key, min, max, step, scale = 1) => {
+    const line = el('label', 'mvk-con-num');
+    const inp = el('input', 'text_pole mvk-vec-num');
+    inp.type = 'number'; inp.min = String(min); inp.max = String(max); inp.step = String(step);
+    inp.addEventListener('change', () => {
+      const n = Number(inp.value) * scale;
+      if (!Number.isFinite(n) || n < min * scale || n > max * scale) { toast('error', `请填 ${min}~${max} 之间的数。`); renderVector(); return; }
+      saveVectorSettings({ [key]: step < 1 ? n : Math.round(n) });
+    });
+    line.append(el('span', '', label), inp);
+    nums.append(line);
+    return inp;
+  };
+  ui.vecTopK = numInput('每次最多找回几条', 'topK', 1, 100, 1);
+  ui.vecThreshold = numInput('相似度门槛（0~1，越大越严）', 'threshold', 0, 1, 0.05);
+  ui.vecQueryChars = numInput('拿最近的消息里多少字去找', 'queryChars', 50, 4000, 50);
+  ui.vecTimeout = numInput('最多等几秒（超时这一轮只用关键词）', 'timeoutMs', 1, 60, 1, 1000);
+  // 重排序
+  const rr = el('div', 'mvk-con-sub');
+  const rrOn = check('找回来以后再用重排序模型排一遍（可选，多一次请求）', () => { saveVectorSettings({ rerank: { enabled: !!ui.vecRrOn.checked } }); renderVector(); });
+  ui.vecRrOn = rrOn.input;
+  ui.vecRrBox = el('div', 'mvk-con-hide');
+  const rUrl = input('重排序地址', 'text', '形如 https://api.siliconflow.cn/v1（会接上 /rerank）', v => saveVectorSettings({ rerank: { url: v } }));
+  ui.vecRrUrl = rUrl.inp;
+  const rModel = input('重排序模型', 'text', '形如 BAAI/bge-reranker-v2-m3', v => saveVectorSettings({ rerank: { model: v } }));
+  ui.vecRrModel = rModel.inp;
+  const rTop = el('label', 'mvk-con-num');
+  ui.vecRrTop = el('input', 'text_pole mvk-vec-num');
+  ui.vecRrTop.type = 'number'; ui.vecRrTop.min = '1'; ui.vecRrTop.max = '50'; ui.vecRrTop.step = '1';
+  ui.vecRrTop.addEventListener('change', () => {
+    const n = Number(ui.vecRrTop.value);
+    if (!Number.isInteger(n) || n < 1 || n > 50) { toast('error', '请填 1~50 的整数。'); renderVector(); return; }
+    saveVectorSettings({ rerank: { topN: n } });
+  });
+  rTop.append(el('span', '', '排完留几条'), ui.vecRrTop);
+  const rKey = input('重排序密钥', 'password', '', null);
+  ui.vecRrKey = rKey.inp; ui.vecRrKey.autocomplete = 'off';
+  ui.vecRrKeyNote = el('div', 'mvk-con-note');
+  ui.vecRrBox.append(rUrl.line, rModel.line, rTop, rKey.line, ...keyRow(RERANK_KEY_STORAGE, ui.vecRrKey, ui.vecRrKeyNote),
+    el('div', 'mvk-con-note', '格式按 Jina、Cohere、硅基流动这一类的 /rerank（发 model、query、documents、top_n，收 results[].index）。浏览器直接发请求。'));
+  rr.append(rrOn.label, ui.vecRrBox);
+  // 试一下、重建、状态
+  ui.vecTry = el('div', 'mvk-con-result');
+  ui.vecTry.setAttribute('aria-live', 'polite');
+  ui.vecStatus = el('div', 'mvk-con-note');
+  const row = el('div', 'mvk-con-row');
+  row.append(
+    button('试一下', async () => {
+      ui.vecTry.replaceChildren(el('div', 'mvk-con-line', '正在试…'));
+      try { ui.vecTry.replaceChildren(el('div', 'mvk-con-h', '通了'), el('div', 'mvk-con-line', await vectors.test())); } catch (e) {
+        ui.vecTry.replaceChildren(el('div', 'mvk-con-h', '没通'), el('div', 'mvk-con-line', e && e.message ? e.message : String(e)));
+      }
+    }),
+    button('重建这段聊天的向量', async () => {
+      const src = runtime.vectorSource();
+      const chatId = chatIdNow();
+      if (!src || !chatId) { toast('error', '要先打开一段开了自动存档的聊天。'); return; }
+      if (vectors.problem()) { toast('error', `向量化还不能用：${vectors.problem()}`); return; }
+      ui.vecTry.replaceChildren(el('div', 'mvk-con-line', '正在清掉这段聊天的向量、从头算…'));
+      const r = await vectors.rebuild({ ...src, chatId });
+      ui.vecTry.replaceChildren(el('div', 'mvk-con-line', r ? `算好了：${r.total} 条。` : `没成功：${vectors.status().error || '设置不全'}`));
+      renderVector();
+    }));
+  sec.append(ui.vecNow, on.label, backend.line, ui.vecTavernBox, ui.vecCustomBox, nums, rr, row, ui.vecTry, ui.vecStatus, help([
+    '做什么：关键词触发只认字面，「守门卫」认不出是「南门守卫」。打开以后，插件把这段聊天存档里的摘要、总结、大总结和已经离开变量的对象各写成一小段文字算成向量；每次生成前拿最近两条消息去找意思相近的几条，和关键词命中的一起放进 <记事>、<存档资料>。',
+    '不多占地方：向量化找回来的和关键词命中的共用原来的名额（「记事的数量」里的最多调出几条、存档资料的简要一档），不另加条数。',
+    '花钱的地方：第一次打开时，这段聊天已有的存档全部算一遍（几百条摘要一次就够）；之后只算新写的和改了的；每次生成前再算一次「最近两条消息」。重排序每次生成多一次请求。',
+    '换了模型：向量按模型分开存，换模型以后会重新算一遍。回退、删楼以后，不存在的条目下次同步时删掉。',
+    '自己填的密钥只存在这个浏览器里，不写进扩展设置、角色卡、存档、导出和日志；用酒馆自带的接口时，密钥在酒馆里，插件碰不到。',
+  ]));
+  return sec;
+}
+function renderVector() {
+  if (!ui.vecOn) return;
+  const s = vectors.settings();
+  const act = globalThis.document.activeElement;
+  const setVal = (n, v) => { if (act !== n) n.value = v; };
+  ui.vecOn.checked = s.enabled;
+  setVal(ui.vecBackend, s.backend);
+  ui.vecTavernBox.hidden = s.backend !== 'tavern';
+  ui.vecCustomBox.hidden = s.backend !== 'custom';
+  const src = TAVERN_SOURCES[s.source] || {};
+  setVal(ui.vecSource, s.source);
+  ui.vecTModelLine.hidden = !!src.noModel || !!src.fixedModel;
+  ui.vecTModel.placeholder = src.model ? `不填就用 ${src.model}` : '模型名称';
+  setVal(ui.vecTModel, s.backend === 'tavern' ? s.model : '');
+  ui.vecApiUrlLine.hidden = !(src.fields || []).includes('apiUrl');
+  setVal(ui.vecApiUrl, s.apiUrl);
+  ui.vecSfLine.hidden = s.source !== 'siliconflow';
+  setVal(ui.vecSf, s.siliconflowEndpoint);
+  ui.vecWaLine.hidden = s.source !== 'workers_ai';
+  setVal(ui.vecWa, s.workersAccountId);
+  setVal(ui.vecUrl, s.url);
+  setVal(ui.vecCModel, s.backend === 'custom' ? s.model : '');
+  const has = vectors.hasKey(VECTOR_KEY);
+  ui.vecKey.placeholder = has ? '已经存了一个（不显示）；要换就填新的再点「存密钥」' : '没存密钥；不需要密钥的接口可以不填';
+  ui.vecKeyNote.textContent = has ? '这个浏览器里存着向量接口的密钥。' : '这个浏览器里没有存向量接口的密钥。';
+  setVal(ui.vecTopK, String(s.topK));
+  setVal(ui.vecThreshold, String(s.threshold));
+  setVal(ui.vecQueryChars, String(s.queryChars));
+  setVal(ui.vecTimeout, String(s.timeoutMs / 1000));
+  ui.vecRrOn.checked = s.rerank.enabled;
+  ui.vecRrBox.hidden = !s.rerank.enabled;
+  setVal(ui.vecRrUrl, s.rerank.url);
+  setVal(ui.vecRrModel, s.rerank.model);
+  setVal(ui.vecRrTop, String(s.rerank.topN));
+  const rhas = vectors.hasKey(RERANK_KEY_STORAGE);
+  ui.vecRrKey.placeholder = rhas ? '已经存了一个（不显示）' : '没存密钥';
+  ui.vecRrKeyNote.textContent = rhas ? '这个浏览器里存着重排序的密钥。' : '这个浏览器里没有存重排序的密钥。';
+  const problem = vectors.problem();
+  const model = effectiveModel(s);
+  ui.vecNow.textContent = !s.enabled ? '现在：关着（只用关键词）。'
+    : problem ? `现在：打开了，但还不能用——${problem}。`
+      : `现在：${s.backend === 'custom' ? `自己填写 ${s.model} @ ${s.url}` : `酒馆的「${src.label}」${model ? `（${model}）` : ''}`}${s.rerank.enabled ? `，重排序 ${s.rerank.model}` : ''}。`;
+  const st = vectors.status();
+  const parts = [];
+  if (st.syncing) parts.push('正在同步这段聊天的向量…');
+  else if (st.lastSync) parts.push(`这段聊天上次同步：共 ${st.lastSync.total} 条，新算 ${st.lastSync.inserted} 条、删掉 ${st.lastSync.removed} 条。`);
+  if (st.lastQuery) parts.push(st.lastQuery.error ? `上次生成前找：没成功（${st.lastQuery.ms} 毫秒）。` : `上次生成前找：找回 ${st.lastQuery.found} 条，用了 ${st.lastQuery.ms} 毫秒${st.lastQuery.reranked ? '（含重排序）' : ''}；放进提示词的有 ${runtime.status().semantic || 0} 条是关键词没点到的。`);
+  if (st.error) parts.push(`最近的问题：${st.error}`);
+  ui.vecStatus.textContent = parts.join(' ');
 }
 /** 「通用 · 模型接口」页签（5d）：选用哪个模型；自己填写的密钥只进这个浏览器 */
 function buildModelSection() {
@@ -1094,8 +1375,10 @@ function renderModel() {
 }
 function onConsoleTab(id) {
   if (id === 'model') renderModel();
+  if (id === 'vector') renderVector();
   if (id === 'card' || id === 'settings') ui.slots[id].prepend(ui.pickBox);
   if (id === 'settings' || id === 'defaults') ui.slots[id].append(ui.settingsBlock);
+  if (id === 'settings') ui.slots.settings.append(ui.fields.node);
   renderConsole();
   if ((id === 'settings' || id === 'defaults') && ui.freshenHide) ui.freshenHide();
 }
@@ -1107,6 +1390,12 @@ function renderConsole() {
   const cur = state.panel || { enabled: false };
   if (ui.wandToggle) ui.wandToggle.checked = !!entrySetting('wand').enabled;
   if (ui.ballToggle) ui.ballToggle.checked = !!ballSettings().enabled;
+  if (ui.namesToggle) {
+    const n = entrySetting('names');
+    ui.namesToggle.checked = !!n.enabled;
+    ui.uidHintToggle.checked = !!n.uidHint;
+    ui.uidHintToggle.disabled = !n.enabled;
+  }
   if (ui.drawerStatus) {
     ui.drawerStatus.textContent = state.card
       ? `当前角色卡「${state.card.name || '未命名'}」：变量面板${cur.enabled ? '开' : '关'}，自动存档${state.archive && state.archive.enabled ? '开' : '关'}。`
@@ -1182,6 +1471,12 @@ function renderConsole() {
     if (globalThis.document.activeElement !== ui.repairTags) ui.repairTags.value = repairCfg.thinkTags.join(', ');
     ui.repairStatus.textContent = live ? describeRepairStatus() : '';
   }
+  // 字段分层：这张卡开着自动存档、有集合时才出现
+  ui.fields.render(!global && v.cardId && cfg && Array.isArray(cfg.collections) && cfg.collections.length ? {
+    cardId: v.cardId, config: cfg, current: v.current,
+    stat: v.current ? state.stat : null, store: v.current ? readStore(ctx().chatMetadata) : null,
+    layers: v.profile && v.profile.fieldLayers ? v.profile.fieldLayers : null,
+  } : null);
 
   // 安装这一块：按这张卡的情况决定哪些按钮出现
   const ours = !!(v.inspection && v.inspection.installed);
@@ -1357,6 +1652,39 @@ const doInstall = () => guarded(async () => {
   return true;
 });
 
+/** ③智能助手改结构（第 14 条，§9.25.25）：用户确认过的脚本复制一份副本装上；副本的设置 = 原卡的设置 + 带记事的适配配置 */
+async function doNativeRework({ cardId, cardName, code, addActive = [], warnings = [] }) {
+  if (!cardId || stopIfDrift(cardId)) return false;
+  const all = profiles();
+  const p = settings.getProfile(all, cardId);
+  if (!p || !p.config || !Array.isArray(p.config.collections)) throw new Error('这张卡还没有存适配配置：先在「原生 MVU 卡：适配」里写一份并保存。');
+  const yes = await confirmBox([
+    `要给原生卡${cardTitle(cardName, cardId)}复制一份副本，装上改好的变量结构吗？`,
+    '原卡不会被改动。副本里原来的结构脚本停用（留着，撤回时恢复），加上改好的脚本、核心记事的初始变量和更新规则（在副本自己的世界书里）。',
+    addActive.length ? `给 ${addActive.join('、')} 加「活跃」开关：离场时按它移出变量。` : '不加「活跃」开关。',
+    ...warnings.map(w => `提醒：${w}`),
+  ]);
+  if (!yes || stopIfDrift(cardId)) return false;
+  const now = new Date().toISOString();
+  const r = await installNativeRework(io, { avatar: cardId, code, nativeConfig: p.config, addActive, now });
+  const c = ctx();
+  const notes = [...r.notes];
+  // 原卡的正则放行了的话，副本也放行（副本是新卡，不在名单里）
+  if (Array.isArray(c.extensionSettings.character_allowed_regex) && c.extensionSettings.character_allowed_regex.includes(cardId) && !c.extensionSettings.character_allowed_regex.includes(r.target)) {
+    c.extensionSettings.character_allowed_regex.push(r.target);
+    notes.push('原卡的正则放行了，副本也一样放行。');
+  }
+  settings.copyProfile(all, cardId, r.target, { cardName: r.targetName, now });
+  const saved = settings.saveProfile(all, r.target, { config: r.adapterConfig, cardName: r.targetName, now });
+  if (!saved.ok) notes.push(`副本的设置没存上：${saved.errors.join('；')}。可以在副本的「卡设置」里看看。`);
+  saveSettings();
+  notes.push('第一次打开副本时，酒馆助手会问要不要启用这张卡自带的脚本，请选启用；没有弹窗的话，到酒馆助手的脚本库里把「角色脚本」打开。打开副本后开一个新聊天，记事从新聊天的第一条消息开始有。');
+  if (ui.backupToggle && ui.backupToggle.checked) { saveFile(backupName(r.target, now), JSON.stringify(r.backup, null, 2)); notes.push('副本改之前的备份文件已交给浏览器下载。'); }
+  showResult('装好了：智能助手改的结构', notes);
+  toast('success', '装好了。改的是复制出来的副本，原卡没动。');
+  return true;
+}
+
 /** UP 附加那一块：只在选中的是 UniPhone 做的卡时出现 */
 function renderUp(v, up) {
   ui.up.node.hidden = !(up && up.isUp);
@@ -1516,6 +1844,19 @@ function commitSetting(key, value) {
   refreshAll();
 }
 
+/** 字段分层（第 11 条）：存这张卡某个集合的简要、只写不读；layer = null 改回卡作者的 */
+function saveFieldLayer(path, layer) {
+  if (!view.cardId) return { ok: false, errors: ['没选中卡'] };
+  const base = (view.profile && (view.profile.baseConfig || view.profile.config)) || { collections: [] };
+  const res = settings.setFieldLayer(profiles(), view.cardId, path, layer, { base, cardName: view.card ? view.card.name : '', now: new Date().toISOString() });
+  if (!res.ok) toast('error', `没能保存：${(res.errors || []).join('；')}`);
+  else saveSettings();
+  cfgCache = null;
+  if (view.current) runtime.reload(); // 下一轮的存档资料按新的层级放
+  refreshAll();
+  return res;
+}
+
 /** 把这张卡单独设的几项（记事数量、隐藏楼层、补写）改回跟着「所有卡的默认」 */
 function doResetOverrides() {
   if (!view.cardId || !view.profile) return;
@@ -1589,7 +1930,7 @@ async function refreshAll() {
 let refreshTimer = 0;
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => { refreshAll().then(refreshLibrary).catch(fail); }, 300);
+  refreshTimer = setTimeout(() => { refreshAll().then(refreshLibrary).then(() => { chatNames.scan(); }).catch(fail); }, 300);
 }
 
 function mount() {
@@ -1637,7 +1978,9 @@ function mountWand() {
 function setEntry(name, on) {
   entrySetting(name).enabled = !!on;
   saveSettings();
-  if (name === 'wand') mountWand(); else mountBall();
+  if (name === 'wand') mountWand();
+  else if (name === 'names') { chatNames.scan(); runtime.reload(); renderConsole(); }
+  else mountBall();
 }
 
 // ───────── 别处打开控制台：斜杠命令（快速回复 QR 的按钮可以直接写它）、事件（酒馆助手脚本的按钮用） ─────────
@@ -1646,7 +1989,7 @@ function setEntry(name, on) {
 const OPEN_TARGETS = {
   '': ['console', null], 控制台: ['console', null], console: ['console', null],
   角色卡: ['console', 'card'], card: ['console', 'card'], 设置: ['console', 'settings'], 卡设置: ['console', 'settings'], settings: ['console', 'settings'],
-  默认设置: ['console', 'defaults'], 全局: ['console', 'defaults'], defaults: ['console', 'defaults'], 模型接口: ['console', 'model'], model: ['console', 'model'],
+  默认设置: ['console', 'defaults'], 全局: ['console', 'defaults'], defaults: ['console', 'defaults'], 模型接口: ['console', 'model'], model: ['console', 'model'], 向量化: ['console', 'vector'], vector: ['console', 'vector'],
   资料库: ['library', null], library: ['library', null], 待处理: ['library', 'dupes'], dupes: ['library', 'dupes'], 面板: ['library', 'panel'], 变量面板: ['library', 'panel'], panel: ['library', 'panel'],
   存档: ['library', 'archive'], archive: ['library', 'archive'], 图鉴: ['library', 'dex'], dex: ['library', 'dex'], 备份: ['library', 'backup'], backup: ['library', 'backup'],
 };
@@ -1804,7 +2147,7 @@ function start() {
   globalThis[READ_API] = readApi;
   const t = ctx().eventTypes || {};
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
-  on(t.CHAT_CHANGED, () => { cfgCache = null; runtime.reload(); runtime.open(); clearTimeout(repairTimer); repairer.reset(); });
+  on(t.CHAT_CHANGED, () => { cfgCache = null; storeVersion++; runtime.reload(); runtime.open(); scheduleVectorSync(1500); clearTimeout(repairTimer); repairer.reset(); });
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
   on(MVU_COMMAND_PARSED, (variables, commands, text) => { if (quietParse) return; runtime.onCommandParsed(variables, commands, text); });
   on(MVU_UPDATE_ENDED, (variables, before) => {
@@ -1833,7 +2176,7 @@ function start() {
     const n = extraModelHistory();
     if (n) runtime.onExtraRequest(data.chat, n);
   });
-  for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
+  for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.USER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();
   // 更新检查会让酒馆在服务器上联网查一次，可能要等几秒，所以放在后台，不挡界面
   checkUpdate(false).then(r => { if (r && r.status === 'available') toast('info', r.message); });

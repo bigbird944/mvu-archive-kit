@@ -239,7 +239,7 @@ export function removeInjection(card) {
  * @param inspection   inspectCard 的结果（用来知道该停用原卡的哪些组件）
  * @param mvuPreset    组件里带了 MVU 预设（role 为 'mvu'）时，写预设名；只允许用在原本没有 MVU 的卡上
  */
-export function planInjection(card, { components = {}, summaryMode = '', inspection = null, adapterConfig = null, integration = 'standalone', mvuPreset = '', duplicatedFrom = '', now = '' } = {}) {
+export function planInjection(card, { components = {}, summaryMode = '', inspection = null, adapterConfig = null, integration = 'standalone', mvuPreset = '', duplicatedFrom = '', now = '', disableScripts = [] } = {}) {
   if (!['', 'replace-original', 'keep-original', 'merge'].includes(summaryMode)) throw new Error(`不认识的摘要处理方式：${summaryMode}`);
   const findings = inspection && inspection.summary ? inspection.summary.findings : [];
   if (findings.some(f => f.confidence === 'high') && !summaryMode) {
@@ -279,6 +279,12 @@ export function planInjection(card, { components = {}, summaryMode = '', inspect
     for (const x of entriesOf(out)) if (e.has(entryRef(x))) { x.enabled = false; disabled.entries.push(entryRef(x)); }
     for (const x of regexesOf(out)) if (r.has(str(x.id) || str(x.scriptName))) { x.disabled = true; disabled.regexes.push(str(x.id) || str(x.scriptName)); }
     for (const x of scriptsOf(out)) if (s.has(str(x.id) || str(x.name))) { x.enabled = false; disabled.scripts.push(str(x.id) || str(x.name)); }
+  }
+  // 点名要停用的脚本（智能助手改结构时停用原来的结构脚本，第 14 条）：同样记下，撤回时恢复启用
+  const offs = new Set(Array.isArray(disableScripts) ? disableScripts : []);
+  for (const x of scriptsOf(out)) {
+    const ref = str(x.id) || str(x.name);
+    if (offs.has(ref) && !disabled.scripts.includes(ref)) { x.enabled = false; disabled.scripts.push(ref); }
   }
 
   const th = isObj(ext.tavern_helper) ? ext.tavern_helper : {};

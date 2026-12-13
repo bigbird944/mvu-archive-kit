@@ -32,6 +32,12 @@ import * as readMod from '../core/read.mjs';
 import * as kitMod from '../core/kitentry.mjs';
 import * as odMod from '../core/ondemand.mjs';
 import * as duMod from '../core/dupes.mjs';
+import * as vecMod from '../core/vector.mjs';
+import * as vecShell from '../shell/vectors.mjs';
+import * as rwMod from '../core/rework.mjs';
+import * as fieldsMod from '../ui/fields.mjs';
+import * as namesMod from '../ui/chatnames.mjs';
+import * as uidMod from '../core/uid.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -1454,7 +1460,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const selTab = (d = pg) => tabsOf(d).find(n => n.attrs['aria-selected'] === 'true').textContent;
     const tab = (label, d = pg) => tabsOf(d).find(n => n.textContent === label);
     const groupBtn = label => all(pg).find(n => n.className === 'mvk-con-group' && n.textContent === label);
-    eq(tabsOf().map(n => [n.textContent, n.attrs['aria-selected'], n.hidden]), [['角色卡', 'true', false], ['卡设置', 'false', false], ['默认设置', 'false', true], ['模型接口', 'false', true]], '两组四个页签：先显示「这张卡 · 角色卡」，「通用」那组的页签收着');
+    eq(tabsOf().map(n => [n.textContent, n.attrs['aria-selected'], n.hidden]), [['角色卡', 'true', false], ['卡设置', 'false', false], ['默认设置', 'false', true], ['模型接口', 'false', true], ['向量化', 'false', true]], '两组五个页签：先显示「这张卡 · 角色卡」，「通用」那组的页签收着');
     eq(all(pg).filter(n => n.className === 'mvk-con-group').map(n => [n.textContent, n.attrs['aria-pressed']]), [['这张卡', 'true'], ['通用', 'false']], '最上面二选一「这张卡 | 通用」');
     ok(all(pg).some(n => n.tag === 'select' && n.attrs['aria-label'] === '看哪张角色卡') && !all(pg).some(n => n.tag === 'select' && n.attrs['aria-label'] === '改哪一层'), '上面有选卡；「改哪一层」下拉框去掉了（两层各一个页签）');
     tab('卡设置').listeners.click();
@@ -1500,7 +1506,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(nativeBox && nativeBox.hidden, '不是原生 MVU 卡：「原生 MVU 卡：适配」那一块藏着');
     const inNative = new Set(all(nativeBox));
     const buttons = all(pg).filter(n => n.attrs.role === 'button' && !inNative.has(n)).map(n => n.textContent);
-    eq(buttons, ['装上 UP 附加', '撤回 UP 附加', '在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '存密钥', '清掉密钥', '试一下'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下）');
+    eq(buttons, ['装上 UP 附加', '撤回 UP 附加', '在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '这一组改回卡作者的', '存密钥', '清掉密钥', '试一下', '存密钥', '清掉密钥', '存密钥', '清掉密钥', '试一下', '重建这段聊天的向量'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下；向量化页签有向量、重排序两组密钥按钮和试一下、重建）');
     const btn = label => all(pg).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
@@ -1576,7 +1582,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith(`最近一次（第 ${staleAt} 层）：第 ${staleAt} 层的变量更新块没写完`)), '补写那一块的状态行也写着');
     context.chat.pop();
     // 记事的数量：这张卡有记事，所以出现；改一个数立刻按卡保存
-    const numInputs = all(pg).filter(n => n.tag === 'input' && n.type === 'number' && n.min !== '16'); // 模型接口页签的「最多回复多少 token」（至少 16）不算
+    const numInputs = all(pg).filter(n => n.tag === 'input' && n.type === 'number' && n.min !== '16' && !String(n.className).includes('mvk-vec-num')); // 向量化页签的几个数也不算 // 模型接口页签的「最多回复多少 token」（至少 16）不算
     eq([numInputs.length, numInputs[0].value, numInputs[0].min], [9, '10', '1'], '隐藏楼层的层数排在记事前面：默认 10 层，至少 1 层');
     ok(set.SETTING_NOTES.hide.note.includes('不会再触发世界书的绿灯条目') && texts().some(t => t.includes('不会再触发世界书的绿灯条目')), '隐藏楼层的说明里写着：旧楼层里的关键词不再触发世界书');
     ok(typeof globalThis.mvuArchiveKit_interceptGeneration === 'function', '生成拦截器挂在 manifest 写的那个名字上');
@@ -1698,7 +1704,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的，第五个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
+    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的，第五个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；后面是字段分层、模型接口、向量化的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
     ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|') === '必装（测试中）|战斗向（测试中）|生活向（测试中）|全面向（测试中）', '安装列表里只有四类预设，必装排第一（第 27 条拿掉了旧预设）');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 
@@ -1749,9 +1755,12 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     for (const f of handlers.chat_id_changed) f();
     await new Promise(r => setTimeout(r, 420));
     toasts.length = 0;
+    tab('向量化').listeners.click();
+    ok(texts().some(t => t === '现在：关着（只用关键词）。'), '「向量化」页签：默认关着');
+    ok(!all(pg).some(n => n.tag === 'input' && n.type === 'password' && n.value), '密钥框是空的');
     tab('模型接口').listeners.click();
-    eq(all(pg).filter(n => n.className.startsWith('mvk-con-panel')).map(n => !n.hidden), [false, false, false, true], '只显示选中的页签');
-    eq(tabsOf().map(n => n.hidden), [true, true, false, false], '只露出这一组的页签');
+    eq(all(pg).filter(n => n.className.startsWith('mvk-con-panel')).map(n => !n.hidden), [false, false, false, true, false], '只显示选中的页签');
+    eq(tabsOf().map(n => n.hidden), [true, true, false, false, false], '只露出这一组的页签');
     ok(texts().some(t => t.includes('自己填的密钥只存在这个浏览器里')), '「模型接口」还是占位，写着定下来的做法');
     pg.close();
     eq(pg.open, false, '关掉控制台');
@@ -3778,7 +3787,7 @@ await test('5d 图鉴页：让模型做成模板（草稿进编辑框、原话�
   }
 });
 
-await test('5e 原生 MVU 卡：三选一（③还不能选）；让模型写适配配置（只发结构轮廓、原话给看、核对过才存，选②时去掉记事）；①列出像记事的字段和写到它的世界书条目', async () => {
+await test('5e 原生 MVU 卡：三选一（第 14 条起③能选）；让模型写适配配置（只发结构轮廓、原话给看、核对过才存，选②时去掉记事）；①列出像记事的字段和写到它的世界书条目', async () => {
   const all = n => [n, ...n.children.flatMap(all)];
   const mk = tag => {
     const n = { tag, className: '', textContent: '', children: [], attrs: {}, listeners: {}, hidden: false, value: '', disabled: false, checked: false,
@@ -3814,7 +3823,7 @@ await test('5e 原生 MVU 卡：三选一（③还不能选）；让模型写适
   block.render(v);
   ok(!block.node.hidden && texts().includes('还没有适配配置：插件不会给这张卡存档。'), '原生卡：写明还没适配');
   const radios = all(block.node).filter(n => n.tag === 'input' && n.type === 'radio');
-  eq(radios.map(r => [r.value, r.disabled]), [['disable', false], ['structure', false], ['assistant', true]], '三选一，③还不能选');
+  eq(radios.map(r => [r.value, r.disabled]), [['disable', false], ['structure', false], ['assistant', false]], '三选一，③能选了（第 14 条）');
   radios[0].checked = true; radios[0].fire('change');
   eq(choices['原生.png'], 'disable', '选择存下来');
   ok(texts().some(t => t.startsWith('· 剧情.近期事件：像「摘要」，世界书里写到它的条目：更新规则')) && texts().some(t => t.startsWith('· 剧情.伏笔：像「未了结」，世界书里没有条目写到它')), '①：列出像记事的字段和写到它的条目');
@@ -4841,6 +4850,312 @@ await test('第 28 条：UP 用 move 改名——旧键记「改名」不记「�
   ok(!store.objects.角色档案.神秘少女.renamedTo, '撤回第 3 层：改名记录去掉');
   const r2 = core.onUpdateEnded({ store, config, before: a, after: b, floor: 3 });
   eq(r2.archived.find(x => x.key === '神秘少女').reason, 'removed', '没有 move 指令时照旧记被删除');
+});
+
+// ───────── v0.8 第 12 条：向量化（§9.30） ─────────
+const vecConfig = () => core.normalizeConfig({ collections: [{ id: '角色', path: '角色', nameField: '名称', aliasField: '外号', briefFields: ['身份'] }], notes: {} }).config;
+const vecStore = config => {
+  const store = core.createStore();
+  core.recordObject(store, config, '角色', 'char00001', { 名称: '南门守卫', 外号: ['老刘'], 身份: '守城门的兵', 心声: '想回家' }, 3, 'absent');
+  core.recordObject(store, config, '角色', 'char00002', { 名称: '艾莉娅', 身份: '同伴' }, 5, 'live');
+  store.notes = { summaries: [{ id: 'f00002', floor: 2, text: '守城门的兵收了过路费才放行', uids: [] }, { id: 'f00004', floor: 4, text: '在酒馆吃了红烧肉', uids: [] }], marks: [], offset: 0 };
+  return store;
+};
+
+await test('向量化：要算向量的条目——摘要、已离开变量的对象（名字、别名、简要字段），在场的不算；散列跟着文字变', () => {
+  const config = vecConfig();
+  const store = vecStore(config);
+  const items = vecMod.vectorItems({ store, config });
+  eq(items.map(i => `${i.kind}:${i.ref}`), ['summary:f00002', 'summary:f00004', 'object:char00001'], '在场的艾莉娅不算');
+  ok(items[0].text === '第 2 层｜守城门的兵收了过路费才放行', '摘要写成「第 N 层｜原文」');
+  ok(items[2].text.includes('南门守卫、老刘') && items[2].text.includes('身份：守城门的兵') && !items[2].text.includes('想回家'), '对象只带名字、别名、简要字段');
+  const again = vecMod.vectorItems({ store, config });
+  eq(again.map(i => i.hash), items.map(i => i.hash), '没变就是同一个散列');
+  store.notes.summaries[1].text = '在酒馆吃了糖醋鱼';
+  const changed = vecMod.vectorItems({ store, config });
+  ok(changed[1].hash !== items[1].hash && changed[0].hash === items[0].hash, '改了文字的换散列，别的不变');
+  const d = vecMod.diffIndex(changed, items.map(i => i.hash));
+  eq([d.insert.map(i => i.ref), d.remove], [['f00004'], [items[1].hash]], '增量：只算改了的，删掉旧的');
+  ok(Number.isSafeInteger(vecMod.stringHash('测试')) && vecMod.stringHash('a') !== vecMod.stringHash('b'), '散列是安全整数');
+});
+
+await test('向量化：设置默认关、坏值换默认；找回的散列分好类；查询文字最后一条消息在前', () => {
+  const s = vecMod.normalizeVectorSettings({ enabled: 'yes', topK: 999, threshold: 2, source: '乱写', rerank: { enabled: true } });
+  eq([s.enabled, s.topK, s.threshold, s.source, s.backend], [false, 12, 0.3, 'openai', 'tavern'], '坏值换默认，默认关');
+  eq(vecMod.vectorSettingsProblem({ ...s, enabled: true }), '重排序打开了，但地址或模型没填', '重排序没填全会说');
+  eq(vecMod.vectorSettingsProblem(vecMod.normalizeVectorSettings({ enabled: true, backend: 'custom', url: 'x' })), '没填接口地址（要 http:// 或 https:// 开头）', '自己填写要地址');
+  eq(vecMod.effectiveModel(vecMod.normalizeVectorSettings({ source: 'siliconflow' })), 'BAAI/bge-m3', '没填模型用来源的默认');
+  const config = vecConfig();
+  const items = vecMod.vectorItems({ store: vecStore(config), config });
+  const p = vecMod.semanticPicks([items[2].hash, 123, items[0].hash, items[0].hash], items);
+  eq([p.objects, p.summaries, p.total], [[{ collection: '角色', key: 'char00001' }], ['f00002'], 2], '认不出的、重复的丢掉');
+  eq(vecMod.vectorQueryText(['上一条回复很长很长的结尾', '玩家刚说的话'], 600), '玩家刚说的话\n上一条回复很长很长的结尾', '最后一条在前');
+  eq(vecMod.vectorQueryText(['前文', '一二三四五六'], 4), '一二三四', '超长截断');
+  ok(Math.abs(vecMod.cosine([1, 0], [1, 0]) - 1) < 1e-9 && vecMod.cosine([1, 0], [0, 1]) === 0, '余弦');
+});
+
+await test('向量化：找回来的旧摘要、存档对象和关键词命中的共用原来的名额', () => {
+  const config = vecConfig();
+  config.notes.skipRecent = 0; config.notes.showSummaries = 0; config.notes.recallSummaries = 1;
+  const store = vecStore(config);
+  const none = notesMod.buildNotesBlock({ store, config, text: '守门卫拦住了我', sent: [] });
+  eq(none.recalled.summaries, 0, '没有向量化：「守门卫」认不出');
+  const sem = { summaries: ['f00002'], digests: [], events: [], objects: [{ collection: '角色', key: 'char00001' }] };
+  const out = notesMod.buildNotesBlock({ store, config, text: '守门卫拦住了我', sent: [], semantic: sem });
+  ok(out.text.includes('第 2 层｜守城门的兵收了过路费') && out.semantic.summaries === 1, '向量化找回的旧摘要放进来');
+  const both = notesMod.buildNotesBlock({ store, config, text: '艾莉娅说守门卫拦住了我', sent: [], semantic: { ...sem, summaries: ['f00004'] } });
+  eq(both.recalled.summaries, 1, '名额还是 recallSummaries 条，不另加');
+  const r = readMod.buildRecall({ store, config, variables: {}, text: '守门卫拦住了我', semantic: sem.objects });
+  eq([r.items.length, r.items[0].tier, r.items[0].semantic, r.semantic], [1, 'brief', true, 1], '没点名的存档对象按简要补进来');
+  ok(core.formatRecall(r, config).includes('没被点名，意思和眼下的话相近'), '提示词里写明是意思相近找来的');
+  const named = readMod.buildRecall({ store, config, variables: {}, text: '老刘拦住了我', semantic: sem.objects });
+  eq([named.items.length, named.semantic], [1, 0], '关键词已经点到名的不重复');
+  config.recall.brief = 0;
+  const capped = readMod.buildRecall({ store, config, variables: {}, text: '守门卫拦住了我', semantic: sem.objects });
+  eq([capped.items.length, capped.omitted.brief], [0, 1], '简要名额满了就不放');
+});
+
+await test('向量化：酒馆接口——增量同步、查询按门槛取 metadata、重排序重新排；报错不带密钥', async () => {
+  const config = vecConfig();
+  const store = vecStore(config);
+  const calls = [];
+  const index = new Map();
+  let rerankOrder = null;
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, body });
+    const res = (j, status = 200) => ({ ok: status === 200, status, text: async () => (typeof j === 'string' ? j : JSON.stringify(j)), json: async () => j });
+    if (url === '/api/vector/list') return res([...index.keys()]);
+    if (url === '/api/vector/insert') { for (const it of body.items) index.set(it.hash, it); return res(''); }
+    if (url === '/api/vector/delete') { for (const h of body.hashes) index.delete(h); return res(''); }
+    if (url === '/api/vector/query') return res({ metadata: [...index.values()].filter(it => it.text.includes('守城门')), hashes: [...index.keys()] });
+    if (url.endsWith('/rerank')) { rerankOrder = body.documents; return res({ results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }] }); }
+    if (url.endsWith('/bad/embeddings')) return res('密钥 sk-SECRET 不对', 401);
+    return res({}, 404);
+  };
+  const storage = new Map();
+  const stor = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) };
+  let settingsObj = { enabled: true, source: 'openai' };
+  const logs = [];
+  const svc = vecShell.createVectorService({ ctx: () => ({ getRequestHeaders: () => ({ 'Content-Type': 'application/json' }) }), getSettings: () => settingsObj, storage: stor, fetchImpl, rows: vecShell.memoryRows(), log: (l, m) => logs.push(m) });
+  const r1 = await svc.sync({ store, config, chatId: '聊天A' });
+  eq([r1.inserted, r1.removed, index.size], [3, 0, 3], '第一次全部算');
+  const ins = calls.find(c => c.url === '/api/vector/insert').body;
+  ok(ins.collectionId === vecShell.collectionIdOf('聊天A') && ins.model === 'text-embedding-3-small', '集合按聊天分，带上模型');
+  const r2 = await svc.sync({ store, config, chatId: '聊天A' });
+  eq([r2.inserted, r2.removed], [0, 0], '没变就不再算');
+  store.notes.summaries.pop();
+  const r3 = await svc.sync({ store, config, chatId: '聊天A' });
+  eq([r3.inserted, r3.removed, index.size], [0, 1, 2], '回退掉的摘要从库里删掉');
+  const q = await svc.query({ store, config, chatId: '聊天A', text: '守门卫' });
+  eq([q.summaries, q.objects.map(o => o.key)], [['f00002'], ['char00001']], '过了门槛的按种类分好');
+  settingsObj = { ...settingsObj, rerank: { enabled: true, url: 'https://rr.example/v1', model: 'rr', topN: 1 } };
+  const q2 = await svc.query({ store, config, chatId: '聊天A', text: '守门卫' });
+  eq([q2.total, rerankOrder.length], [1, 2], '重排序以后只留 topN 条');
+  storage.set(vecShell.KEY_STORAGE, 'sk-SECRET');
+  settingsObj = { enabled: true, backend: 'custom', url: 'https://x.example/bad', model: 'm' };
+  const q3 = await svc.query({ store, config, chatId: '聊天A', text: '守门卫' });
+  ok(q3.total === 0 && q3.error && !q3.error.includes('sk-SECRET') && q3.error.includes('***'), '出错时返回空结果，报错里的密钥换成 ***');
+  ok(logs.every(m => !m.includes('sk-SECRET')), '日志里也没有密钥');
+  settingsObj = { enabled: false };
+  eq(await svc.sync({ store, config, chatId: '聊天A' }), null, '关着时不发请求');
+});
+
+await test('向量化：自己填写——向量存在浏览器里，余弦找前几条，换模型分开存', async () => {
+  const config = vecConfig();
+  const store = vecStore(config);
+  const vecOf = t => (t.includes('守') ? [1, 0.1] : t.includes('红烧肉') ? [0, 1] : [0.7, 0.3]);
+  let embedCalls = 0;
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    embedCalls++;
+    return { ok: true, status: 200, json: async () => ({ data: body.input.map((t, i) => ({ index: i, embedding: vecOf(t) })) }) };
+  };
+  const rows = vecShell.memoryRows();
+  let settingsObj = { enabled: true, backend: 'custom', url: 'https://e.example/v1', model: 'm1', threshold: 0.5, topK: 5 };
+  const svc = vecShell.createVectorService({ ctx: () => ({}), getSettings: () => settingsObj, storage: { getItem: () => null }, fetchImpl, rows });
+  await svc.sync({ store, config, chatId: 'B' });
+  eq(rows.m.size, 3, '三条都存进浏览器');
+  const q = await svc.query({ store, config, chatId: 'B', text: '守门卫' });
+  eq(q.summaries, ['f00002'], '找回意思相近的那条，红烧肉那条低于门槛');
+  settingsObj = { ...settingsObj, model: 'm2' };
+  const before = embedCalls;
+  await svc.sync({ store, config, chatId: 'B' });
+  ok(rows.m.size === 6 && embedCalls > before, '换了模型重新算一份，旧模型的留着');
+});
+
+// ───────── v0.8 第 14 条：智能助手改结构（原生卡③，§9.25.25） ─────────
+const RW_ORIG = "import { registerMvuSchema } from 'https://example.com/mvu_zod.js';\nexport const Schema = z.object({\n  角色: z.record(z.string(), z.object({ 好感: z.number().prefault(0) })),\n});\n$(() => {\n  registerMvuSchema(Schema);\n});";
+const rwCard = () => ({ name: '原生卡', avatar: '原生.png', data: { name: '原生卡', extensions: { tavern_helper: { scripts: [{ type: 'script', id: 's1', name: '变量结构', enabled: true, content: RW_ORIG, info: '', button: { enabled: false, buttons: [] }, data: {} }, { type: 'script', id: 's2', name: '别的脚本', enabled: true, content: 'console.log(1)' }] } } } });
+const rwNotes = () => rwMod.extractNotesBlock(readFileSync(plugin('预设/版块/核心/结构.js'), 'utf8'));
+const rwGood = (extra = '') => RW_ORIG.replace('export const Schema', `${rwNotes()}\nexport const Schema`).replace('  角色: z.record(z.string(), z.object({ 好感: z.number().prefault(0) })),', `  角色: z.record(z.string(), z.object({ 好感: z.number().prefault(0)${extra} })),\n  记事: 记事,`);
+
+await test('第 14 条：改结构的纯逻辑——找结构脚本、请求里只有脚本和记事定义、取代码块、核对（语法、import、记事原样、少了哪几行）', () => {
+  eq(rwMod.findSchemaScripts(rwCard()).map(s => s.id), ['s1'], '只认注册结构的那个脚本');
+  const notes = rwNotes();
+  ok(notes.includes('const 未了结 = z.object({') && !notes.includes('@记事'), '记事那段从核心版块里取出来');
+  const ask = rwMod.buildReworkAsk({ cardName: '原生卡', script: RW_ORIG, notesBlock: notes, addActive: ['角色'] });
+  ok(ask.prompt.includes(RW_ORIG) && ask.prompt.includes('const 未了结') && ask.system.includes('角色'), '请求里有原脚本、记事定义、要加活跃的集合');
+  eq(rwMod.parseReworkReply(`好的：\n\`\`\`js\n${rwGood()}\n\`\`\`\n改完了`), rwGood(), '取出代码块');
+  const ok1 = rwMod.checkRework({ original: RW_ORIG, code: rwGood(), notesBlock: notes });
+  eq([ok1.ok, ok1.errors, ok1.missing], [true, [], []], '原样保留、加了记事：通过');
+  const lostImport = rwMod.checkRework({ original: RW_ORIG, code: rwGood().replace(/^import.*\n/, ''), notesBlock: notes });
+  ok(!lostImport.ok && lostImport.errors.some(e => e.includes('import 不见了')), '丢了 import：不通过');
+  const bad = rwMod.checkRework({ original: RW_ORIG, code: rwGood().replace('记事: 记事,', '记事: 记事,,,)'), notesBlock: notes });
+  ok(!bad.ok && bad.errors.some(e => e.startsWith('脚本有语法错误')), '语法错：不通过');
+  const noNotes = rwMod.checkRework({ original: RW_ORIG, code: RW_ORIG.replace('  角色:', '  记事: 记事,\n  角色:'), notesBlock: notes });
+  ok(!noNotes.ok && noNotes.errors.some(e => e.startsWith('记事那段没有原样放进去')), '没放记事定义：不通过');
+  const changed = rwMod.checkRework({ original: RW_ORIG, code: rwGood().replace('.prefault(0)', '.prefault(5)'), notesBlock: notes });
+  ok(changed.ok && changed.missing.length === 1 && changed.warnings.some(w => w.includes('1 行')), '改了原来的一行：提醒并列出来');
+  const act = rwMod.checkRework({ original: RW_ORIG, code: rwGood(), notesBlock: notes, addActive: ['角色'] });
+  ok(act.warnings.some(w => w.includes('活跃')), '要加活跃却没加：提醒');
+});
+
+await test('第 14 条：合并适配配置——原生卡的集合 + 记事；加了活跃的集合按活跃=false 离场', () => {
+  const kit = kitMod.parseKitEntries({ entries: [{ comment: '[mvu_kit][存档插件]原生附加', content: readFileSync(plugin('预设/原生附加/适配.yaml'), 'utf8'), disable: true }], parse: kitParse });
+  eq(kit.errors, [], '原生附加的作者参数能读');
+  const native0 = { name: '原生卡', collections: [{ id: '角色', path: '角色', nameField: '', matchKey: true }, { id: '物品', path: '物品', presence: { field: '在场', absentValues: [false] } }] };
+  eq(rwMod.activeCandidates(native0), [{ path: '角色', label: '角色' }], '没有离场字段的集合可以加活跃');
+  const merged = rwMod.mergeReworkConfig(native0, kit.config, ['角色']);
+  const n = core.normalizeConfig(merged);
+  eq(n.errors, [], '合并后的配置通过检查');
+  eq(n.config.collections.map(c => c.path), ['角色', '物品', '记事.总结', '记事.大总结', '记事.未了结'], '原生卡的集合在前，记事三栏在后');
+  eq([n.config.collections[0].presence.field, n.config.sweep, n.config.notes.path], ['活跃', 'user', '记事'], '角色按活跃离场、玩家发消息时移出；记事装上了');
+  let err = '';
+  try { rwMod.mergeReworkConfig(null, kit.config); } catch (e) { err = e.message; }
+  ok(err.includes('还没有适配配置'), '没有适配配置时不装');
+});
+
+await test('第 14 条：装改好的结构——复制副本、原脚本停用、新脚本和记事条目装上、配置带记事；原卡不动；撤回后原脚本恢复', async () => {
+  const t = fakeTavern({ cards: { '原生.png': rwCard() } });
+  const io = { ...t.io, parseYaml: kitParse };
+  const before = clone(t.cards['原生.png']);
+  const nativeConfig = { name: '原生卡', collections: [{ id: '角色', path: '角色', nameField: '', matchKey: true }] };
+  let err = '';
+  try { await cardio.installNativeRework(io, { avatar: '原生.png', code: RW_ORIG, nativeConfig }); } catch (e) { err = e.message; }
+  ok(err.includes('没通过核对') && Object.keys(t.cards).length === 1, '没核对过的脚本：不复制、不写');
+  const r = await cardio.installNativeRework(io, { avatar: '原生.png', code: rwGood(", 活跃: z.boolean().prefault(true)"), nativeConfig, addActive: ['角色'], now: 'n' });
+  eq(t.cards['原生.png'], before, '原卡一字没动');
+  const copy = t.cards[r.target];
+  const scripts = copy.data.extensions.tavern_helper.scripts;
+  eq(scripts.map(s => [s.id, s.enabled]), [['s1', false], ['s2', true], [rwMod.REWORK_SCRIPT_ID, true]], '原结构脚本停用，别的脚本不动，新脚本开着');
+  ok(scripts[2].content.includes('记事: 记事'), '新脚本是改好的那份');
+  const meta = copy.data.extensions.mvk_archive;
+  eq([meta.disabled.scripts, meta.nativeRework.addActive], [['s1'], ['角色']], '记下停用了哪个、加了活跃的集合');
+  ok(core.normalizeConfig(meta.adapterConfig).config.notes, '卡里的适配配置带记事');
+  const book = Object.values(t.worlds[r.worldName].entries).map(e => e.comment);
+  eq(book, [rwMod.REWORK_INIT_NAME, rwMod.REWORK_RULES_NAME], '副本自己的世界书：初始变量、更新规则');
+  const rules = Object.values(t.worlds[r.worldName].entries)[1].content;
+  ok(rules.includes('【记事】') && rules.includes('角色 里的每个对象有一个「活跃」开关') && !rules.includes('{{'), '规则填好了（记事规则、活跃）');
+  let again = '';
+  try { await cardio.installNativeRework(io, { avatar: r.target, code: rwGood(), nativeConfig }); } catch (e) { again = e.message; }
+  ok(again.includes('已经是本插件的副本'), '副本上不能再装一次');
+  await cardio.uninstallPreset(io, { avatar: r.target });
+  const back = t.cards[r.target];
+  eq(back.data.extensions.tavern_helper.scripts.map(s => [s.id, s.enabled]), [['s1', true], ['s2', true]], '撤回：新脚本去掉，原结构脚本恢复启用');
+  ok(!t.worlds[r.worldName], '插件建的世界书删掉了');
+});
+
+// ───────── v0.8 第 11 条：字段分层（简要 / 完整 / 只写不读，§9.25.4） ─────────
+await test('第 11 条：只写不读的字段不进存档资料（简要、完整都不带），$ 字段照旧去掉；简要按设的来', () => {
+  const col = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', hiddenFields: ['开关'], briefFields: ['身份', '开关'] }] }).config.collections[0];
+  eq(col.hiddenFields, ['开关'], '配置认只写不读');
+  const data = { 身份: '店主', 现状: '在柜台', 开关: true, $私: 1 };
+  eq(core.briefFieldsOf(col, data), ['身份'], '简要里也不带只写不读的');
+  eq(core.shapeData(col, data, 'full'), { 身份: '店主', 现状: '在柜台' }, '完整：去掉只写不读和 $');
+  eq(core.shapeData(col, data, 'brief'), { 身份: '店主' }, '简要：只带简要字段');
+  eq(data.开关, true, '原数据不动');
+  const bad = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', hiddenFields: '开关' }] });
+  ok(bad.errors.some(e => e.includes('hiddenFields')), '写错格式报错');
+  const k = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit] x', JSON.stringify({ 角色: { 只写不读字段: ['开关'] } }))], parse: kitParse });
+  eq(k.config.collections[0].hiddenFields, ['开关'], '作者参数「只写不读字段」能读');
+});
+
+await test('第 11 条：控制台设的字段分层盖在配置上，卡作者配置更新也不冲掉；设成全部完整就是简要一个不带；改回卡作者的', () => {
+  const all = set.repairProfiles({});
+  const base = { collections: [{ id: '角色', path: '角色' }] };
+  eq(set.setFieldLayer(all, 'a.png', '角色', { brief: [], hidden: ['开关'] }, { base, now: 'n' }).ok, true, '没保存过的卡：以卡里的配置为底建一份');
+  let cfg = set.effectiveConfig(set.getProfile(all, 'a.png'));
+  const col = cfg.collections[0];
+  eq([col.hiddenFields, col.briefFields], [['开关'], []], '叠上了');
+  eq(core.briefFieldsOf(col, { 身份: 'x', 现状: 'y' }), [], '简要设成空：不再按字段名猜');
+  set.saveProfile(all, 'a.png', { config: { collections: [{ id: '角色', path: '角色', briefFields: ['现状'] }] }, now: 'm' });
+  cfg = set.effectiveConfig(set.getProfile(all, 'a.png'));
+  eq(cfg.collections[0].hiddenFields, ['开关'], '重新保存配置后字段分层还在');
+  set.setFieldLayer(all, 'a.png', '角色', null, { now: 'k' });
+  cfg = set.effectiveConfig(set.getProfile(all, 'a.png'));
+  eq([cfg.collections[0].hiddenFields, cfg.collections[0].briefFields], [[], ['现状']], '改回卡作者的');
+  ok(!set.getProfile(all, 'a.png').fieldLayers, '没有设过的组就不留 fieldLayers');
+});
+
+await test('第 11 条：字段分层的控制台块——字段来自变量和存档，锚点、$ 字段不能选；选一个字段算出新的两张表', () => {
+  const col = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', nameField: '姓名', aliasField: ['别名'], hiddenFields: ['开关'] }] }).config.collections[0];
+  const stat = { 角色: { 甲: { 姓名: '甲', 别名: [], 身份: '店主', 开关: true, $私: 1, _锁: 2 } } };
+  const store = { objects: { 角色: { 乙: { name: '乙', nodes: [{ floor: 3, reason: 'absent' }], head: { 姓名: '乙', 现状: '离开' } } } } };
+  const r = fieldsMod.fieldRows(col, { stat, store });
+  eq(r.anchors, ['姓名', '别名'], '名称、别名是锚点');
+  eq(r.fields.map(f => [f.name, f.layer, f.locked]), [['身份', 'brief', false], ['开关', 'hidden', false], ['$私', 'hidden', true], ['_锁', 'full', false], ['现状', 'brief', false]], '变量和存档里的字段合起来；按现在的配置标层');
+  ok(r.fields.find(f => f.name === '_锁').note.includes('改不了'), '_ 字段提示改不了');
+  eq(fieldsMod.nextLayer(r, '身份', 'hidden'), { brief: ['现状'], hidden: ['身份', '开关'] }, '选了以后的两张表（$ 字段不写进去）');
+  eq(fieldsMod.layerCollections({ notes: { path: '记事' }, collections: [{ path: '角色' }, { path: '记事.总结' }, { path: '投递', inbox: true }] }).map(c => c.path), ['角色'], '记事、投递口不列');
+});
+
+await test('第 11 条：具名图鉴不放只写不读的字段', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', hiddenFields: ['开关'] }] }).config;
+  const f = dex.formatDex({ templates: [], named: [{ name: '老王', collection: '角色', data: { 身份: '店主', 开关: true } }] }, config);
+  ok(f.text.includes('店主') && !f.text.includes('开关'), '具名一行没有只写不读的字段');
+  eq(core.stripHidden(config.collections[0], { 身份: 'x', 开关: true, 子: { $a: 1, b: 2 } }), { 身份: 'x', 子: { b: 2 } }, 'stripHidden 去掉只写不读（第一层）和 $（各层）');
+});
+
+// ───────── v0.8 第 18 条：引用校验、正文点名字、重名带编号（§9.10、§9.17） ─────────
+await test('第 18 条：引用校验——写进去的编号变量里、仓库里都没有的，丢掉那条指令；整段对象里的只去掉那一项', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', uidPrefix: 'char', ownerField: '归属' }, { id: '物品', path: '物品', uidPrefix: 'item', ownerField: '归属' }] }).config;
+  const stat = { 角色: { char00001: { 名称: '甲' } }, 物品: { item00001: { 名称: '剑', 归属: 'char00001' } } };
+  const store = { objects: { 角色: { char00002: { name: '乙', nodes: [{ floor: 1, reason: 'absent' }], head: { 名称: '乙' } } } } };
+  const commands = [
+    { type: 'set', args: ['物品.item00001.归属', '"char00099"'] }, // 编出来的：丢掉
+    { type: 'set', args: ['物品.item00001.归属', '"char00002"'] }, // 存档里有：留着
+    { type: 'set', args: ['物品.item00001.名称', '"char00099号剑"'] }, // 不是编号的样子：不管
+    { type: 'insert', args: ['物品', 'item00002', JSON.stringify({ 名称: '盾', 归属: 'char00077', 关联: ['char00001', 'char00088'] })] },
+    { type: 'set', args: ['物品.item00001.归属', '"char00003"'] }, // 这一轮新发的：留着
+  ];
+  const r = uidMod.checkReferences({ config, stat, store, commands, created: ['char00003'] });
+  eq(r.dropped, [{ path: '物品.item00001.归属', value: 'char00099' }], '整条值是不存在的编号：丢掉');
+  eq(commands.length, 4, '数组里拿掉了那一条');
+  eq(JSON.parse(commands[2].args[2]), { 名称: '盾', 关联: ['char00001'] }, '整段对象里只去掉不存在的那几项');
+  eq(r.pruned.map(p => p.value), ['char00077', 'char00088'], '记下去掉了哪些');
+  eq(r.unknownPaths, ['item00002'], '路径上编出来的编号只记一句、不动');
+  const none = uidMod.checkReferences({ config: core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config, stat, store, commands: [{ type: 'set', args: ['角色.x', '"char00099"'] }] });
+  eq([none.dropped, none.pruned], [[], []], '没有编号集合的卡不检查');
+});
+
+await test('第 18 条：正文点名字——名字表（重名都留着、编号认准一个）、匹配（每条消息同名只标第一次、英文要整词、带〔编号〕的认编号并藏起来）', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', uidPrefix: 'char' }] }).config;
+  const store = { objects: { 角色: {
+    char00001: { name: '守卫', aliases: ['老兵'], nodes: [{ floor: 3, reason: 'absent' }], head: { 名称: '守卫', 所在: '南门' } },
+    char00002: { name: '守卫', aliases: [], nodes: [{ floor: 5, reason: 'live' }], head: { 名称: '守卫', 所在: '北门' } },
+    char00003: { name: 'Al', aliases: [], nodes: [{ floor: 2, reason: 'live' }], head: { 名称: 'Al' } },
+  } }, dex: { dex00001: { name: '守卫', collection: '角色', floor: 1 }, dex00002: { name: '巡逻兵', collection: '角色', floor: 1 } } };
+  const vm = view.buildViewModel({ store, config });
+  eq(vm.names.get('守卫').map(t => t.key), ['char00002', 'char00001'], '重名的都在（存档里有了，同名图鉴不再列）');
+  eq(vm.names.get('巡逻兵').map(t => t.tab), ['dex'], '只有图鉴的名字指到图鉴');
+  eq(vm.ids.get('char00001').where, '南门', '编号认准一个，带「在哪」');
+  ok(namesMod.describeTarget(vm.ids.get('char00001')).includes('在 南门') && namesMod.describeTarget(vm.ids.get('char00001')).includes('又叫 老兵'), '重名时的区分内容');
+  const m = namesMod.buildMatcher(vm.names, vm.ids);
+  const text = '守卫看了老兵一眼，守卫又说话。Also Al 来了。守卫〔char00001〕点头。（char00002）';
+  const marks = namesMod.findMarks(text, m);
+  eq(marks.map(k => [k.kind, k.word, k.id]), [['name', '守卫', ''], ['name', '老兵', ''], ['name', 'Al', ''], ['id', '守卫', 'char00001'], ['hide', '', 'char00002']], '同名只标第一次；Also 里的 Al 不标；带编号的认准；单独的编号藏起来');
+  eq(text.slice(marks[3].start, marks[3].end), '守卫〔char00001〕', '带编号的一整段');
+  eq(namesMod.resolveTargets(vm, '守卫', 'char00001').map(t => t.key), ['char00001'], '点带编号的：一个');
+  eq(namesMod.resolveTargets(vm, '守卫', '').length, 2, '点不带编号的：两个，要选');
+  eq(namesMod.buildMatcher(new Map(), new Map()), null, '没有名字时不扫');
+});
+
+await test('第 18 条：重名带编号（可选）——打开后 <存档资料> 开头多一句要求，关着时不变', () => {
+  const off = rt.recallBlock('· 甲', 'full');
+  const on = rt.recallBlock('· 甲', 'full', '', { uidHint: true });
+  ok(!off.includes('〔编号〕') && on.includes('〔编号〕') && on.includes('守卫〔char00057〕'), '只在打开时加');
+  eq(rt.recallBlock('', 'full', '', { uidHint: true }), '', '没有存档资料时不放');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

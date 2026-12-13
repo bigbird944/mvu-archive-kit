@@ -1,0 +1,237 @@
+// MVU 变量库管理插件 · 向量化的纯逻辑部分（v0.8 第 12 条，规格书 §9.30）
+// 关键词触发只认字面（「守门卫」认不出「南门守卫」）。向量化把仓库里的东西各写成一小段文字、换成向量存起来，
+// 每次生成前拿「最近的消息」去找意思相近的几条，和关键词命中的一起放进 <记事>、<存档资料>，名额照旧（不另加条数）。
+//
+// 哪些东西要向量化（vectorItems）：
+//   摘要      「第 N 层｜原文」。原文本来就短（≤200 字），不用再处理
+//   总结      名称、时间范围、关键词、内容
+//   大总结    名称、别称、起因、经过、结果、影响
+//   存档对象  已经离开变量的（最新一份不是「在场」的）：名字、别名、公开名号、简要字段。在场的模型本来就看得到，
+//             而且每轮都在变，给它们算向量是白花钱
+//   每条最多 ITEM_MAX 字。每条有一个散列（hash）= 种类 + 编号 + 文字算出来的数：文字没变就不再算，变了、删了（回退）按散列增删。
+//
+// 纯逻辑，不碰酒馆、不发请求。发请求、存向量在 shell/vectors.mjs。
+
+import { latestOf, briefFieldsOf, stripHidden } from './core.mjs';
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const str = v => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
+const list = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x) : []);
+const num = (v, d, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+const int = (v, d, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+const text = (v, d = '') => (typeof v === 'string' ? v.trim() : d);
+
+export const ITEM_MAX = 500;
+/** 「在场」的几种存档理由（和 core.mjs 的 LIVE_REASONS 一致）：最新一份是这几种的对象还在变量里 */
+const LIVE = new Set(['live', 'manual', 'correct', 'dupe']);
+
+/**
+ * 酒馆自带的向量来源（1.19.1 src/endpoints/vectors.js 的 SOURCES）。fields = 这个来源除了 model 还要哪些参数。
+ * 密钥不经过插件：酒馆的来源用的是酒馆自己存的密钥（在酒馆的 API 连接页里填）。
+ */
+export const TAVERN_SOURCES = Object.freeze({
+  openai: { label: 'OpenAI', model: 'text-embedding-3-small' },
+  siliconflow: { label: '硅基流动 SiliconFlow', model: 'BAAI/bge-m3', fields: ['siliconflowEndpoint'] },
+  openrouter: { label: 'OpenRouter', model: 'openai/text-embedding-3-small' },
+  cohere: { label: 'Cohere', model: 'embed-multilingual-v3.0' },
+  togetherai: { label: 'TogetherAI', model: '' },
+  mistral: { label: 'Mistral', model: 'mistral-embed', fixedModel: true },
+  nomicai: { label: 'NomicAI', model: 'nomic-embed-text-v1.5', fixedModel: true },
+  palm: { label: 'Google AI Studio', model: 'text-embedding-005' },
+  vertexai: { label: 'Google Vertex AI', model: 'text-embedding-005' },
+  ollama: { label: 'Ollama（本机）', model: '', fields: ['apiUrl'] },
+  llamacpp: { label: 'llama.cpp（本机）', model: '', fields: ['apiUrl'], noModel: true },
+  vllm: { label: 'vLLM', model: '', fields: ['apiUrl'] },
+  transformers: { label: '酒馆本地模型（transformers）', model: '', noModel: true },
+  electronhub: { label: 'Electron Hub', model: 'text-embedding-3-small' },
+  chutes: { label: 'Chutes', model: '' },
+  nanogpt: { label: 'NanoGPT', model: 'text-embedding-3-small' },
+  workers_ai: { label: 'Cloudflare Workers AI', model: '@cf/baai/bge-m3', fields: ['workersAccountId'] },
+});
+
+/** 插件存在扩展设置里的那一份（不含密钥）。默认关；打开以后才会算向量、发请求 */
+export const VECTOR_DEFAULTS = Object.freeze({
+  enabled: false,
+  backend: 'tavern', // tavern = 让酒馆服务器去算、去存（用酒馆的向量接口）；custom = 自己填 OpenAI 兼容的 /embeddings 地址，向量存在这个浏览器里
+  source: 'openai',
+  model: '',
+  apiUrl: '', // ollama、llamacpp、vllm 的地址
+  siliconflowEndpoint: 'cn',
+  workersAccountId: '',
+  url: '', // custom 的接口地址（到 /v1 为止）
+  topK: 12, // 每次最多找回几条
+  threshold: 0.3, // 相似度低于这个的不要（0~1）
+  queryChars: 600, // 拿最近的消息里多少字去找
+  timeoutMs: 8000, // 生成前找一次最多等多久，超时这一轮就只用关键词
+  rerank: Object.freeze({ enabled: false, url: '', model: '', topN: 6 }),
+});
+
+export function normalizeVectorSettings(raw) {
+  const s = isObj(raw) ? raw : {};
+  const r = isObj(s.rerank) ? s.rerank : {};
+  const D = VECTOR_DEFAULTS;
+  return {
+    enabled: s.enabled === true,
+    backend: s.backend === 'custom' ? 'custom' : 'tavern',
+    source: Object.hasOwn(TAVERN_SOURCES, s.source) ? s.source : D.source,
+    model: text(s.model),
+    apiUrl: text(s.apiUrl),
+    siliconflowEndpoint: s.siliconflowEndpoint === 'intl' ? 'intl' : 'cn',
+    workersAccountId: text(s.workersAccountId),
+    url: text(s.url),
+    topK: int(s.topK, D.topK, 1, 100),
+    threshold: num(s.threshold, D.threshold, 0, 1),
+    queryChars: int(s.queryChars, D.queryChars, 50, 4000),
+    timeoutMs: int(s.timeoutMs, D.timeoutMs, 1000, 60000),
+    rerank: { enabled: r.enabled === true, url: text(r.url), model: text(r.model), topN: int(r.topN, D.rerank.topN, 1, 50) },
+  };
+}
+
+/** 酒馆来源实际用的模型名：没填就用这个来源的常用默认 */
+export function effectiveModel(s) {
+  const src = TAVERN_SOURCES[s.source] || {};
+  if (s.backend === 'custom') return s.model;
+  if (src.noModel) return '';
+  if (src.fixedModel) return src.model;
+  return s.model || src.model || '';
+}
+
+/** 设置齐不齐：不齐时返回一句说明，齐了返回空串 */
+export function vectorSettingsProblem(s) {
+  if (!s.enabled) return '没打开';
+  if (s.backend === 'custom') {
+    if (!/^https?:\/\//i.test(s.url)) return '没填接口地址（要 http:// 或 https:// 开头）';
+    if (!s.model) return '没填模型';
+    return '';
+  }
+  const src = TAVERN_SOURCES[s.source];
+  if ((src.fields || []).includes('apiUrl') && !/^https?:\/\//i.test(s.apiUrl)) return `${src.label} 要填地址`;
+  if (!src.noModel && !effectiveModel(s)) return '没填模型';
+  if (s.rerank.enabled && (!/^https?:\/\//i.test(s.rerank.url) || !s.rerank.model)) return '重排序打开了，但地址或模型没填';
+  return '';
+}
+
+/** 字符串散列（cyrb53，和酒馆 1.19.1 public/scripts/utils.js 的 getStringHash 同一种算法，53 位以内的整数），给每条文字一个数当标识 */
+export function stringHash(s) {
+  const t = String(s);
+  let h1 = 0xdeadbeef; let h2 = 0x41c6ce57;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+const clip = (s, n = ITEM_MAX) => (s.length > n ? s.slice(0, n) : s);
+/** 对象的简要内容拼成一行字：「字段：值；字段：值」，嵌套的写成 JSON */
+function flat(data) {
+  if (!isObj(data)) return str(data);
+  return Object.entries(data).map(([k, v]) => {
+    const t = isObj(v) || Array.isArray(v) ? JSON.stringify(v) : str(v);
+    return t ? `${k}：${t}` : '';
+  }).filter(Boolean).join('；');
+}
+
+/**
+ * 仓库里要向量化的条目。
+ * @returns {{ hash: number, text: string, kind: 'summary'|'digest'|'event'|'object', ref: string, collection?: string }[]}
+ *   ref：摘要是摘要编号（f00042），其余是对象的键
+ */
+export function vectorItems({ store, config }) {
+  const out = [];
+  if (!isObj(store) || !isObj(config)) return out;
+  const push = (kind, ref, body, collection) => {
+    const t = clip(String(body || '').replace(/\s+/g, ' ').trim());
+    if (!t) return;
+    out.push({ hash: stringHash(`${kind}|${collection || ''}|${ref}|${t}`), text: t, kind, ref, ...(collection ? { collection } : {}) });
+  };
+  const nc = config.notes;
+  const sums = isObj(store.notes) && Array.isArray(store.notes.summaries) ? store.notes.summaries : [];
+  if (nc) for (const s of sums) if (isObj(s) && s.id && str(s.text)) push('summary', s.id, `第 ${s.floor} 层｜${s.text}`);
+  const entries = id => Object.entries((isObj(store.objects) && store.objects[id]) || {}).map(([key, e]) => ({ key, e, snap: latestOf(e) })).filter(x => x.snap && isObj(x.snap.data));
+  if (nc) {
+    for (const { key, snap } of entries(nc.digest)) {
+      const d = snap.data;
+      push('digest', key, [str(d.名称) || key, str(d.时间范围), list(d.关键词).join('、'), str(d.内容)].filter(Boolean).join('｜'));
+    }
+    for (const { key, snap } of entries(nc.event)) {
+      const d = snap.data;
+      push('event', key, [str(d.名称) || key, list(d.别称).length ? `又叫：${list(d.别称).join('、')}` : '', str(d.起因), str(d.经过), str(d.结果), str(d.影响)].filter(Boolean).join('｜'));
+    }
+  }
+  const noteIds = new Set(nc ? [nc.digest, nc.event] : []);
+  for (const col of Array.isArray(config.collections) ? config.collections : []) {
+    if (col.inbox || noteIds.has(col.id)) continue;
+    for (const { key, e, snap } of entries(col.id)) {
+      if (LIVE.has(snap.reason) || snap.reason === 'renamed') continue;
+      const data = stripHidden(col, snap.data);
+      const pub = str(data.公开名号);
+      const brief = {};
+      for (const f of briefFieldsOf(col, data)) if (f in data) brief[f] = data[f];
+      const head = [e.name || key, ...list(e.aliases)].filter((x, i, a) => a.indexOf(x) === i).join('、');
+      push('object', key, [head, pub && pub !== e.name ? `公开名号：${pub}` : '', flat(brief)].filter(Boolean).join('｜'), col.id);
+    }
+  }
+  return out;
+}
+
+/**
+ * 拿来找相近内容的那段文字：最后一条消息（通常是玩家刚发的）放前面，剩下的名额给上一条（取它的结尾）。
+ * messages = 最近几条消息的正文（已经去掉思维链、变量更新块），旧的在前
+ */
+export function vectorQueryText(messages, maxChars = VECTOR_DEFAULTS.queryChars) {
+  const arr = (Array.isArray(messages) ? messages : []).map(m => String(m || '').trim()).filter(Boolean);
+  if (!arr.length) return '';
+  const lastMsg = arr[arr.length - 1];
+  if (lastMsg.length >= maxChars) return lastMsg.slice(0, maxChars);
+  const prev = arr.length > 1 ? arr[arr.length - 2] : '';
+  const room = maxChars - lastMsg.length - 1;
+  return room > 20 && prev ? `${lastMsg}\n${prev.slice(-room)}` : lastMsg;
+}
+
+/** 增量：哪些要新算（库里没有），哪些要删（库里有、仓库里已经没有了） */
+export function diffIndex(items, savedHashes) {
+  const saved = new Set((Array.isArray(savedHashes) ? savedHashes : []).map(Number));
+  const want = new Set(items.map(i => i.hash));
+  return { insert: items.filter(i => !saved.has(i.hash)), remove: [...saved].filter(h => !want.has(h)) };
+}
+
+/** 余弦相似度 */
+export function cosine(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return 0;
+  let dot = 0; let na = 0; let nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+/** 在一堆 { hash, vector } 里按相似度找前 topK 条（低于 threshold 的不要），给出散列，最像的在前 */
+export function rankByVector(query, rows, topK, threshold) {
+  return rows.map(r => ({ hash: r.hash, score: cosine(query, r.vector) }))
+    .filter(x => x.score >= threshold).sort((a, b) => b.score - a.score).slice(0, topK);
+}
+
+/**
+ * 找回来的散列 → 分好类的结果（顺序保持「最像的在前」）。认不出的散列（库里有、仓库里已经没了）丢掉。
+ * @returns {{ summaries: string[], digests: string[], events: string[], objects: {collection, key}[], total: number }}
+ */
+export function semanticPicks(hashes, items) {
+  const by = new Map(items.map(i => [i.hash, i]));
+  const out = { summaries: [], digests: [], events: [], objects: [], total: 0 };
+  const seen = new Set();
+  for (const h of Array.isArray(hashes) ? hashes : []) {
+    const it = by.get(Number(h));
+    if (!it || seen.has(it.hash)) continue;
+    seen.add(it.hash);
+    out.total++;
+    if (it.kind === 'summary') out.summaries.push(it.ref);
+    else if (it.kind === 'digest') out.digests.push(it.ref);
+    else if (it.kind === 'event') out.events.push(it.ref);
+    else out.objects.push({ collection: it.collection, key: it.ref });
+  }
+  return out;
+}
+
+export const EMPTY_SEMANTIC = Object.freeze({ summaries: [], digests: [], events: [], objects: [], total: 0 });
