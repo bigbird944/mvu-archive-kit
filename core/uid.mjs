@@ -91,7 +91,8 @@ export function assignUids({ config, stat, store, commands, floor }) {
       const by = col.uid.by;
       if (by) {
         const rest = segs.slice(cs.length + 1);
-        const value = parseValue(c.type === 'insert' ? c.args[2] : c.args[1]);
+        // insert 有两种写法：[父路径, 键, 值]（补丁格式转来的）和 [路径, 值]（_.insert 只写两个参数，12-13 自检）
+        const value = parseValue(c.type === 'insert' && c.args.length >= 3 ? c.args[2] : c.args[1]);
         if (rest.length === 0 && isObj(value) && typeof value[by.field] === 'string') rec.type = value[by.field];
         else if (rest.length === 1 && rest[0] === by.field && typeof value === 'string') rec.type = value;
       }

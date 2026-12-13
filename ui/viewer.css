@@ -165,3 +165,11 @@
   .mvk-root .mvk-st-tab[aria-current="true"] { border-bottom-color: var(--mvk-accent); }
   .mvk-st-pane { padding: 12px 14px 20px; }
 }
+
+/* 第 28 条：UniPhone 手机里的「资料库」APP——外层只是一个竖排的框，放「存档 / 图鉴」页签条和下面的查看页或图鉴页。
+   外层不带 .mvk-root（窄屏规则按「最近的 .mvk-root 有没有选中」藏详情，外层带了会误命中）；页签条自己是一个 .mvk-root，只借颜色和页签样式。 */
+[data-tw-app="mvk_library"] { display: flex; flex-direction: column; } /* UniPhone 给 APP 包的那一层：让下面的框撑满手机屏 */
+.mvk-phone-app { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 320px; }
+.mvk-root.mvk-phone-tabs { order: 0; flex: 0 0 auto; flex-direction: row; min-height: 0; height: auto; padding: 6px 8px 0; border: 0; border-bottom: 1px solid var(--mvk-line); border-radius: 0; overflow: visible; }
+.mvk-phone-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.mvk-phone-pane > .mvk-root { flex: 1 1 auto; border: 0; border-radius: 0; min-height: 0; }

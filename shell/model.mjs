@@ -98,7 +98,7 @@ export function createModelCaller(deps) {
       if (s.mode === 'custom') {
         const key = readKey();
         try {
-          return await callChatCompletion({ baseUrl: s.url, apiKey: key, model: s.model, messages, fetchImpl: deps.fetchImpl, signal });
+          return await callChatCompletion({ baseUrl: s.url, apiKey: key, model: s.model, messages, maxTokens: s.maxTokens, fetchImpl: deps.fetchImpl, signal });
         } catch (e) {
           const msg = scrubber(key)(e && e.message ? e.message : e);
           // 浏览器直接发请求，接口不允许跨域时只会报「连不上」：提示换连接配置（酒馆在服务器上转发，没有这个限制）

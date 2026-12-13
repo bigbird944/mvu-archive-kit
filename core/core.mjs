@@ -186,7 +186,7 @@ export function normalizeConfig(raw) {
       else if (!presence) errors.push(`${at}.stubFields 需要同时设置 presence（没有离场判断就不会移出）`);
       else stubFields = Array.from(new Set([presence.field, ...c.stubFields]));
     }
-    // 图鉴（规格书 §9.28）：dexNamed = 这个集合的对象第一次出现时建具名图鉴（默认：有自动编号、不是投递口的集合）；
+    // 图鉴（规格书 §9.28）：dexNamed = 这个集合的对象第一次出现时建具名图鉴（默认：有自动编号或「按键名触发」〔名字当键，原生卡、UP 卡〕、不是投递口的集合；12-13 实机原生卡、UP 卡图鉴一直是空的，加了后一种）；
     // dexMatch = 拿哪几个字段去和模板的名字比（默认名称字段 + 身份、类型、类别，对象里没有的字段不管）；commonField = 「常见对象」栏（地点、情报这类，填模板编号或名字）
     const nameField = str(c.nameField, `${at}.nameField`, false);
     let dexMatch = Array.from(new Set([...(nameField ? [nameField] : []), ...DEX_MATCH_EXTRA]));
@@ -206,7 +206,7 @@ export function normalizeConfig(raw) {
     if (c.dupByOwner !== undefined && typeof c.dupByOwner !== 'boolean') errors.push(`${at}.dupByOwner 应为 true 或 false`);
     return {
       id, path, label: str(c.label, `${at}.label`, false) || id,
-      dexNamed: typeof c.dexNamed === 'boolean' ? c.dexNamed : (!!uidRule && c.inbox !== true),
+      dexNamed: typeof c.dexNamed === 'boolean' ? c.dexNamed : ((!!uidRule || c.matchKey === true) && c.inbox !== true),
       dexMatch,
       commonField: str(c.commonField, `${at}.commonField`, false),
       nameField,
@@ -488,7 +488,8 @@ export function rollback(store, floor) {
   }
   for (const [colId, entries] of Object.entries(store.objects)) {
     for (const [key, entry] of Object.entries(entries)) {
-      if (!isObj(entry) || !truncateEntry(entry, floor)) delete entries[key]; // 丢掉这一层及以后的节点，从整份存底重算最新的一份
+      if (!isObj(entry) || !truncateEntry(entry, floor)) { delete entries[key]; continue; } // 丢掉这一层及以后的节点，从整份存底重算最新的一份
+      if (entry.renamedTo && (latest(entry) || {}).reason !== 'renamed') delete entry.renamedTo; // 改名那一层被撤掉了（第 28 条）
     }
     if (!Object.keys(entries).length) delete store.objects[colId];
   }
@@ -595,6 +596,8 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   store.backups = dedupeByFloor(store.backups.map(b => ({ ...b, floor: map(b.floor) })));
   for (const l of store.log) if (isObj(l) && isNonNegInt(l.floor)) l.floor = map(l.floor);
   for (const e of Object.values(store.dex)) if (isObj(e) && isNonNegInt(e.floor)) e.floor = map(e.floor);
+  // 同名检查的待处理组也记着楼层（回退时按它撤）：跟着对齐，免得同一组被撤掉又重报一次（12-13 自检）
+  if (isObj(store.dupes) && Array.isArray(store.dupes.pending)) for (const p of store.dupes.pending) if (isObj(p) && isNonNegInt(p.floor)) p.floor = map(p.floor);
   for (const t of [...Object.values(store.named), ...Object.values(store.namedStash || {})]) if (isObj(t)) for (const m of Object.values(t)) {
     if (!isObj(m)) continue;
     if (isNonNegInt(m.floor)) m.floor = map(m.floor);
@@ -677,8 +680,12 @@ function clearStub(store, col, key) {
   if (!Object.keys(store.stubs[col.id]).length) delete store.stubs[col.id];
 }
 
-/** 找出「所在」链最终指向 rootKey 的所有对象（跨集合），含环保护 */
-function collectOwned(config, lookup, rootKey) {
+/**
+ * 找出「所在」链最终指向 rootKey 的所有对象（跨集合），含环保护。
+ * 归属是列表、写了几个主人的（共有物品）：只要还有一个主人留在场上（stillHere 说是），就不跟着走（12-13 自检）。
+ * @param stillHere (key) => boolean，这个主人还在不在场；不在这一组里的主人才问它
+ */
+function collectOwned(config, lookup, rootKey, stillHere = () => false) {
   const out = [];
   const seen = new Set([rootKey]);
   const queue = [rootKey];
@@ -688,7 +695,10 @@ function collectOwned(config, lookup, rootKey) {
       if (!col.ownerField) continue;
       for (const [key, item] of lookup(col)) {
         // 归属可以是一个编号，也可以是列表（第 23 条起的新结构：归属是列表，物品一般只有一个）
-        if (seen.has(key) || !isObj(item) || !(Array.isArray(item[col.ownerField]) ? item[col.ownerField].includes(owner) : item[col.ownerField] === owner)) continue;
+        if (seen.has(key) || !isObj(item)) continue;
+        const owners = Array.isArray(item[col.ownerField]) ? item[col.ownerField] : [item[col.ownerField]];
+        if (!owners.includes(owner)) continue;
+        if (owners.some(o => typeof o === 'string' && o && !seen.has(o) && stillHere(o))) continue;
         seen.add(key);
         out.push({ col, key, item });
         queue.push(key);
@@ -711,9 +721,11 @@ function collectOwned(config, lookup, rootKey) {
  * @param sig     这一层消息的标识（外壳给，例如发送时间）；记下来，删了中间楼层时用来认出删的是哪几层
  * @param readBack 这一轮在「指令解析完」时已经整份读回的对象（[{ collection, key }]）：不再做迟到读回的补齐，
  *                 否则模型同一轮删掉的栏会被存档补回来（第 26 条实机发现）
+ * @param renames  这一轮用 move 改了键的对象（[{ collection, from, to }]，第 28 条：UP 的角色档案用名字当键，改名就是 move）：
+ *                 旧键不记「被删除」，记「改名」（entry.renamedTo = 新键），以后不再按旧名字调回
  * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean, mirrored: number }}
  */
-export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '', readBack = [] }) {
+export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '', readBack = [], renames = [] }) {
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
   const readSet = new Set((Array.isArray(readBack) ? readBack : []).filter(r => r && r.collection && r.key).map(r => `${r.collection}\u0000${r.key}`));
   repairStore(store);
@@ -735,6 +747,14 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
         clearStub(store, col, key);
         delete tracking[key];
         addLog(store, floor, 'info', `${col.id}/${key} 的桩被删除，仓库里的存档保留`);
+        continue;
+      }
+      const ren = (Array.isArray(renames) ? renames : []).find(r => r && r.collection === col.id && r.from === key && r.to in aItems);
+      if (ren) {
+        saveSnapshot(store, config, col, key, bItems[key], floor, 'renamed');
+        store.objects[col.id][key].renamedTo = ren.to;
+        result.archived.push({ collection: col.id, key, reason: 'renamed' });
+        delete tracking[key];
         continue;
       }
       saveSnapshot(store, config, col, key, bItems[key], floor, 'removed');
@@ -777,10 +797,23 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
       if (!(key in tracking)) tracking[key] = floor;
       // 一轮 = 用户一层 + 回复一层，所以按「用户发出时」清的时候，缓冲几轮要乘 2
       if (config.sweep === 'user' ? (!isUser || floor - tracking[key] < col.keepRounds * 2) : (floor - tracking[key] < col.keepRounds)) continue;
+      // 共有物品的另一个主人还在不在场：在变量里、没在这一轮移出、也没标离场的算在；
+      // 变量里没有、仓库里有存档的（早先已经存档移出）算不在；两边都找不到的（如「主角」这类写法）按在场算，宁可不移出
+      const stillHere = o => {
+        let found = false;
+        for (const c of config.collections) {
+          const items = getPath(after, c.path);
+          if (!isObj(items) || !(o in items)) continue;
+          found = true;
+          if (!evicted.has(`${c.id}\u0000${o}`) && !isAbsent(c, items[o])) return true;
+        }
+        if (found) return false;
+        return !config.collections.some(c => store.objects[c.id] && store.objects[c.id][o]);
+      };
       const group = [{ col, key, item }, ...collectOwned(config, c => {
         const items = getPath(after, c.path);
         return isObj(items) ? Object.entries(items) : [];
-      }, key)];
+      }, key, stillHere)];
       for (const g of group) {
         const id = `${g.col.id}\u0000${g.key}`;
         if (evicted.has(id) || isStub(store, g.col, g.key)) continue;
@@ -1130,6 +1163,7 @@ export function scanTriggers({ store, config, variables, text, presetDex, all = 
       const snap = latest(entry);
       if (!snap) continue;
       if (snap.reason === 'removed' && liveNames.has(entry.name)) continue;
+      if (snap.reason === 'renamed') continue; // 改了名的（第 28 条）：新名字的那份在变量里，旧的不再提
       const words = [entry.name, ...(entry.aliases || [])];
       if (col.matchKey || UID_LIKE.test(key)) words.push(key);
       const matched = best(words);

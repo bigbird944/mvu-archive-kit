@@ -37,7 +37,8 @@ import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
 import { statAt } from './shell/host.mjs';
 import { createInlineBars } from './ui/inline.mjs';
-import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry } from './shell/cardio.mjs';
+import { installPreset, uninstallPreset, exportBackup, restoreFromBackup, previewInstall, toWorldEntry, installUpAddon, uninstallUpAddon, previewUpAddon } from './shell/cardio.mjs';
+import { inspectUp } from './core/upaddon.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
 import { renderDupes } from './ui/dupes.mjs';
 import { MVU_PRESETS, readPresetFiles, assembleSections, presetHasRules } from './core/mvupreset.mjs';
@@ -145,8 +146,9 @@ function kitLine(cardId) {
 const state = { cardId: '', card: null, inspection: null, bare: null, stat: null, floor: -1, panel: null, manifest: null, update: null };
 
 async function refreshState() {
-  const c = ctx();
-  try { if (typeof c.unshallowCharacter === 'function' && c.characterId !== undefined) await c.unshallowCharacter(c.characterId); } catch (e) { console.debug(LOG, '补全角色数据失败', e); }
+  const c0 = ctx();
+  try { if (typeof c0.unshallowCharacter === 'function' && c0.characterId !== undefined) await c0.unshallowCharacter(c0.characterId); } catch (e) { console.debug(LOG, '补全角色数据失败', e); }
+  const c = ctx(); // 等补全的时候可能换了卡：卡和聊天按等完以后的此刻再取一次，两边对得上（12-13 自检）
   const found = cardOf(c.characters, c.characterId);
   const latest = latestStatData(c.chat);
   state.cardId = found ? found.id : '';
@@ -942,7 +944,32 @@ function buildPage() {
       return res;
     },
   });
-  ui.slots = { card: pane(card, ui.native.node, presets), settings: pane(), defaults: pane() };
+  // 第 28 条：UniPhone 做的卡——UP 附加（原地装在 UP 的副本上，规格书 §9.25.24）
+  ui.up = {};
+  ui.up.node = section('UniPhone 卡：UP 附加');
+  ui.up.why = el('div', 'mvk-con-line');
+  ui.up.warn = el('div', 'mvk-con-note');
+  const upExt = check('附带扩展：技能、状态效果、地点、势力，人身上的等级、核心属性、资源', () => { ui.up.touched = true; renderConsole(); });
+  ui.up.extLabel = upExt.label;
+  ui.up.ext = upExt.input;
+  const upRules = check('再附带通用规则（检定、技能成长、战斗回合、受伤与消耗）', () => { ui.up.touched = true; });
+  ui.up.rulesLabel = upRules.label;
+  ui.up.rules = upRules.input;
+  const upBackup = check('装之前把 UniPhone 那本世界书存一份备份文件');
+  ui.up.backupLabel = upBackup.label;
+  ui.up.backup = upBackup.input;
+  ui.up.backup.checked = true;
+  ui.up.installBtn = button('装上 UP 附加', () => doUpInstall());
+  ui.up.uninstallBtn = button('撤回 UP 附加', () => doUpUninstall());
+  const upRow = el('div', 'mvk-con-row');
+  upRow.append(ui.up.installBtn, ui.up.uninstallBtn);
+  ui.up.node.append(ui.up.why, ui.up.warn, ui.up.extLabel, ui.up.rulesLabel, ui.up.backupLabel, upRow, help([
+    'UniPhone 做的副本自己带 MVU 变量。UP 附加不复制卡、不换世界书，只往 UniPhone 绑的那本世界书里加几条名字带「存档插件」的条目：插件的核心记事（摘要、总结、大总结、未了结）的规则和初始变量，以及告诉插件怎么给 UniPhone 的角色档案、物品、居所、载具存档的作者参数。',
+    '角色离场时 UniPhone 写「变量冻结」，插件在你发下一条消息时把这个角色存档，变量里留姓名、冻结信息、身份、关系，UniPhone 的通讯录照样认得；角色回来时资料自动放回。',
+    'UniPhone 的「近期事件（记忆）」和插件的摘要、总结是一类东西，建议在 UniPhone 设置里关掉它。不加变量结构脚本，加的几块没有类型校验。装好后要开新聊天。',
+    '手机上的「资料库」APP（UniPhone 打开时出现）能看这段聊天的存档和图鉴。',
+  ]));
+  ui.slots = { card: pane(card, ui.native.node, ui.up.node, presets), settings: pane(), defaults: pane() };
   const model = pane(buildModelSection());
   return [
     { id: 'card', group: 'card', label: '角色卡', panel: ui.slots.card },
@@ -1089,7 +1116,10 @@ function renderConsole() {
   renderPick();
   const v = view;
   ui.cardName.textContent = v.card ? `「${v.card.name || '未命名'}」` : '还没有选中角色卡。';
-  const lines = v.card ? describeInspection(v.inspection) : [];
+  const upView = v.card ? inspectUp(v.card) : null;
+  const lines = !v.card ? [] : upView && upView.isUp
+    ? [upView.installed ? '这是 UniPhone 做的卡，装了 UP 附加：插件按世界书里的 [mvu_kit] 条目给它存档（角色档案、物品、居所、载具和核心记事）。' : '这是 UniPhone 做的卡，自己带 MVU 变量。要让插件给它存档，用下面的「UP 附加」。']
+    : describeInspection(v.inspection);
   ui.cardInfo.replaceChildren(...lines.map(t => el('div', 'mvk-con-line', t)));
   ui.cardBrief.textContent = lines.length ? lines[0] : '';
   const other = v.cardId && !v.current;
@@ -1156,8 +1186,10 @@ function renderConsole() {
   // 安装这一块：按这张卡的情况决定哪些按钮出现
   const ours = !!(v.inspection && v.inspection.installed);
   const bare = v.bare;
+  const up = v.card ? inspectUp(v.card) : null;
+  renderUp(v, up);
   ui.native.render({
-    cardId: v.cardId, card: v.card, native: !!(v.cardId && bare && bare.hasMvu && !ours), current: v.current,
+    cardId: v.cardId, card: v.card, native: !!(v.cardId && bare && bare.hasMvu && !ours && !(up && up.isUp)), current: v.current,
     stat: v.current ? state.stat : null, config: v.profile ? settings.effectiveConfig(v.profile) : null,
     entries: v.card && v.card.data && v.card.data.character_book && Array.isArray(v.card.data.character_book.entries) ? v.card.data.character_book.entries : [],
   });
@@ -1181,6 +1213,7 @@ function renderConsole() {
   if (busy) ui.installWhy.textContent = '正在处理，请稍等…';
   else if (!v.cardId) ui.installWhy.textContent = '选中一张角色卡后才能安装。';
   else if (ours) ui.installWhy.textContent = `这是本插件的副本${v.inspection.installed.mvuPreset ? `，现在装的是「${presetLabel(v.inspection.installed.mvuPreset)}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
+  else if (up && up.isUp) ui.installWhy.textContent = '这是 UniPhone 做的卡，自己带 MVU 变量，不能装预设。要让插件给它存档，用上面的「UP 附加」。';
   else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。要让插件给它存档，先在上面「原生 MVU 卡：适配」里写适配配置。';
   else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。会先复制一份，原卡不动。';
 }
@@ -1211,6 +1244,12 @@ const io = {
     const res = await fetch(new URL(path, BASE));
     if (!res.ok) throw new Error(`没能读到插件自带的文件：${path}`);
     return res.text();
+  },
+  // 写整本世界书走酒馆自己的 saveWorldInfo：它会顺手更新缓存（直接发请求的话，之后读到的还是缓存里的旧书）
+  async saveWorld(name, data) {
+    const c = ctx();
+    if (typeof c.saveWorldInfo === 'function') return c.saveWorldInfo(name, data, true);
+    return post('/api/worldinfo/edit', { name, data });
   },
   // 按版块组装的预设：作者参数（YAML）装之前先解析核对；用酒馆自带的 yaml 库
   parseYaml(text) {
@@ -1252,11 +1291,12 @@ async function afterWrite() {
 /**
  * 第 27a 条：会改卡的操作点下去时（以及确认框关掉以后）按酒馆此刻的当前卡再核对一次；对不上就不动手。
  * 返回 true = 对不上，已经说明，调用方直接返回（guarded 收尾时会重新读一遍）。
+ * @param avatar 点下去那一刻记下的卡（确认框关掉以后要拿它比，不能拿控制台此刻显示的卡比：中途刷新过的话两边会一样，12-13 自检）
  */
-function stopIfDrift() {
+function stopIfDrift(avatar = view.cardId) {
   const c = ctx();
   const live = cardOf(c.characters, c.characterId);
-  const msg = currentCardDrift({ following: view.current, viewId: view.cardId, liveId: live ? live.id : '' });
+  const msg = currentCardDrift({ following: view.current, viewId: avatar, liveId: live ? live.id : '' });
   if (!msg) return false;
   console.warn(LOG, msg);
   showResult('没有动手', [msg]);
@@ -1284,18 +1324,19 @@ const doInstall = () => guarded(async () => {
   const avatar = view.cardId;
   const presetId = ui.presetSelect.value;
   if (!avatar || !presetId) return false;
-  if (stopIfDrift()) return false;
+  const cardName = view.card ? view.card.name : '';
+  if (stopIfDrift(avatar)) return false;
   const pre = await previewInstall(io, { avatar, presetId });
   if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
   const summaryMode = pre.needSummaryMode ? ui.summarySelect.value : '';
   if (pre.needSummaryMode && !summaryMode) throw new Error('这张卡自带摘要 / 总结功能，请先在上面选好怎么处理，再点安装。');
   const label = MVU_PRESETS[presetId].label;
   const yes = await confirmBox([
-    pre.reinstall ? `要在副本${cardTitle(view.card.name, avatar)}上重装预设「${label}」吗？` : `要给${cardTitle(view.card.name, avatar)}装上预设「${label}」吗？`,
+    pre.reinstall ? `要在副本${cardTitle(cardName, avatar)}上重装预设「${label}」吗？` : `要给${cardTitle(cardName, avatar)}装上预设「${label}」吗？`,
     pre.reinstall ? '会先去掉上次装的，再装这一套。' : '原卡不会被改动：酒馆会先复制一份，所有改动都只落在副本上。',
     ...pre.check.warnings,
   ]);
-  if (!yes || stopIfDrift()) return false;
+  if (!yes || stopIfDrift(avatar)) return false;
   const now = new Date().toISOString();
   const r = await installPreset(io, { avatar, presetId, withRules: !!ui.rulesToggle.checked, summaryMode, now });
   const c = ctx();
@@ -1316,11 +1357,69 @@ const doInstall = () => guarded(async () => {
   return true;
 });
 
+/** UP 附加那一块：只在选中的是 UniPhone 做的卡时出现 */
+function renderUp(v, up) {
+  ui.up.node.hidden = !(up && up.isUp);
+  if (ui.up.node.hidden) return;
+  const inst = up.installed;
+  const can = up.ok && !busy;
+  ui.up.installBtn.textContent = inst ? '重装 UP 附加' : '装上 UP 附加';
+  ui.up.installBtn.hidden = !can;
+  ui.up.uninstallBtn.hidden = !inst || busy;
+  ui.up.extLabel.hidden = ui.up.backupLabel.hidden = !can;
+  if (inst && !ui.up.touched) { ui.up.ext.checked = !!inst.extras; ui.up.rules.checked = !!inst.withRules; }
+  ui.up.rulesLabel.hidden = !can || !ui.up.ext.checked;
+  if (busy) ui.up.why.textContent = '正在处理，请稍等…';
+  else if (!up.ok) ui.up.why.textContent = `这张 UniPhone 卡装不了：${up.reasons.join('；')}${inst ? '。已经装着的可以撤回。' : ''}`;
+  else if (inst) ui.up.why.textContent = `已经装着 UP 附加${inst.extras ? '（带扩展' + (inst.withRules ? '、通用规则' : '') + '）' : ''}，条目在世界书「${inst.world}」里。可以换选项重装，或撤回。`;
+  else ui.up.why.textContent = `这是 UniPhone 做的副本，可以装 UP 附加：原地改，条目加进世界书「${up.world}」，不复制卡。`;
+  ui.up.warn.textContent = up.warnings.join(' ');
+}
+
+const doUpInstall = () => guarded(async () => {
+  const avatar = view.cardId;
+  if (!avatar || stopIfDrift(avatar)) return false;
+  const cardName = view.card ? view.card.name : '';
+  const { up } = await previewUpAddon(io, { avatar });
+  if (!up.ok) throw new Error(up.reasons.join('；'));
+  const extras = !!ui.up.ext.checked;
+  const withRules = extras && !!ui.up.rules.checked;
+  const yes = await confirmBox([
+    `要给 UniPhone 卡${cardTitle(cardName, avatar)}${up.installed ? '重装' : '装上'} UP 附加吗？`,
+    `不复制卡：往世界书「${up.world}」里加几条名字带「存档插件」的条目，卡里记一条安装记录。UniPhone 自己的条目不动。`,
+    extras ? `带扩展${withRules ? '和通用规则' : ''}。` : '只装核心记事和存档设置。',
+    ...up.warnings,
+  ]);
+  if (!yes || stopIfDrift(avatar)) return false;
+  const now = new Date().toISOString();
+  const r = await installUpAddon(io, { avatar, extras, withRules, now });
+  const notes = [...r.notes];
+  if (ui.up.backup.checked) { saveFile(`存档插件备份-世界书-${String(r.world).replace(/[\\/:*?"<>|]/g, '_')}-${now.slice(0, 19).replace(/[:T]/g, '')}.json`, JSON.stringify(r.bookBackup, null, 2)); notes.push('改之前的世界书已经存成备份文件交给浏览器下载（要还原时在酒馆的世界书里导入它）。'); }
+  ui.up.touched = false;
+  showResult('装好了：UP 附加', notes);
+  toast('success', 'UP 附加装好了。开一个新聊天试试。');
+  return true;
+});
+
+const doUpUninstall = () => guarded(async () => {
+  const avatar = view.cardId;
+  if (!avatar || stopIfDrift(avatar)) return false;
+  const cardName = view.card ? view.card.name : '';
+  const yes = await confirmBox([`要撤回 UniPhone 卡${cardTitle(cardName, avatar)}上的 UP 附加吗？`, '只去掉世界书里名字带「存档插件」的条目和卡里的安装记录；UniPhone 的东西、聊天记录都不动。']);
+  if (!yes || stopIfDrift(avatar)) return false;
+  const r = await uninstallUpAddon(io, { avatar });
+  ui.up.touched = false;
+  showResult('撤回好了：UP 附加', r.notes);
+  toast('success', 'UP 附加撤回好了。');
+  return true;
+});
+
 const doUninstall = () => guarded(async () => {
   if (!view.cardId || stopIfDrift()) return false;
   const avatar = view.cardId;
-  const yes = await confirmBox([`要撤回副本${cardTitle(view.card.name, avatar)}上的预设吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
-  if (!yes || stopIfDrift()) return false;
+  const cardName = view.card ? view.card.name : '';
+  const yes = await confirmBox([`要撤回副本${cardTitle(cardName, avatar)}上的预设吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
+  if (!yes || stopIfDrift(avatar)) return false;
   const r = await uninstallPreset(io, { avatar });
   showResult('撤回好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);
   toast('success', '撤回好了。');
@@ -1341,24 +1440,30 @@ function pickFile() {
     const input = el('input');
     input.type = 'file';
     input.accept = '.json,application/json';
-    input.addEventListener('change', () => resolve(input.files && input.files[0] ? input.files[0] : null));
-    input.addEventListener('cancel', () => resolve(null));
+    let done = false;
+    const finish = v => { if (done) return; done = true; globalThis.removeEventListener('focus', onFocus); resolve(v); };
+    // 有的手机浏览器取消选文件时不发 cancel：页面重新拿到焦点后等一会儿还没选到文件，就当取消，免得控制台一直「忙」（12-13 自检）
+    const onFocus = () => setTimeout(() => { if (!(input.files && input.files.length)) finish(null); }, 1500);
+    input.addEventListener('change', () => finish(input.files && input.files[0] ? input.files[0] : null));
+    input.addEventListener('cancel', () => finish(null));
+    globalThis.addEventListener('focus', onFocus);
     input.click();
   });
 }
 const doRestore = () => guarded(async () => {
   if (!view.cardId || stopIfDrift()) return false;
   const avatar = view.cardId;
+  const cardName = view.card ? view.card.name : '';
   const file = await pickFile();
   if (!file) return false;
   let backup;
   try { backup = JSON.parse(await file.text()); } catch { throw new Error('这个文件不是合法的备份（读不出 JSON）。'); }
-  const yes = await confirmBox([`要用备份「${file.name}」还原副本${cardTitle(view.card.name, avatar)}吗？`, '这张副本的世界书、正则、脚本三块会换成备份里的样子，本插件的安装记录会去掉。']);
-  if (!yes || stopIfDrift()) return false;
+  const yes = await confirmBox([`要用备份「${file.name}」还原副本${cardTitle(cardName, avatar)}吗？`, '这张副本的世界书、正则、脚本三块会换成备份里的样子，本插件的安装记录会去掉。']);
+  if (!yes || stopIfDrift(avatar)) return false;
   let r;
   try { r = await restoreFromBackup(io, { avatar, backup }); } catch (e) {
     if (e.code !== 'other-card') throw e;
-    if (!await confirmBox([e.message, '仍然要用它还原当前这张副本吗？']) || stopIfDrift()) return false;
+    if (!await confirmBox([e.message, '仍然要用它还原当前这张副本吗？']) || stopIfDrift(avatar)) return false;
     r = await restoreFromBackup(io, { avatar, backup, force: true });
   }
   showResult('还原好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);
@@ -1611,8 +1716,88 @@ function noteOldFloor() {
   toast('info', 'MVU 在重新处理旧楼层（比如「重演」），存档插件这次没有跟着存档，之前的存档保持不变。详情见控制台日志。');
 }
 
+// ───────── 第 28 条：UniPhone 手机里的「资料库」APP（规格书 §9.25.24） ─────────
+// 用 UniPhone 的外部 APP 接口（window.__twUniPhoneExt.registerExternalApp；UniPhone 还没启动时放进 window.__twUniPhoneQueue）。
+// 两个页签：「存档」是和资料库同一个只读查看页；「图鉴」是资料库里那个图鉴页（具名、模板，能改，改法和资料库一样）。数据只看当前聊天。
+// 12-13 实机：先前「图鉴」用的是查看页自己的页签，只列卡作者预置的模板，游玩中建的具名看不到，改成这样。
+const PHONE_APP_ID = 'mvk_library';
+let phoneViewer = null;
+let phoneDex = null;
+let phoneSeq = 0;
+function phoneDrop() {
+  if (phoneViewer) { try { phoneViewer.destroy(); } catch { /* 已经不在页面上 */ } phoneViewer = null; }
+  if (phoneDex) { try { phoneDex.destroy(); } catch { /* 已经不在页面上 */ } phoneDex = null; }
+}
+function phoneAppDef() {
+  return {
+    id: PHONE_APP_ID, name: '资料库', icon: 'archive', color: '#8a6d3b', pluginId: EXTENSION_ID, order: 90, pinToHome: true,
+    // 这张卡开了存档才出现（UP 附加装好、或者别的方式给它配了存档）
+    shouldShow: () => !!archiveConfig(),
+    view: () => '<div class="mvk-phone-app" data-mvk-phone=""><div class="mvk-con-note">正在读存档…</div></div>',
+    mounted: (_c, root) => {
+      const box = root && root.querySelector ? root.querySelector('[data-mvk-phone]') : null;
+      if (!box) return;
+      const seq = ++phoneSeq;
+      // 页签这一条自己当一个 .mvk-root（拿颜色变量和页签样式）；外层不能带 .mvk-root，不然窄屏规则「没选中的 .mvk-root 里藏起详情」会被外层误命中
+      const tabs = el('div', 'mvk-root mvk-tabs mvk-phone-tabs');
+      tabs.setAttribute('role', 'tablist');
+      const pane = el('div', 'mvk-phone-pane');
+      const show = async (tab, target) => {
+        for (const b of tabs.children) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+        phoneDrop();
+        pane.replaceChildren(el('div', 'mvk-con-note', '正在读…'));
+        try {
+          if (tab === 'dex') {
+            runtime.flushDeleted();
+            runtime.syncManual();
+            await refreshState();
+            if (seq !== phoneSeq || !box.isConnected) return; // 等的时候又重画了：这一份作废
+            pane.replaceChildren();
+            phoneDex = mountDexPage(pane, dexHost);
+            if (target) phoneDex.open(target);
+          } else {
+            const opts = await viewerOpts();
+            if (seq !== phoneSeq || !box.isConnected) return;
+            pane.replaceChildren();
+            phoneViewer = mountViewer(pane, { ...opts, tabs: ['archive'], showTabs: false, title: '资料库', onOutside: x => show('dex', x.id) });
+            if (target) phoneViewer.open(target);
+          }
+        } catch (e) { console.error(LOG, '手机资料库打开失败', e); pane.textContent = `没打开：${e && e.message ? e.message : e}`; }
+      };
+      for (const [id, label] of [['archive', '存档'], ['dex', '图鉴']]) {
+        const b = el('button', 'mvk-tab', label);
+        b.type = 'button';
+        b.dataset.tab = id;
+        b.setAttribute('role', 'tab');
+        b.addEventListener('click', () => show(id));
+        tabs.append(b);
+      }
+      box.replaceChildren(tabs, pane);
+      show('archive');
+    },
+    leave: () => { phoneSeq++; phoneDrop(); },
+  };
+}
+function registerPhoneApp() {
+  const api = globalThis.__twUniPhoneExt;
+  if (api && typeof api.registerExternalApp === 'function') {
+    const r = api.registerExternalApp(phoneAppDef());
+    if (r && r.ok === false) console.warn(LOG, '手机资料库 APP 没注册上', r.error);
+    return;
+  }
+  (globalThis.__twUniPhoneQueue ||= []).push(phoneAppDef());
+}
+// UniPhone 的 APP 直接改变量时（走 replaceMvuData，不经过 MVU 的更新事件）发 tw-uniphone:vars-changed：照「玩家手动改」补记进存档
+let upSyncTimer = 0;
+function onUpVarsChanged() {
+  clearTimeout(upSyncTimer);
+  upSyncTimer = setTimeout(() => { try { if (archiveConfig()) runtime.syncManual(); } catch (e) { console.error(LOG, '补记 UniPhone 改的变量出错', e); } }, 800);
+}
+
 function start() {
   mount();
+  try { registerPhoneApp(); } catch (e) { console.error(LOG, '注册手机资料库 APP 失败', e); }
+  if (typeof globalThis.addEventListener === 'function') globalThis.addEventListener('tw-uniphone:vars-changed', onUpVarsChanged);
   try { registerCommand(); } catch (e) { console.error(LOG, '注册 /mvk 命令失败', e); }
   globalThis[INTERCEPTOR] = interceptGeneration;
   readApi = runtime.readApi();

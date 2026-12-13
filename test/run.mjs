@@ -1500,7 +1500,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(nativeBox && nativeBox.hidden, '不是原生 MVU 卡：「原生 MVU 卡：适配」那一块藏着');
     const inNative = new Set(all(nativeBox));
     const buttons = all(pg).filter(n => n.attrs.role === 'button' && !inNative.has(n)).map(n => n.textContent);
-    eq(buttons, ['在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '存密钥', '清掉密钥', '试一下'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下）');
+    eq(buttons, ['装上 UP 附加', '撤回 UP 附加', '在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '存密钥', '清掉密钥', '试一下'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下）');
     const btn = label => all(pg).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
@@ -1698,7 +1698,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
+    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（第四个是原生卡适配那块的，第五个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；最后一个是模型接口的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
     ok(all(pg).find(n => n.tag === 'select' && n.attrs['aria-label'] === '选一套预设').children.map(n => n.textContent).join('|') === '必装（测试中）|战斗向（测试中）|生活向（测试中）|全面向（测试中）', '安装列表里只有四类预设，必装排第一（第 27 条拿掉了旧预设）');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 
@@ -3095,6 +3095,7 @@ await test('图鉴：配置默认值；有编号、不是投递口的集合建�
   eq(dex.matchTemplate({ col: plain.collections[0], item: { 名: '周武', 身份: '北门守卫' }, templates: plain.dex.templates }), 'dex00001', '默认也看身份：名字里没有「守卫」也比得中');
   eq(dex.matchTemplate({ col: plain.collections[0], item: { 名: '周武' }, templates: plain.dex.templates }), '', '对象里没有身份这些字段：不管');
   eq(core.normalizeConfig({ collections: [{ id: '人', path: '人' }] }).config.collections[0].dexNamed, false, '没有自动编号的集合默认不建');
+  eq(core.normalizeConfig({ collections: [{ id: '人', path: '人', matchKey: true }] }).config.collections[0].dexNamed, true, '名字当键（按键名触发）的集合默认也建（原生卡、UP 卡）');
   const bad = core.normalizeConfig({ collections: [{ id: '人', path: '人' }], dex: { scope: 'all', templates: { t1: { name: 'x' }, dex00001: { collection: '人' }, dex00002: { name: '甲', collection: '鬼', hints: { a: 1 } } } } }).errors;
   ok(bad.some(e => e.includes('dex.scope')) && bad.some(e => e.includes('dex 加 5 位数字')) && bad.some(e => e.includes('要有 name')) && bad.some(e => e.includes('不是已有的集合')) && bad.some(e => e.includes('hints')), '范围写错、编号格式、缺名字、集合不存在、建议不是文字都报出来');
 });
@@ -4622,6 +4623,224 @@ await test('全面向：战斗、生活一起拼——各块字段都在、能�
   eq([v.角色.c.资源.生命.当前, v.角色.c.生理.饱腹, v.角色.c.士气, v.角色.c.心情], [20, 15, '动摇', '烦躁'], '角色：战斗的资源、士气和生活的生理、心情同时在');
   eq([v.载具.v.能源, v.载具.v.完整度.当前, v.载具.v.座位], [{ 当前: 12, 上限: 60 }, 70, 4], '载具：能源、完整度、座位都收');
   eq(v.状态效果.b.活跃, true, '饥饿记成状态效果');
+});
+
+await test('12-13 自检：共有物品（归属写了几个主人）要等主人都离场才跟着走', () => {
+  const config = core.normalizeConfig({ collections: [
+    { id: '角色', path: '角色', nameField: '名称', presence: { field: '活跃', absentValues: [false] }, keepRounds: 0 },
+    { id: '物品', path: '物品', nameField: '名称', ownerField: '归属' }] }).config;
+  const store = core.createStore();
+  const before = { 角色: { a: { 名称: '甲', 活跃: true }, b: { 名称: '乙', 活跃: true } },
+    物品: { i1: { 名称: '船', 归属: ['a', 'b'] }, i2: { 名称: '刀', 归属: ['a'] }, i3: { 名称: '伞', 归属: ['主角', 'a'] } } };
+  const after = clone(before);
+  after.角色.a.活跃 = false;
+  const r1 = core.onUpdateEnded({ store, config, before, after, floor: 1 });
+  eq(r1.evict.map(e => e.key).sort(), ['a', 'i2'], '甲离场：只带走只归他的刀；和乙共有的船、和主角共有的伞留下');
+  const next = clone(after);
+  delete next.角色.a; delete next.物品.i2;
+  const then = clone(next);
+  then.角色.b.活跃 = false;
+  const r2 = core.onUpdateEnded({ store, config, before: next, after: then, floor: 2 });
+  eq(r2.evict.map(e => e.key).sort(), ['b', 'i1'], '乙也离场：甲早已存档移出，船跟着乙走；伞还归主角，留下');
+});
+
+await test('12-13 自检：_.insert 只写两个参数时，也按「类型」字段换编号前缀', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '地点', path: '地点', nameField: '名称', uidPrefix: 'loc', uidPrefixBy: { field: '层级', map: { 城市: 'city' } } }] }).config;
+  const commands = [{ type: 'insert', args: ["'地点.新#1'", '{"名称":"临安","层级":"城市"}'] }];
+  const r = uid.assignUids({ config, stat: { 地点: {} }, store: core.createStore(), commands });
+  eq(r.assigned.map(a => a.uid), ['city00001'], '两个参数的 insert 读得到层级');
+});
+
+await test('12-13 自检：删了中间楼层，同名检查的待处理组楼层号也跟着对齐', () => {
+  const { store, config } = floorsWithSigs(8);
+  store.dupes = { pending: [{ id: 'g1', name: '老王', floor: 7, members: [] }] };
+  core.reconcileFloors(store, ['x0', 's1', 's2', 's3', 's6', 's7', 's8'], 7, config);
+  eq(store.dupes.pending[0].floor, 5, '原第 7 层 → 新第 5 层');
+});
+
+await test('12-13 自检：存设置时写进去的建议档位不算玩家选的，卡作者改了读取方式照样跟着换', () => {
+  const p = set.createProfiles();
+  const card = { data: { extensions: {} } };
+  const v1 = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit]', KIT_MAIN)], parse: kitParse });
+  const c1 = clone(v1.config);
+  delete c1.recall.mode; // 卡作者没写读取方式
+  set.recordAuthorEntry(p, 'k.png', card, { config: c1, hash: 'h1' });
+  const base = set.resolveProfile(p, 'k.png', card).profile.baseConfig;
+  set.saveProfile(p, 'k.png', { config: base });
+  set.setSetting(p, 'k.png', 'hide.keep', 4);
+  eq(set.getProfile(p, 'k.png').config.recall.mode, 'full', '存设置时写进了建议档位 full');
+  const v2 = clone(c1);
+  v2.recall.mode = 'index';
+  set.recordAuthorEntry(p, 'k.png', card, { config: v2, hash: 'h2' });
+  eq([set.getProfile(p, 'k.png').config.recall.mode, set.getProfile(p, 'k.png').config.hide.keep], ['index', 4], '读取方式跟着作者换成 index；玩家改过的隐藏层数还是 4');
+  set.setSetting(p, 'k.png', 'recall.mode', 'full');
+  const v3 = clone(v2);
+  v3.hide.keep = 9;
+  set.recordAuthorEntry(p, 'k.png', card, { config: v3, hash: 'h3' });
+  eq(set.getProfile(p, 'k.png').config.recall.mode, 'full', '玩家自己改回 full 的：作者再更新也保留');
+});
+
+await test('12-13 自检：自己填写的接口带上「最多回复多少 token」', async () => {
+  const bodies = [];
+  const fetchImpl = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '好' } }] }) }; };
+  const api = { baseUrl: 'https://example.test/v1', apiKey: 'k', model: 'm', messages: [], fetchImpl };
+  await ai.callChatCompletion({ ...api, maxTokens: 512 });
+  await ai.callChatCompletion(api);
+  eq([bodies[0].max_tokens, 'max_tokens' in bodies[1]], [512, false], '给了就带上，没给不带');
+  ok(/maxTokens: s\.maxTokens/.test(readFileSync(plugin('shell/model.mjs'), 'utf8')), '外壳按「自己填写」调用时把设置里的上限传进去');
+});
+
+await test('12-13 自检：数值小表里的 0 是真数值，不整栏去掉；空的照样去掉（本机有 Zod 时）', async () => {
+  if (!zodLib) return;
+  const files = await readSections('全面向');
+  const S = runSections(mvu.assembleSections('全面向', files, { withRules: true }).schema);
+  const v = S.parse({
+    角色: { c: { 名称: '史莱姆', 防御: { 物理: 0, 魔法: 0 }, 生理: { 精力: 0 } } },
+    物品: { i: { 名称: '布衣', 防御加成: { 物理: 0 } } },
+    载具: { v: { 名称: '木筏', 防御: {} } },
+  });
+  eq([v.角色.c.防御, v.角色.c.生理.精力, v.物品.i.防御加成], [{ 物理: 0, 魔法: 0 }, 0, { 物理: 0 }], '全是 0 的防御、精力 0、防御加成 0 都留着（下一轮 delta 有路径）');
+  ok(v.载具.v.防御 === undefined, '空的 {} 照样去掉');
+});
+
+await test('12-13 自检：共用输出格式里的示例路径在四类预设里都真有', async () => {
+  const fmt = readFileSync(plugin('预设/共用/输出格式.md'), 'utf8');
+  const paths = [...fmt.matchAll(/"path": "\/([^"]+)"/g)].map(m => m[1].split('/'));
+  ok(paths.length >= 4, '找到示例路径');
+  for (const id of ['必装', '战斗向', '生活向', '全面向']) {
+    const p = mvu.assembleSections(id, await readSections(id), { withRules: false });
+    for (const segs of paths) {
+      ok(segs[0] in p.initVar, id + '：示例里的「' + segs[0] + '」在初始变量里');
+      if (segs.length >= 3 && segs[2] !== '-' && zodLib) {
+        const S = runSections(p.schema);
+        const obj = S.parse({ [segs[0]]: { [segs[1]]: {} } })[segs[0]][segs[1]];
+        ok(obj && segs[2] in obj, id + '：示例里的「' + segs.join('/') + '」字段在结构里');
+      }
+    }
+  }
+});
+
+// ───────── 第 28 条：UP 附加 ─────────
+const upmod = await import('../core/upaddon.mjs');
+const upCard = (sm = {}) => ({
+  name: '小周', data: {
+    name: '小周', character_version: '', character_book: { name: '小周 · UniPhone世界书', entries: [], extensions: {} },
+    extensions: {
+      world: '小周 · UniPhone世界书',
+      tavern_helper: { scripts: [{ type: 'script', id: 'up-schema', name: '[UniPhone]变量结构注册', enabled: true, content: 'registerMvuSchema(x)' }] },
+      tw_uniphone_suite: { duplicatedFrom: '小周.png', modules: { memory: false, dice: false }, worldbookMode: 'linked', linkedWorldbook: '小周 · UniPhone世界书', ...sm },
+    },
+  },
+});
+const upBook = () => ({ name: '小周 · UniPhone世界书', entries: {
+  0: { uid: 0, displayIndex: 0, comment: '[mvu_update]变量更新规则', content: 'UP 规则', disable: false, extensions: {} },
+  1: { uid: 1, displayIndex: 1, comment: '[initvar]变量初始化', content: '{"角色档案":{}}', disable: true, extensions: {} },
+  5: { uid: 5, displayIndex: 2, comment: '角色设定', content: '小周是……', disable: false, extensions: {} },
+} });
+const upFiles = (o = {}) => upmod.readUpAddonFiles(async p => readFileSync(plugin(p), 'utf8'), o);
+
+await test('第 28 条：认 UP 做的卡——原卡、写在卡里的方式、绑定不对都不装；近期事件模块开着时提醒', () => {
+  ok(!upmod.inspectUp(plainCard()).isUp, '普通卡不是 UP 卡');
+  ok(upmod.inspectUp(upCard()).ok, 'UP 做的副本可以装');
+  ok(!upmod.inspectUp(upCard({ duplicatedFrom: '' })).ok, 'UP 原卡不装');
+  ok(!upmod.inspectUp(upCard({ worldbookMode: 'embedded' })).ok, '写在卡里的方式暂不支持');
+  const wrong = upCard(); wrong.data.extensions.world = '别的书';
+  ok(!upmod.inspectUp(wrong).ok, '绑的书和 UP 记下的不一样不装');
+  const mem = upmod.inspectUp(upCard({ modules: { memory: true } }));
+  ok(mem.ok && mem.warnings.some(w => w.includes('近期事件')), '近期事件模块开着：能装，但提醒关掉');
+});
+
+await test('第 28 条：UP 附加的条目——作者参数读得通，规则用 add、不带结构脚本；扩展、通用规则可选', async () => {
+  const base = upmod.buildUpAddon(await upFiles(), { parseYaml: kitParse });
+  eq(base.entries.map(e => e.comment), [upmod.UP_INIT_NAME, upmod.upRulesName('base'), upmod.upKitName('base')], '只有初始变量、规则、作者参数三条');
+  const cfg = core.normalizeConfig(base.adapter);
+  eq(cfg.errors, [], '作者参数检查通过');
+  const ch = cfg.config.collections.find(c => c.id === '角色档案');
+  eq([ch.matchKey, ch.presence.field, ch.presence.absentValues, ch.uid], [true, '变量冻结', [true], null], '角色档案：名字当键、变量冻结=true 算离场、不发编号');
+  ok(ch.stubFields.includes('冻结原因') && ch.stubFields.includes('姓名'), '留桩带冻结信息和姓名');
+  ok(cfg.config.notes && cfg.config.notes.path === '记事', '记事装上了');
+  const rules = base.entries[1].content;
+  ok(rules.includes('【记事】') && !rules.includes('{{记事规则}}'), '记事规则填进去了');
+  ok(!/"op":\s*"insert"/.test(rules) && !/(^|[^a-zA-Z])insert \//.test(rules) && /"op": "add"/.test(rules), 'UP 用 JSONPatch：新建写 add，不写 insert');
+  ok(!JSON.stringify(base.entries).includes('registerMvuSchema'), '不带注册结构的脚本（不然 UP 升级会停用它自己的结构）');
+  eq(JSON.parse(base.entries[0].content), { 记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: {} } }, '初始变量只有记事');
+  const full = upmod.buildUpAddon(await upFiles({ extras: true, withRules: true }), { extras: true, withRules: true, parseYaml: kitParse });
+  eq(Object.keys(full.initVar), ['记事', '技能', '状态效果', '地点', '势力'], '扩展加了四类');
+  eq(full.entries.filter(e => e.comment.startsWith('[mvu_plot]')).map(e => e.comment), upmod.UP_PLAY.map(upmod.upPlayName), '通用规则四条');
+  ok(core.normalizeConfig(full.adapter).errors.length === 0, '扩展的作者参数也通过');
+  eq(core.normalizeConfig(full.adapter).config.collections.filter(c => c.dexNamed).map(c => c.id).sort(), ['角色档案', '物品', '居所', '载具', '未了结', '技能', '状态效果', '地点', '势力'].sort(), '名字当键的集合也建具名图鉴（默认只给自动编号的集合建，12-13 实机图鉴是空的）');
+});
+
+await test('第 28 条：装在 UP 副本上——不复制卡、不换绑，只往 UP 的书里加带标记的条目；重装不重复；撤回后书和卡回到原样', async () => {
+  const t = fakeTavern({ cards: { '小周_1.png': upCard() }, worlds: { '小周 · UniPhone世界书': upBook() } });
+  const io = { ...t.io, readFile: async p => readFileSync(plugin(p), 'utf8'), parseYaml: kitParse };
+  const before = clone(t.worlds['小周 · UniPhone世界书']);
+  const cardBefore = clone(t.cards['小周_1.png']);
+  const r = await cardio.installUpAddon(io, { avatar: '小周_1.png', extras: true, now: 'n' });
+  eq(Object.keys(t.cards), ['小周_1.png'], '没有复制卡');
+  const card = t.cards['小周_1.png'];
+  eq(card.data.extensions.world, '小周 · UniPhone世界书', '绑定没换');
+  eq(card.data.extensions.tw_uniphone_suite, cardBefore.data.extensions.tw_uniphone_suite, 'UP 的记录没动');
+  ok(card.data.extensions[upmod.ADDON_KEY].installed && card.data.extensions[upmod.ADDON_KEY].extras, '卡里记了 UP 附加');
+  const list = Object.values(t.worlds['小周 · UniPhone世界书'].entries);
+  eq(list.filter(e => !e.extensions[kit.ENTRY_MARK]), Object.values(before.entries), 'UP 原有的条目原样留着');
+  eq(list.filter(e => e.extensions[kit.ENTRY_MARK]).length, r.added, '插件的条目都带标记');
+  ok(new Set(list.map(e => e.uid)).size === list.length && list.every(e => !Object.values(before.entries).some(b => b.uid === e.uid) || !e.extensions[kit.ENTRY_MARK]), '编号不和 UP 的撞');
+  const st = await kitMod.kitEntriesOf(card, async n => t.worlds[n]);
+  ok(kitMod.parseKitEntries({ entries: st.entries, parse: kitParse }).config, '插件从 UP 的书里读得到作者参数');
+  await cardio.installUpAddon(io, { avatar: '小周_1.png', extras: false, now: 'n2' });
+  eq(Object.values(t.worlds['小周 · UniPhone世界书'].entries).filter(e => e.extensions[kit.ENTRY_MARK]).length, 3, '重装：先去掉上次的再加，不重复');
+  const u = await cardio.uninstallUpAddon(io, { avatar: '小周_1.png' });
+  eq(u.removed, 3, '撤回去掉了 3 条');
+  eq(Object.values(t.worlds['小周 · UniPhone世界书'].entries), Object.values(before.entries), '书回到原样');
+  eq(t.cards['小周_1.png'].data.extensions, cardBefore.data.extensions, '卡的扩展数据回到原样');
+});
+
+await test('第 28 条：UP 原卡不能装，什么都不改', async () => {
+  const t = fakeTavern({ cards: { '小周.png': upCard({ duplicatedFrom: '' }) }, worlds: { '小周 · UniPhone世界书': upBook() } });
+  const io = { ...t.io, readFile: async p => readFileSync(plugin(p), 'utf8'), parseYaml: kitParse };
+  let err = '';
+  try { await cardio.installUpAddon(io, { avatar: '小周.png' }); } catch (e) { err = e.message; }
+  ok(err.includes('原卡'), '报原卡：' + err);
+  ok(!t.calls.some(c => c.url === '/api/worldinfo/edit' || c.url === '/api/characters/merge-attributes'), '没有写任何东西');
+});
+
+await test('第 28 条：UP 的角色离场（变量冻结）——玩家发消息时存档、留桩；名字当键的技能跟着走；回来时读回', async () => {
+  const base = upmod.buildUpAddon(await upFiles({ extras: true }), { extras: true, parseYaml: kitParse });
+  const config = core.normalizeConfig(base.adapter).config;
+  const store = core.createStore();
+  const s1 = { 角色档案: { 林雪: { 姓名: '林雪', 身份: '学生', 与user的关系: '同学', 位置: '教室', 心声: '好困', 变量冻结: false } }, 技能: { 剑术: { 名称: '剑术', 归属: ['林雪'], 活跃: true }, 厨艺: { 名称: '厨艺', 归属: ['user'], 活跃: true } }, 记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: {} } };
+  core.onUpdateEnded({ store, config, before: {}, after: s1, floor: 1 });
+  const s2 = clone(s1);
+  Object.assign(s2.角色档案.林雪, { 变量冻结: true, 冻结原因: '回家了', 最后已知位置: '校门口' });
+  core.onUpdateEnded({ store, config, before: s1, after: s2, floor: 2 });
+  const r = core.onUpdateEnded({ store, config, before: s2, after: s2, floor: 3, isUser: true });
+  const ev = r.evict.map(e => `${e.collection}/${e.key}`).sort();
+  eq(ev, ['技能/剑术', '角色档案/林雪'], '林雪和她的剑术一起移出；主角（user）的厨艺留着');
+  const stub = r.evict.find(e => e.key === '林雪').stub;
+  eq(Object.keys(stub).sort(), ['与user的关系', '冻结原因', '变量冻结', '姓名', '最后已知位置', '身份'].sort(), '变量里留一个桩（姓名、冻结信息、身份、关系）');
+  const hits = core.scanTriggers({ store, config, variables: { 角色档案: { 林雪: stub } }, text: '路上遇到了林雪' });
+  ok(hits.some(h => h.key === '林雪'), '提到名字能认出来（桩在变量里也算存档对象）');
+  const ref = core.resolveReferences({ store, config, variables: { 角色档案: { 林雪: stub } }, paths: [['角色档案', '林雪', '变量冻结']] });
+  ok(ref.restore.some(x => x.key === '林雪' && x.data.心声 === '好困'), '写到她时整份读回');
+});
+
+await test('第 28 条：UP 用 move 改名——旧键记「改名」不记「被删除」，不再按旧名字调回；撤回这一层时改名记录跟着撤', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '角色档案', path: '角色档案', nameField: '姓名', matchKey: true }] }).config;
+  const cmds = [{ type: 'move', args: ['/角色档案/神秘少女', '/角色档案/林雪'] }, { type: 'move', args: ['/角色档案/林雪/位置', '/角色档案/林雪/旧位置'] }];
+  eq(rt.moveRenames(config, cmds), [{ collection: '角色档案', from: '神秘少女', to: '林雪' }], '只认整个对象换键');
+  const store = core.createStore();
+  const a = { 角色档案: { 神秘少女: { 姓名: '神秘少女', 位置: '天台' } } };
+  const b = { 角色档案: { 林雪: { 姓名: '林雪', 位置: '天台' } } };
+  core.onUpdateEnded({ store, config, before: {}, after: a, floor: 1 });
+  const r = core.onUpdateEnded({ store, config, before: a, after: b, floor: 3, renames: rt.moveRenames(config, cmds) });
+  eq(r.archived.find(x => x.key === '神秘少女').reason, 'renamed', '记成改名');
+  eq(store.objects.角色档案.神秘少女.renamedTo, '林雪', '记下新键');
+  eq(core.scanTriggers({ store, config, variables: b, text: '神秘少女又出现了' }).filter(h => h.kind === 'archive'), [], '提到旧名字不再把旧的那份调出来');
+  core.rollback(store, 3);
+  ok(!store.objects.角色档案.神秘少女.renamedTo, '撤回第 3 层：改名记录去掉');
+  const r2 = core.onUpdateEnded({ store, config, before: a, after: b, floor: 3 });
+  eq(r2.archived.find(x => x.key === '神秘少女').reason, 'removed', '没有 move 指令时照旧记被删除');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

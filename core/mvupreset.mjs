@@ -262,7 +262,7 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = v => (typeof v === 'string' ? v : '');
 
 // 世界书条目（字段齐全，按参考卡的格式；position 4 = 按深度插入）
-function entry({ comment, content, depth, order, enabled = true, constant = true }) {
+export function bookEntry({ comment, content, depth, order, enabled = true, constant = true }) {
   return {
     keys: [], secondary_keys: [], comment, content, constant, selective: false,
     insertion_order: order, enabled, position: 'after_char', use_regex: true,
@@ -356,17 +356,17 @@ export function buildMvuComponents(presetId, files, { withRules = true, parseYam
   const panelLayout = parts.panel;
 
   const entries = [
-    entry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
-    entry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}`, depth: 2, order: 9996 }),
-    ...parts.rules.map((r, i) => entry({ comment: sectionRulesName(r.id), content: fillRecord(r.text), depth: 1, order: 9980 + i })),
-    entry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
+    bookEntry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
+    bookEntry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}`, depth: 2, order: 9996 }),
+    ...parts.rules.map((r, i) => bookEntry({ comment: sectionRulesName(r.id), content: fillRecord(r.text), depth: 1, order: 9980 + i })),
+    bookEntry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
     // 作者参数：关着、不发给模型，插件自己读（§9.29）
-    ...parts.kits.map((k, i) => entry({ comment: sectionKitName(k.id), content: k.text, depth: 0, order: 9960 + i, enabled: false, constant: false })),
+    ...parts.kits.map((k, i) => bookEntry({ comment: sectionKitName(k.id), content: k.text, depth: 0, order: 9960 + i, enabled: false, constant: false })),
   ];
   // 玩法规则（第 24 条）：一条一个条目，名字带 [mvu_plot]——用额外模型更新变量时只发给写正文的模型（检定写在正文里）
   const hasRules = parts.play.length > 0;
   if (hasRules) {
-    parts.play.forEach((p, i) => entries.push(entry({ comment: playRuleName(p.section, p.id), content: p.text, depth: 1, order: 9970 + i })));
+    parts.play.forEach((p, i) => entries.push(bookEntry({ comment: playRuleName(p.section, p.id), content: p.text, depth: 1, order: 9970 + i })));
   }
 
   const UPD = '<UpdateVariable(?:\\s[^<>]*)?>';

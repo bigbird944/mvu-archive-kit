@@ -48,11 +48,15 @@ const 熟练度值 = ['新手', '学徒', '高手', '专家', '大师'];
 // 单独一个 0、false 照留（属性点 0、已装备 false 是有意思的）。
 const 空的 = v => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)
   || (isPlainObject(v) && Object.values(v).every(x => 空的(x) || x === 0 || x === false));
-const 可选 = s => z.preprocess(v => (空的(v) ? undefined : v), s.optional()).optional();
+// 用「undefined 或 原结构」两选一来接：Zod 3、4.1、4.4 都是空的就去掉（只写 s.optional() 时，4.1 会拿 s 自己的默认值补回来）
+const 可选 = s => z.preprocess(v => (空的(v) ? undefined : v), z.union([z.undefined(), s])).optional();
+// 「名字 → 数值」的小表（属性、防御、生理）：里面的 0 是真数值（防御 0、精力降到 0），不算空——整栏去掉的话，下一轮 delta 找不到路径（12-13 自检）。
+// 只有 {}、""、[] 这类才当没写。
+const 可选数表 = s => z.preprocess(v => (isPlainObject(v) ? (Object.keys(v).length ? v : undefined) : (空的(v) ? undefined : v)), z.union([z.undefined(), s])).optional();
 // 几个版块都会加的字段用同一个定义（§9.25.13：同一个字段在所有版块里是同一种类型）
 const 共用 = {
   等级: () => 可选(safeInt(1, 0)),        // 唯一的强弱刻度
-  属性: () => 可选(numMap()),             // 名字 → 数值
+  属性: () => 可选数表(numMap()),             // 名字 → 数值
   熟练度: () => 可选(softEnum(熟练度值, '新手')),
 };
 // 战斗版块的属性、资源常驻带默认值（第 26 条驾驶员定：模型不会主动补，量也不大）；卡里另有叫法时模型整栏 replace 成卡的名字

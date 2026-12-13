@@ -30,6 +30,7 @@ function summariesOf(store) {
 
 export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
+  renamed: '改了名（键换成新名字，见新的那一份）',
   manual: '玩家手动改的（比对补记）',
   correct: '校正写入',
   dupe: '同名处理（合并、改名）',

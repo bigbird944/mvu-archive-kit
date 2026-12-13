@@ -320,9 +320,18 @@ export function recordAuthorEntry(profiles, cardId, card, { config, hash, world 
   const p = profiles.cards[cardId];
   if (p && isObj(p.config)) {
     const next = clone(config);
-    for (const k of [...PLAYER_KEYS, ...(Array.isArray(p.userKeys) ? p.userKeys : [])]) {
+    const user = Array.isArray(p.userKeys) ? p.userKeys : [];
+    const defaults = (INTEGRATIONS[p.integration] || INTEGRATIONS.standalone).defaults;
+    for (const k of [...PLAYER_KEYS, ...user]) {
       const v = readSetting(p.config, k);
-      if (v !== undefined) writeSetting(next, k, clone(v));
+      if (v === undefined) continue;
+      // PLAYER_KEYS 里的项，值和「上一版作者参数（没写就是建议档位）」一样的，说明玩家没动过：跟着新作者参数走。
+      // 存设置时会把建议档位写进去（saveProfile），不能因此当成玩家选的（12-13 自检）
+      if (!user.includes(k)) {
+        const was = prev && readSetting(prev, k) !== undefined ? readSetting(prev, k) : defaults[k];
+        if (same(v, was)) continue;
+      }
+      writeSetting(next, k, clone(v));
     }
     const checked = normalizeConfig(next);
     if (checked.errors.length) return { changed: false, first: !prev, items, errors: checked.errors };

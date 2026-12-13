@@ -52,6 +52,29 @@ export function commandPaths(commands) {
   return out;
 }
 
+/**
+ * 这一轮 move 指令里，同一个集合里整个对象换了键的（第 28 条：UP 的角色档案用名字当键，改名写 move）。
+ * @returns {{ collection, from, to }[]}
+ */
+export function moveRenames(config, commands) {
+  const out = [];
+  if (!config || !Array.isArray(config.collections)) return out;
+  for (const c of (Array.isArray(commands) ? commands : [])) {
+    if (!isObj(c) || c.type !== 'move' || !Array.isArray(c.args) || typeof c.args[0] !== 'string' || typeof c.args[1] !== 'string') continue;
+    const strip = segs => (segs[0] === 'stat_data' ? segs.slice(1) : segs);
+    const a = strip(core.splitPath(c.args[0]));
+    const b = strip(core.splitPath(c.args[1]));
+    const ha = core.locate(config, a);
+    const hb = core.locate(config, b);
+    // 只认整个对象搬家：两边路径都正好是「集合 + 键」
+    if (!ha || !hb || ha.col.id !== hb.col.id || ha.key === hb.key) continue;
+    const depth = core.splitPath(ha.col.path).length + 1;
+    if (a.length !== depth || b.length !== depth) continue;
+    out.push({ collection: ha.col.id, from: ha.key, to: hb.key });
+  }
+  return out;
+}
+
 /** 放进提示词的那段文字：告诉模型这些对象存档时是什么样；remind = 按需型的存在提醒（formatRemind 排好的，没有就空） */
 export function recallBlock(body, mode, remind = '') {
   if (!body && !remind) return '';
@@ -130,6 +153,7 @@ export function createRuntime(host) {
   let store = null;
   let prompted = false;
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
+  let renames = []; // 这一轮用 move 换了键的对象（第 28 条：UP 改名就是 move）
   let readBack = []; // 这一轮「指令解析完」时整份读回的对象：更新结束时不再迟到补齐（不然同一轮删掉的栏会被补回来）
   let staleFloor = -1; // 哪一层的回复里写了变量更新、变量却没变（没有就是 -1）；之后有一层正常更新了、或者这一层被重来，就清掉
   let aligned = null; // 打开这段聊天时回退掉的那一段 { from, to }（已知问题 11）；没有就是 null
@@ -277,6 +301,7 @@ export function createRuntime(host) {
     onCommandParsed(variables, commands, text) {
       flushDeleted();
       readBack = [];
+      renames = [];
       processing = guard('认楼层时出错', () => locateFloor(text));
       if (processing && processing.old) { skipOld(processing.floor); return { skipped: true, floor: processing.floor }; }
       return guard('读回存档时出错', () => {
@@ -288,6 +313,7 @@ export function createRuntime(host) {
         last.assigned = ids.assigned.length;
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
+        renames = moveRenames(config, commands);
         const paths = commandPaths(commands);
         touched = Array.from(new Set(paths.map(p => core.locate(config, p)).filter(Boolean).map(h => h.key)));
         if (!paths.length) return { restored: 0, assigned: ids.assigned.length };
@@ -312,6 +338,8 @@ export function createRuntime(host) {
       processing = null;
       const rb = readBack;
       readBack = [];
+      const rn = renames;
+      renames = [];
       if (at && at.old) {
         guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
         return { skipped: true, floor: at.floor };
@@ -332,7 +360,7 @@ export function createRuntime(host) {
         const stale = inspectUpdate(reply, config.repair && config.repair.thinkTags).armed && JSON.stringify(prev) === JSON.stringify(stat);
         if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
         const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
-        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb });
+        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb, renames: rn });
         // 这一层第一次出现的对象建具名图鉴（在移出之前看：变量里还是完整的样子）
         const dx = dexOnUpdate({ store: s, config, stat, floor, card: getCard() });
         if (dx.cardChanged) saveCard();
@@ -547,6 +575,7 @@ export function createRuntime(host) {
       Object.assign(last, blank());
       touched = [];
       readBack = [];
+      renames = [];
       staleFloor = -1;
       aligned = null;
       dropPendingDelete();
@@ -631,6 +660,8 @@ export function createRuntime(host) {
         s.dupes = JSON.parse(saved);
         return { ok: false, reason: e && e.message ? e.message : String(e) };
       }
+      // 写变量要等一会儿（MVU 写入、存聊天）：这期间换了聊天的，不能把这段聊天的仓库写进新聊天（12-13 自检）
+      if (store !== s) return { ok: false, reason: '处理中途换了聊天，没有记进存档；回到那段聊天再看一次待处理' };
       const at = floor >= 0 ? floor : 0;
       for (const x of r.removed) {
         core.recordObject(s, config, x.collection, x.key, x.data, at, 'removed');

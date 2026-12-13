@@ -150,7 +150,7 @@ export function buildHelpMessages({ question, docText = '', configSummary = '' }
  * @param baseUrl 形如 https://example.com/v1
  * @param fetchImpl 外壳传入的 fetch；测试时可替换
  */
-export async function callChatCompletion({ baseUrl, apiKey, model, messages, temperature = 0.2, fetchImpl, signal }) {
+export async function callChatCompletion({ baseUrl, apiKey, model, messages, temperature = 0.2, maxTokens, fetchImpl, signal }) {
   const f = fetchImpl || globalThis.fetch;
   if (typeof f !== 'function') throw new Error('当前环境没有可用的网络请求功能');
   if (!baseUrl) throw new Error('请先填写接口地址');
@@ -160,7 +160,7 @@ export async function callChatCompletion({ baseUrl, apiKey, model, messages, tem
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   let res;
   try {
-    res = await f(url, { method: 'POST', headers, body: JSON.stringify({ model, messages, temperature }), signal });
+    res = await f(url, { method: 'POST', headers, body: JSON.stringify(Number.isInteger(maxTokens) && maxTokens > 0 ? { model, messages, temperature, max_tokens: maxTokens } : { model, messages, temperature }), signal });
   } catch (e) {
     throw new Error(`无法连接到接口：${e && e.message ? e.message : e}`);
   }

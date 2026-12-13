@@ -36,7 +36,8 @@ function groupCard(g, opts) {
   const run = async args => {
     msg.hidden = false;
     msg.textContent = '处理中…';
-    const r = await opts.onAction({ id: g.id, ...args });
+    let r;
+    try { r = await opts.onAction({ id: g.id, ...args }); } catch (e) { r = { ok: false, reason: e && e.message ? e.message : String(e) }; }
     if (r && r.ok) return; // 成功后外面会重画整页
     msg.textContent = `没办成：${(r && r.reason) || '不知道为什么'}`;
   };

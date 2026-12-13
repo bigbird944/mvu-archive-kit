@@ -19,6 +19,7 @@
 import { inspectCard, planInjection, removeInjection, makeBackup, restoreBackup, META_KEY, ENTRY_MARK } from '../core/cardkit.mjs';
 import { MVU_PRESETS, buildMvuComponents, checkMvuInjection, readPresetFiles } from '../core/mvupreset.mjs';
 import { presetBackup } from '../core/dex.mjs';
+import { inspectUp, readUpAddonFiles, buildUpAddon, ADDON_KEY, UP_ADDON_VERSION } from '../core/upaddon.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -273,7 +274,7 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
 
   const leftover = duplicatedFrom ? `副本「${target}」已经建好但没有写成功，可以在角色列表里直接删掉它；原卡没有被改动。` : '这张副本可能只写了一半，建议用「撤回」或备份还原后再试。';
   try {
-    await io.post('/api/worldinfo/edit', { name: worldName, data: { entries: world.entries } });
+    await putBook(io, worldName, { entries: world.entries });
     await writeCard(io, target, card, after);
   } catch (e) {
     if (duplicatedFrom) await deleteOurWorld(io, worldName);
@@ -394,4 +395,110 @@ export async function restoreFromBackup(io, { avatar, backup, force = false } = 
   const worldDeleted = shell ? await deleteOurWorld(io, shell.world) : false;
   const check = await getCard(io, avatar);
   return { target: avatar, targetName: nameOf(check), worldDeleted, notes: ['已按备份还原世界书、正则、脚本三块，并去掉了本插件的安装记录。'] };
+}
+
+// ───────── UP 附加（第 28 条，规格书 §9.25.24）：装在 UniPhone 做的副本上，原地改 ─────────
+// 不复制卡、不换绑世界书：往 UniPhone 绑的那本里加带插件标记的条目，卡里只多一条 mvk_up_addon 记录。撤回时只去掉这两样。
+
+/** 把带插件标记的条目从一本世界书的条目里去掉，再把 ours（世界书条目）接在后面，编号接着往下排 */
+export function mergeBookEntries(entries, ours = []) {
+  const keep = Object.values(isObj(entries) ? entries : {}).filter(e => isObj(e) && !isOurWorldEntry(e))
+    .sort((a, b) => Number(a.displayIndex ?? a.uid ?? 0) - Number(b.displayIndex ?? b.uid ?? 0));
+  let next = keep.reduce((m, e) => Math.max(m, Number.isInteger(e.uid) ? e.uid : -1), -1) + 1;
+  let order = keep.reduce((m, e) => Math.max(m, Number.isFinite(e.displayIndex) ? e.displayIndex : -1), -1) + 1;
+  const out = {};
+  for (const e of keep) out[String(e.uid)] = e;
+  for (const e of ours) { const uid = next++; out[String(uid)] = { ...e, uid, displayIndex: order++ }; }
+  return out;
+}
+
+/**
+ * 写一整本世界书。外壳给了 io.saveWorld（酒馆自己的 saveWorldInfo）就用它：酒馆会顺手更新它缓存的那一份；
+ * 直接发请求的话酒馆不知道，之后读到的还是缓存里改之前的（12-13 实机：装完 UP 附加，插件读 [mvu_kit] 读到的是旧书）。
+ */
+function putBook(io, name, data) {
+  return typeof io.saveWorld === 'function' ? io.saveWorld(name, data) : io.post('/api/worldinfo/edit', { name, data });
+}
+
+async function getBook(io, name) {
+  let res;
+  try { res = await io.post('/api/worldinfo/get', { name }); } catch (e) { throw new Error(`读不到世界书「${name}」：${e.message || e}`); }
+  if (!isObj(res) || !isObj(res.entries)) throw new Error(`读不到世界书「${name}」（可能没导入或被删了）`);
+  return res;
+}
+
+/** UP 附加装之前看一眼：只读 */
+export async function previewUpAddon(io, { avatar }) {
+  const card = await getCard(io, avatar);
+  return { card, up: inspectUp(card) };
+}
+
+/**
+ * 装 UP 附加（重装也走这里：先去掉上次加的条目再加）。
+ * @returns {{ target, targetName, world, added, notes, bookBackup }}  bookBackup = 改之前那本世界书的完整内容
+ */
+export async function installUpAddon(io, { avatar, extras = false, withRules = false, now = '' } = {}) {
+  const card = await getCard(io, avatar);
+  const up = inspectUp(card);
+  if (!up.ok) throw new Error(up.reasons.join('；'));
+  const files = await readUpAddonFiles(io.readFile, { extras, withRules });
+  const built = buildUpAddon(files, { extras, withRules, parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
+  const book = await getBook(io, up.world);
+  const bookBackup = clone(book);
+  const ours = built.entries.map((e, i) => toWorldEntry({ ...e, extensions: { ...e.extensions, [ENTRY_MARK]: e.comment } }, i));
+  const entries = mergeBookEntries(book.entries, ours);
+  const total = Object.keys(entries).length;
+  const after = clone(card);
+  after.data.extensions[ADDON_KEY] = { installed: true, version: UP_ADDON_VERSION, world: up.world, extras: built.extras, withRules: built.withRules, entries: built.entries.map(e => e.comment), at: now };
+  await putBook(io, up.world, { ...book, entries });
+  try { await writeCard(io, avatar, card, after); } catch (e) {
+    let undone = true;
+    try { await putBook(io, up.world, bookBackup); } catch { undone = false; }
+    throw new Error(`写卡失败：${e.message || e}。${undone ? `已经把世界书「${up.world}」改回去了。` : `世界书「${up.world}」没能改回去，请用备份文件还原，或手动删掉名字带「存档插件」的条目。`}`);
+  }
+  const back = await readWorld(io, up.world);
+  const check = await getCard(io, avatar);
+  const problems = [];
+  if (!back || back.length !== total || back.filter(isOurWorldEntry).length !== ours.length) problems.push('世界书条目数对不上');
+  if (!isObj(check.data.extensions && check.data.extensions[ADDON_KEY])) problems.push('卡里没有读到安装记录');
+  if (problems.length) throw new Error(`写完读回来核对不一致：${problems.join('、')}。可以点「撤回 UP 附加」，或用备份文件还原世界书。`);
+  const notes = [
+    `往 UniPhone 的世界书「${up.world}」里加了 ${ours.length} 条插件条目（名字带「存档插件」），原有的 ${total - ours.length} 条没动；卡没有复制，世界书绑定没换。`,
+    '要开一个新聊天，第一条消息才会带上「记事」等新加的变量；已有的聊天里没有，插件的摘要、总结用不了。',
+    '没有加变量结构脚本（加了的话 UniPhone 升级时会停用它自己的结构），插件加的这几块没有类型校验。',
+  ];
+  if (built.extras) notes.push('附带了扩展：技能、状态效果、地点、势力，以及人身上的等级、核心属性、资源。');
+  if (built.withRules) notes.push(`附带了通用规则（检定、技能成长、战斗回合、受伤与消耗）。${up.modules.dice ? 'UniPhone 的骰子模块开着，两套检定会打架，建议在 UniPhone 设置里关掉它。' : ''}`);
+  notes.push(...up.warnings);
+  notes.push('UniPhone 以后升级、重新同步时会重写它自己的条目；插件的条目应当留着，如果不见了，回到这里重装一次。');
+  return { target: avatar, targetName: nameOf(check), world: up.world, added: ours.length, notes, bookBackup };
+}
+
+/** 撤回 UP 附加：去掉 UniPhone 世界书里带插件标记的条目和卡里的记录；别的都不动 */
+export async function uninstallUpAddon(io, { avatar } = {}) {
+  const card = await getCard(io, avatar);
+  const ext = card.data.extensions || {};
+  const meta = isObj(ext[ADDON_KEY]) ? ext[ADDON_KEY] : null;
+  if (!meta) throw new Error(`「${nameOf(card) || avatar}」上没有装 UP 附加`);
+  const world = str(meta.world) || str(ext.world);
+  let removed = 0;
+  let bookNote = '';
+  if (world) {
+    try {
+      const book = await getBook(io, world);
+      removed = Object.values(book.entries).filter(isOurWorldEntry).length;
+      if (removed) await putBook(io, world, { ...book, entries: mergeBookEntries(book.entries, []) });
+      const back = await readWorld(io, world);
+      if (back && back.some(isOurWorldEntry)) throw new Error(`世界书「${world}」里还留有插件的条目`);
+    } catch (e) { bookNote = `世界书没处理成：${e.message || e}。可以在世界书里手动删掉名字带「存档插件」的条目。`; }
+  }
+  const after = removeInjection(card); // 酒馆保存角色时会把绑定的世界书抄进卡里，插件条目可能也在卡内嵌的那份里
+  delete after.data.extensions[ADDON_KEY];
+  await writeCard(io, avatar, card, after);
+  const check = await getCard(io, avatar);
+  if (isObj(check.data.extensions && check.data.extensions[ADDON_KEY])) throw new Error('撤回后读回来核对：卡里还留有 UP 附加的记录');
+  const notes = [`已撤回 UP 附加：世界书「${world}」里去掉了 ${removed} 条插件条目，卡里的记录去掉了；UniPhone 自己的条目和设置没动。`];
+  if (bookNote) notes.push(bookNote);
+  notes.push('聊天里已经有的「记事」等变量还在（插件不改聊天记录），不影响 UniPhone。');
+  return { target: avatar, targetName: nameOf(check), world, removed, notes };
 }
