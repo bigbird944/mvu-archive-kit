@@ -52,7 +52,7 @@ export const TAVERN_SOURCES = Object.freeze({
 /** 插件存在扩展设置里的那一份（不含密钥）。默认关；打开以后才会算向量、发请求 */
 export const VECTOR_DEFAULTS = Object.freeze({
   enabled: false,
-  backend: 'tavern', // tavern = 让酒馆服务器去算、去存（用酒馆的向量接口）；custom = 自己填 OpenAI 兼容的 /embeddings 地址，向量存在这个浏览器里
+  backend: 'custom', // custom = 自己填 OpenAI 兼容的 /embeddings 地址，向量存在这个浏览器里（默认：酒馆的 API 连接通常只配了聊天模型）；tavern = 让酒馆服务器去算、去存（要在酒馆里配好向量来源和密钥）
   source: 'openai',
   model: '',
   apiUrl: '', // ollama、llamacpp、vllm 的地址
@@ -72,7 +72,7 @@ export function normalizeVectorSettings(raw) {
   const D = VECTOR_DEFAULTS;
   return {
     enabled: s.enabled === true,
-    backend: s.backend === 'custom' ? 'custom' : 'tavern',
+    backend: s.backend === 'tavern' ? 'tavern' : 'custom',
     source: Object.hasOwn(TAVERN_SOURCES, s.source) ? s.source : D.source,
     model: text(s.model),
     apiUrl: text(s.apiUrl),
@@ -107,7 +107,14 @@ export function vectorSettingsProblem(s) {
   const src = TAVERN_SOURCES[s.source];
   if ((src.fields || []).includes('apiUrl') && !/^https?:\/\//i.test(s.apiUrl)) return `${src.label} 要填地址`;
   if (!src.noModel && !effectiveModel(s)) return '没填模型';
-  if (s.rerank.enabled && (!/^https?:\/\//i.test(s.rerank.url) || !s.rerank.model)) return '重排序打开了，但地址或模型没填';
+  return '';
+}
+
+/** 重排序设置齐不齐（和向量模型分开：重排序没填好时只是不排，向量照常用）。没打开也返回空串 */
+export function rerankSettingsProblem(s) {
+  if (!s || !s.rerank || !s.rerank.enabled) return '';
+  if (!/^https?:\/\//i.test(s.rerank.url)) return '重排序没填地址（要 http:// 或 https:// 开头）';
+  if (!s.rerank.model) return '重排序没填模型';
   return '';
 }
 

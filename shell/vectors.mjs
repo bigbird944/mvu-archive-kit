@@ -8,7 +8,7 @@
 //             密钥同样只在 localStorage（RERANK_KEY_STORAGE）。
 // 每段聊天一个向量集合（集合名按聊天文件名算），分支聊天各算各的，回退掉的条目下次同步时删掉。
 // 报错里出现密钥时换成 ***。
-import { normalizeVectorSettings, vectorSettingsProblem, effectiveModel, vectorItems, diffIndex, rankByVector, semanticPicks, stringHash, TAVERN_SOURCES, EMPTY_SEMANTIC } from '../core/vector.mjs';
+import { normalizeVectorSettings, vectorSettingsProblem, rerankSettingsProblem, effectiveModel, vectorItems, diffIndex, rankByVector, semanticPicks, stringHash, TAVERN_SOURCES, EMPTY_SEMANTIC } from '../core/vector.mjs';
 
 export const KEY_STORAGE = 'mvk_vector_api_key';
 export const RERANK_KEY_STORAGE = 'mvk_rerank_api_key';
@@ -94,6 +94,7 @@ export function createVectorService(deps) {
     lastLogged = msg;
     return msg;
   };
+  const log = (level, msg) => { if (deps.log) deps.log(level, `向量化 · ${msg}`); };
 
   const tavernBody = (s, extra) => {
     const src = TAVERN_SOURCES[s.source] || {};
@@ -137,9 +138,9 @@ export function createVectorService(deps) {
   };
   const customCol = (s, col) => `${col}|${s.model}`;
 
-  /** 找回来的候选再按重排序接口排一遍（没开就原样） */
-  const rerank = async (s, query, cands, signal) => {
-    if (!s.rerank.enabled || cands.length < 2) return cands;
+  /** 找回来的候选再按重排序接口排一遍。没开、没填好、候选不到 2 条就原样（force = 试一下时不看候选条数） */
+  const rerank = async (s, query, cands, signal, force = false) => {
+    if (!s.rerank.enabled || rerankSettingsProblem(s) || (!force && cands.length < 2)) return cands;
     const key = readKey(RERANK_KEY_STORAGE);
     const url = /\/rerank\/?$/i.test(s.rerank.url) ? s.rerank.url : `${trimSlash(s.rerank.url)}/rerank`;
     const r = await doFetch(url, {
@@ -232,9 +233,19 @@ export function createVectorService(deps) {
         hashes = (r && Array.isArray(r.metadata) ? r.metadata : []).map(m => Number(m.hash));
       }
       let cands = hashes.map(h => byHash.get(h)).filter(Boolean);
-      cands = await rerank(s, text, cands, ac && ac.signal);
+      // 重排序出错不连累向量：照向量的顺序用，记一句（超时的话两样一起停，走下面的 catch）
+      let reranked = false;
+      let rerankError = '';
+      if (s.rerank.enabled && !rerankSettingsProblem(s) && cands.length >= 2) {
+        try { cands = await rerank(s, text, cands, ac && ac.signal); reranked = true; } catch (e) {
+          if (e && e.name === 'AbortError') throw e;
+          rerankError = scrub(errText(e), keys());
+          log('warn', `重排序没成功，这一轮照向量的顺序用：${rerankError}`);
+          cands = cands.slice(0, s.rerank.topN);
+        }
+      }
       const picks = semanticPicks(cands.map(c => c.hash), items);
-      state.lastQuery = { at: Date.now(), ms: Date.now() - t0, found: picks.total, reranked: s.rerank.enabled };
+      state.lastQuery = { at: Date.now(), ms: Date.now() - t0, found: picks.total, reranked, ...(rerankError ? { rerankError } : {}) };
       return { ...picks, ms: Date.now() - t0 };
     } catch (e) {
       const msg = e && e.name === 'AbortError' ? `等了 ${s.timeoutMs / 1000} 秒还没回来，这一轮只用关键词` : errText(e);
@@ -246,29 +257,36 @@ export function createVectorService(deps) {
     }
   }
 
-  /** 试一下：算一条测试文字的向量（custom），或让酒馆在一个临时集合里存一条、找一次、删掉（tavern） */
+  /** 试一下向量模型：算一条测试文字的向量（custom），或让酒馆在一个临时集合里存一条、找一次、删掉（tavern） */
   async function test() {
     const s = { ...settings(), enabled: true };
     const p = vectorSettingsProblem(s);
     if (p) throw new Error(p);
     try {
-      let line;
       if (s.backend === 'custom') {
         const [v] = await embed(s, ['连接测试']);
-        line = `通了：向量有 ${v.length} 维。`;
-      } else {
-        const col = `mvk_test_${Date.now()}`;
-        await tavern('insert', tavernBody(s, { collectionId: col, items: [{ hash: 1, text: '南门守卫在城门口拦住了旅人', index: 0 }] }));
-        const r = await tavern('query', tavernBody(s, { collectionId: col, searchText: '守门卫', topK: 1, threshold: 0 }));
-        await tavern('purge', { collectionId: col }).catch(() => null);
-        const ok = r && Array.isArray(r.hashes) && r.hashes.length === 1;
-        line = ok ? '通了：酒馆算出了向量、也找得回来。' : '请求发出去了，但没找回测试的那一条，请看酒馆后台的输出。';
+        return `通了：向量有 ${v.length} 维。`;
       }
-      if (s.rerank.enabled) {
-        const out = await rerank(s, '守门卫', [{ text: '南门守卫在城门口拦住了旅人' }, { text: '今天的晚饭是红烧肉' }]);
-        line += out.length ? ` 重排序也通了（排第一的是「${out[0].text.slice(0, 12)}…」）。` : ' 重排序没返回结果。';
-      }
-      return line;
+      const col = `mvk_test_${Date.now()}`;
+      await tavern('insert', tavernBody(s, { collectionId: col, items: [{ hash: 1, text: '南门守卫在城门口拦住了旅人', index: 0 }] }));
+      const r = await tavern('query', tavernBody(s, { collectionId: col, searchText: '守门卫', topK: 1, threshold: 0 }));
+      await tavern('purge', { collectionId: col }).catch(() => null);
+      const ok = r && Array.isArray(r.hashes) && r.hashes.length === 1;
+      return ok ? '通了：酒馆算出了向量、也找得回来。' : '请求发出去了，但没找回测试的那一条，请看酒馆后台的输出。';
+    } catch (e) {
+      throw new Error(scrub(errText(e), keys()));
+    }
+  }
+
+  /** 试一下重排序模型（和向量模型分开试；没打开也能试） */
+  async function testRerank() {
+    const base = settings();
+    const s = { ...base, rerank: { ...base.rerank, enabled: true } };
+    const p = rerankSettingsProblem(s);
+    if (p) throw new Error(p);
+    try {
+      const out = await rerank(s, '守门卫', [{ text: '今天的晚饭是红烧肉' }, { text: '南门守卫在城门口拦住了旅人' }], undefined, true);
+      return out.length ? `通了：排第一的是「${out[0].text}」。` : '请求通了，但没返回结果。';
     } catch (e) {
       throw new Error(scrub(errText(e), keys()));
     }
@@ -288,12 +306,13 @@ export function createVectorService(deps) {
   return {
     settings,
     problem: () => vectorSettingsProblem(settings()),
+    rerankProblem: () => rerankSettingsProblem(settings()),
     status: () => ({ ...state }),
     hasKey: name => !!readKey(name),
     setKey(name, key) {
       if (name !== KEY_STORAGE && name !== RERANK_KEY_STORAGE) return false;
       try { if (key) deps.storage.setItem(name, String(key)); else deps.storage.removeItem(name); return true; } catch { return false; }
     },
-    sync, query, test, rebuild,
+    sync, query, test, testRerank, rebuild,
   };
 }

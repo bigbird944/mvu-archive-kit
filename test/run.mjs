@@ -1506,7 +1506,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(nativeBox && nativeBox.hidden, '不是原生 MVU 卡：「原生 MVU 卡：适配」那一块藏着');
     const inNative = new Set(all(nativeBox));
     const buttons = all(pg).filter(n => n.attrs.role === 'button' && !inNative.has(n)).map(n => n.textContent);
-    eq(buttons, ['装上 UP 附加', '撤回 UP 附加', '在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '这一组改回卡作者的', '存密钥', '清掉密钥', '试一下', '存密钥', '清掉密钥', '存密钥', '清掉密钥', '试一下', '重建这段聊天的向量'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下；向量化页签有向量、重排序两组密钥按钮和试一下、重建）');
+    eq(buttons, ['装上 UP 附加', '撤回 UP 附加', '在这张副本上重装', '撤回', '导出备份', '用备份还原', '这几项改回跟着默认', '恢复卡作者的设置', '打开变量面板', '补写最后一层', '这一组改回卡作者的', '存密钥', '清掉密钥', '试一下', '存密钥', '清掉密钥', '试一下向量模型', '存密钥', '清掉密钥', '试一下重排序模型', '重建这段聊天的向量'], '控制台页面上的按钮（存档、图鉴挪去资料库了；模型接口页签有存密钥、清掉密钥、试一下；向量化页签向量、重排序各有密钥按钮和各自的试一下，最后是重建）');
     const btn = label => all(pg).find(n => n.attrs.role === 'button' && n.textContent === label);
 
     // 楼层里的入口条：这时聊天有两层（开场、回复），都带变量；面板开着、自动存档默认开
@@ -4881,10 +4881,13 @@ await test('向量化：要算向量的条目——摘要、已离开变量的�
 
 await test('向量化：设置默认关、坏值换默认；找回的散列分好类；查询文字最后一条消息在前', () => {
   const s = vecMod.normalizeVectorSettings({ enabled: 'yes', topK: 999, threshold: 2, source: '乱写', rerank: { enabled: true } });
-  eq([s.enabled, s.topK, s.threshold, s.source, s.backend], [false, 12, 0.3, 'openai', 'tavern'], '坏值换默认，默认关');
-  eq(vecMod.vectorSettingsProblem({ ...s, enabled: true }), '重排序打开了，但地址或模型没填', '重排序没填全会说');
+  eq([s.enabled, s.topK, s.threshold, s.source, s.backend], [false, 12, 0.3, 'openai', 'custom'], '坏值换默认，默认关，默认自己填写');
+  eq(vecMod.normalizeVectorSettings({ backend: 'tavern' }).backend, 'tavern', '选了酒馆的照留');
+  eq(vecMod.rerankSettingsProblem(s), '重排序没填地址（要 http:// 或 https:// 开头）', '重排序没填全会说');
+  eq(vecMod.rerankSettingsProblem({ ...s, rerank: { ...s.rerank, url: 'https://r.example' } }), '重排序没填模型', '重排序要模型');
+  eq(vecMod.vectorSettingsProblem(vecMod.normalizeVectorSettings({ enabled: true, url: 'https://e.example/v1', model: 'm', rerank: { enabled: true } })), '', '重排序没填全不挡向量');
   eq(vecMod.vectorSettingsProblem(vecMod.normalizeVectorSettings({ enabled: true, backend: 'custom', url: 'x' })), '没填接口地址（要 http:// 或 https:// 开头）', '自己填写要地址');
-  eq(vecMod.effectiveModel(vecMod.normalizeVectorSettings({ source: 'siliconflow' })), 'BAAI/bge-m3', '没填模型用来源的默认');
+  eq(vecMod.effectiveModel(vecMod.normalizeVectorSettings({ backend: 'tavern', source: 'siliconflow' })), 'BAAI/bge-m3', '没填模型用来源的默认');
   const config = vecConfig();
   const items = vecMod.vectorItems({ store: vecStore(config), config });
   const p = vecMod.semanticPicks([items[2].hash, 123, items[0].hash, items[0].hash], items);
@@ -4935,7 +4938,7 @@ await test('向量化：酒馆接口——增量同步、查询按门槛取 meta
   };
   const storage = new Map();
   const stor = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) };
-  let settingsObj = { enabled: true, source: 'openai' };
+  let settingsObj = { enabled: true, backend: 'tavern', source: 'openai' };
   const logs = [];
   const svc = vecShell.createVectorService({ ctx: () => ({ getRequestHeaders: () => ({ 'Content-Type': 'application/json' }) }), getSettings: () => settingsObj, storage: stor, fetchImpl, rows: vecShell.memoryRows(), log: (l, m) => logs.push(m) });
   const r1 = await svc.sync({ store, config, chatId: '聊天A' });
@@ -4952,6 +4955,19 @@ await test('向量化：酒馆接口——增量同步、查询按门槛取 meta
   settingsObj = { ...settingsObj, rerank: { enabled: true, url: 'https://rr.example/v1', model: 'rr', topN: 1 } };
   const q2 = await svc.query({ store, config, chatId: '聊天A', text: '守门卫' });
   eq([q2.total, rerankOrder.length], [1, 2], '重排序以后只留 topN 条');
+  ok(svc.status().lastQuery.reranked === true, '记下这一轮排过');
+  settingsObj = { ...settingsObj, rerank: { enabled: true, url: 'https://rr.example/broken', model: 'rr', topN: 5 } };
+  const realFetch = fetchImpl;
+  const q2b = await vecShell.createVectorService({ ctx: () => ({ getRequestHeaders: () => ({}) }), getSettings: () => settingsObj, storage: stor, rows: vecShell.memoryRows(), log: (l, m) => logs.push(m),
+    fetchImpl: async (url, init) => (url.endsWith('/rerank') ? { ok: false, status: 500, text: async () => '坏了' } : realFetch(url, init)) }).query({ store, config, chatId: '聊天A', text: '守门卫' });
+  eq([q2b.total, q2b.error], [2, undefined], '重排序出错时照向量的顺序用，向量结果不丢');
+  ok(logs.some(m => m.includes('重排序没成功')), '重排序出错记一句');
+  settingsObj = { ...settingsObj, rerank: { enabled: true, url: 'https://rr.example/v1', model: 'rr', topN: 1 } };
+  ok((await svc.testRerank()).startsWith('通了：排第一的是'), '重排序可以单独试');
+  settingsObj = { ...settingsObj, rerank: { enabled: false, url: '', model: '' } };
+  let rrErr = '';
+  try { await svc.testRerank(); } catch (e) { rrErr = e.message; }
+  eq(rrErr, '重排序没填地址（要 http:// 或 https:// 开头）', '没填就试重排序会说缺什么');
   storage.set(vecShell.KEY_STORAGE, 'sk-SECRET');
   settingsObj = { enabled: true, backend: 'custom', url: 'https://x.example/bad', model: 'm' };
   const q3 = await svc.query({ store, config, chatId: '聊天A', text: '守门卫' });

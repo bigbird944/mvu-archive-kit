@@ -1118,7 +1118,7 @@ function buildVectorSection() {
       button('清掉密钥', () => { vectors.setKey(storageName, ''); inp.value = ''; renderVector(); }));
     return [row, note];
   };
-  const backend = pick('用哪种', [['tavern', '酒馆自带的向量接口（推荐）'], ['custom', '自己填写（OpenAI 兼容的 /embeddings）']], v => { saveVectorSettings({ backend: v }); renderVector(); });
+  const backend = pick('用哪种', [['custom', '自己填写（推荐；OpenAI 兼容的 /embeddings）'], ['tavern', '酒馆自带的向量接口（要在酒馆里配好向量来源和密钥）']], v => { saveVectorSettings({ backend: v }); renderVector(); });
   ui.vecBackend = backend.sel;
   // 酒馆自带
   ui.vecTavernBox = el('div', 'mvk-con-hide');
@@ -1132,19 +1132,29 @@ function buildVectorSection() {
   ui.vecSf = sf.sel; ui.vecSfLine = sf.line;
   const wa = input('Cloudflare 账号 ID', 'text', '', v => saveVectorSettings({ workersAccountId: v }));
   ui.vecWa = wa.inp; ui.vecWaLine = wa.line;
-  ui.vecTavernNote = el('div', 'mvk-con-note', '密钥在酒馆里填：酒馆顶部「API 连接」里选这个来源填好密钥（或在酒馆自带的「向量存储」扩展里设好），插件不碰密钥。向量存在酒馆服务器上（data 目录下的 vectors）。');
+  ui.vecTavernNote = el('div', 'mvk-con-note', '酒馆的「API 连接」通常只配了聊天模型；用这一项要在酒馆里给这个来源填好密钥（或在酒馆自带的「向量存储」扩展里设好），插件不碰密钥。向量存在酒馆服务器上（data 目录下的 vectors）。');
   ui.vecTavernBox.append(source.line, tModel.line, apiUrl.line, sf.line, wa.line, ui.vecTavernNote);
   // 自己填写
   ui.vecCustomBox = el('div', 'mvk-con-hide');
-  const cUrl = input('接口地址', 'text', '形如 https://api.siliconflow.cn/v1', v => { saveVectorSettings({ url: v }); renderVector(); });
+  const cUrl = input('接口地址', 'text', '形如 https://api.siliconflow.cn/v1（会接上 /embeddings）', v => { saveVectorSettings({ url: v }); renderVector(); });
   ui.vecUrl = cUrl.inp;
-  const cModel = input('模型', 'text', '形如 BAAI/bge-m3', v => { saveVectorSettings({ model: v }); renderVector(); });
+  const cModel = input('向量模型', 'text', '形如 BAAI/bge-m3', v => { saveVectorSettings({ model: v }); renderVector(); });
   ui.vecCModel = cModel.inp;
-  const cKey = input('密钥', 'password', '', null);
+  const cKey = input('向量密钥', 'password', '', null);
   ui.vecKey = cKey.inp; ui.vecKey.autocomplete = 'off';
   ui.vecKeyNote = el('div', 'mvk-con-note');
   ui.vecCustomBox.append(cUrl.line, cModel.line, cKey.line, ...keyRow(VECTOR_KEY, ui.vecKey, ui.vecKeyNote),
     el('div', 'mvk-con-note', '浏览器直接发请求，向量存在这个浏览器里（换浏览器要重新算）。接口不允许网页直接访问（跨域）时连不上，改用酒馆自带的。'));
+  // 向量模型自己的「试一下」
+  ui.vecTry = el('div', 'mvk-con-result');
+  ui.vecTry.setAttribute('aria-live', 'polite');
+  const vecTryRow = el('div', 'mvk-con-row');
+  vecTryRow.append(button('试一下向量模型', async () => {
+    ui.vecTry.replaceChildren(el('div', 'mvk-con-line', '正在试…'));
+    try { ui.vecTry.replaceChildren(el('div', 'mvk-con-h', '通了'), el('div', 'mvk-con-line', await vectors.test())); } catch (e) {
+      ui.vecTry.replaceChildren(el('div', 'mvk-con-h', '没通'), el('div', 'mvk-con-line', e && e.message ? e.message : String(e)));
+    }
+  }));
   // 数量
   const nums = el('div', '');
   const numInput = (label, key, min, max, step, scale = 1) => {
@@ -1164,14 +1174,14 @@ function buildVectorSection() {
   ui.vecThreshold = numInput('相似度门槛（0~1，越大越严）', 'threshold', 0, 1, 0.05);
   ui.vecQueryChars = numInput('拿最近的消息里多少字去找', 'queryChars', 50, 4000, 50);
   ui.vecTimeout = numInput('最多等几秒（超时这一轮只用关键词）', 'timeoutMs', 1, 60, 1, 1000);
-  // 重排序
-  const rr = el('div', 'mvk-con-sub');
-  const rrOn = check('找回来以后再用重排序模型排一遍（可选，多一次请求）', () => { saveVectorSettings({ rerank: { enabled: !!ui.vecRrOn.checked } }); renderVector(); });
+  // 重排序模型：和向量模型分开填（自己的地址、模型、密钥），可以是另一家
+  const rr = el('div', '');
+  const rrOn = check('打开重排序（向量找回来以后再排一遍，只留最相关的几条；每次生成多一次请求）', () => { saveVectorSettings({ rerank: { enabled: !!ui.vecRrOn.checked } }); renderVector(); });
   ui.vecRrOn = rrOn.input;
-  ui.vecRrBox = el('div', 'mvk-con-hide');
-  const rUrl = input('重排序地址', 'text', '形如 https://api.siliconflow.cn/v1（会接上 /rerank）', v => saveVectorSettings({ rerank: { url: v } }));
+  ui.vecRrBox = el('div', '');
+  const rUrl = input('重排序地址', 'text', '形如 https://api.siliconflow.cn/v1（会接上 /rerank）', v => { saveVectorSettings({ rerank: { url: v } }); renderVector(); });
   ui.vecRrUrl = rUrl.inp;
-  const rModel = input('重排序模型', 'text', '形如 BAAI/bge-reranker-v2-m3', v => saveVectorSettings({ rerank: { model: v } }));
+  const rModel = input('重排序模型', 'text', '形如 BAAI/bge-reranker-v2-m3', v => { saveVectorSettings({ rerank: { model: v } }); renderVector(); });
   ui.vecRrModel = rModel.inp;
   const rTop = el('label', 'mvk-con-num');
   ui.vecRrTop = el('input', 'text_pole mvk-vec-num');
@@ -1185,21 +1195,23 @@ function buildVectorSection() {
   const rKey = input('重排序密钥', 'password', '', null);
   ui.vecRrKey = rKey.inp; ui.vecRrKey.autocomplete = 'off';
   ui.vecRrKeyNote = el('div', 'mvk-con-note');
+  ui.vecRrTry = el('div', 'mvk-con-result');
+  ui.vecRrTry.setAttribute('aria-live', 'polite');
+  const rrTryRow = el('div', 'mvk-con-row');
+  rrTryRow.append(button('试一下重排序模型', async () => {
+    ui.vecRrTry.replaceChildren(el('div', 'mvk-con-line', '正在试…'));
+    try { ui.vecRrTry.replaceChildren(el('div', 'mvk-con-h', '通了'), el('div', 'mvk-con-line', await vectors.testRerank())); } catch (e) {
+      ui.vecRrTry.replaceChildren(el('div', 'mvk-con-h', '没通'), el('div', 'mvk-con-line', e && e.message ? e.message : String(e)));
+    }
+  }));
   ui.vecRrBox.append(rUrl.line, rModel.line, rTop, rKey.line, ...keyRow(RERANK_KEY_STORAGE, ui.vecRrKey, ui.vecRrKeyNote),
-    el('div', 'mvk-con-note', '格式按 Jina、Cohere、硅基流动这一类的 /rerank（发 model、query、documents、top_n，收 results[].index）。浏览器直接发请求。'));
+    el('div', 'mvk-con-note', '格式按 Jina、Cohere、硅基流动这一类的 /rerank（发 model、query、documents、top_n，收 results[].index）。浏览器直接发请求，密钥只存在这个浏览器里。重排序没填好或这一次出错时只是不排，向量照常用。'),
+    rrTryRow, ui.vecRrTry);
   rr.append(rrOn.label, ui.vecRrBox);
-  // 试一下、重建、状态
-  ui.vecTry = el('div', 'mvk-con-result');
-  ui.vecTry.setAttribute('aria-live', 'polite');
+  // 重建、状态
   ui.vecStatus = el('div', 'mvk-con-note');
   const row = el('div', 'mvk-con-row');
   row.append(
-    button('试一下', async () => {
-      ui.vecTry.replaceChildren(el('div', 'mvk-con-line', '正在试…'));
-      try { ui.vecTry.replaceChildren(el('div', 'mvk-con-h', '通了'), el('div', 'mvk-con-line', await vectors.test())); } catch (e) {
-        ui.vecTry.replaceChildren(el('div', 'mvk-con-h', '没通'), el('div', 'mvk-con-line', e && e.message ? e.message : String(e)));
-      }
-    }),
     button('重建这段聊天的向量', async () => {
       const src = runtime.vectorSource();
       const chatId = chatIdNow();
@@ -1210,12 +1222,16 @@ function buildVectorSection() {
       ui.vecTry.replaceChildren(el('div', 'mvk-con-line', r ? `算好了：${r.total} 条。` : `没成功：${vectors.status().error || '设置不全'}`));
       renderVector();
     }));
-  sec.append(ui.vecNow, on.label, backend.line, ui.vecTavernBox, ui.vecCustomBox, nums, rr, row, ui.vecTry, ui.vecStatus, help([
+  sec.append(ui.vecNow, on.label,
+    el('div', 'mvk-con-h2', '一、向量模型（必填）'), backend.line, ui.vecTavernBox, ui.vecCustomBox, vecTryRow, ui.vecTry,
+    el('div', 'mvk-con-h2', '二、重排序模型（可选，和向量模型分开填）'), rr,
+    el('div', 'mvk-con-h2', '三、找多少'), nums, row, ui.vecStatus, help([
     '做什么：关键词触发只认字面，「守门卫」认不出是「南门守卫」。打开以后，插件把这段聊天存档里的摘要、总结、大总结和已经离开变量的对象各写成一小段文字算成向量；每次生成前拿最近两条消息去找意思相近的几条，和关键词命中的一起放进 <记事>、<存档资料>。',
     '不多占地方：向量化找回来的和关键词命中的共用原来的名额（「记事的数量」里的最多调出几条、存档资料的简要一档），不另加条数。',
     '花钱的地方：第一次打开时，这段聊天已有的存档全部算一遍（几百条摘要一次就够）；之后只算新写的和改了的；每次生成前再算一次「最近两条消息」。重排序每次生成多一次请求。',
     '换了模型：向量按模型分开存，换模型以后会重新算一遍。回退、删楼以后，不存在的条目下次同步时删掉。',
-    '自己填的密钥只存在这个浏览器里，不写进扩展设置、角色卡、存档、导出和日志；用酒馆自带的接口时，密钥在酒馆里，插件碰不到。',
+    '自己填的密钥（向量、重排序各一个）只存在这个浏览器里，不写进扩展设置、角色卡、存档、导出和日志；用酒馆自带的向量接口时，向量的密钥在酒馆里，插件碰不到。',
+    '重排序可以和向量模型用不同的服务商：地址、模型、密钥都分开填。只填向量不开重排序也能用。',
   ]));
   return sec;
 }
@@ -1254,13 +1270,15 @@ function renderVector() {
   setVal(ui.vecRrModel, s.rerank.model);
   setVal(ui.vecRrTop, String(s.rerank.topN));
   const rhas = vectors.hasKey(RERANK_KEY_STORAGE);
-  ui.vecRrKey.placeholder = rhas ? '已经存了一个（不显示）' : '没存密钥';
+  ui.vecRrKey.placeholder = rhas ? '已经存了一个（不显示）；要换就填新的再点「存密钥」' : '没存密钥；不需要密钥的接口可以不填';
   ui.vecRrKeyNote.textContent = rhas ? '这个浏览器里存着重排序的密钥。' : '这个浏览器里没有存重排序的密钥。';
   const problem = vectors.problem();
+  const rrProblem = vectors.rerankProblem();
   const model = effectiveModel(s);
+  const rrText = !s.rerank.enabled ? '' : rrProblem ? `；重排序打开了但还不能用（${rrProblem}），先不排` : `，重排序 ${s.rerank.model}`;
   ui.vecNow.textContent = !s.enabled ? '现在：关着（只用关键词）。'
     : problem ? `现在：打开了，但还不能用——${problem}。`
-      : `现在：${s.backend === 'custom' ? `自己填写 ${s.model} @ ${s.url}` : `酒馆的「${src.label}」${model ? `（${model}）` : ''}`}${s.rerank.enabled ? `，重排序 ${s.rerank.model}` : ''}。`;
+      : `现在：向量 ${s.backend === 'custom' ? `${s.model} @ ${s.url}` : `酒馆的「${src.label}」${model ? `（${model}）` : ''}`}${rrText}。`;
   const st = vectors.status();
   const parts = [];
   if (st.syncing) parts.push('正在同步这段聊天的向量…');
