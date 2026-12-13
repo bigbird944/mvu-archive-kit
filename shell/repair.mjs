@@ -7,7 +7,9 @@
 //     并在消息末尾补上 <StatusPlaceHolderImpl/>（状态栏的占位）。更新块写坏时它照样走完这一步，只是变量没变。
 //   - window.Mvu.parseMessage(文字, 旧变量) 走的是同一个解析（会发「指令解析完」「变量更新结束」事件，插件的存档照常做）；
 //     window.Mvu.replaceMvuData(变量, { type: 'message', message_id }) 写回那一层。
-//   - 「额外模型解析」的重试（MVU 面板的「重试额外模型解析」）没有公开接口，所以那种更新方式只提醒用户去点。
+//   - 「额外模型解析」的重试（MVU 面板的「重试额外模型解析」）没有 MVU 自己的公开接口；v0.9 第 13 条（§9.31）改成像点按钮一样触发它：
+//     那是酒馆助手的脚本按钮，点按钮就是发事件「脚本编号_按钮名的散列」（酒馆助手 getButtonEvent），MVU 不管按钮显不显示都在听。
+//     外壳找带这个按钮的脚本、发这个事件（host.retryExtra）；找不到才提醒用户去点。
 
 import { inspectUpdate, extractBlock, replaceBlock, repairPrompt } from '../core/repair.mjs';
 
@@ -32,9 +34,12 @@ export function patchText(text, start, block) {
  *   getChatId(): string
  *   hasMvu(): boolean            页面里有 window.Mvu
  *   updateMode(): string         MVU 的更新方式：'随AI输出' / '额外模型解析' / 其他
- *   generate(prompt): Promise<string>        用正文模型发一次后台请求（会走拦截器，按隐藏楼层设置截）
+ *   generate(prompt, opts?): Promise<string> 用正文模型发一次后台请求（会走拦截器，按隐藏楼层设置截；opts.upTo = 聊天只发到第几层）
  *   applyVariables(id, text): Promise<boolean> 用这一层之前最近一层的变量重新解析 text，写回这一层；成功返回 true
  *   writeMessage(id, text): Promise<void>    改这一层的文字（当前 swipe）、重画、存盘
+ *   retryExtra?(): Promise<{ok, reason?}>    额外模型的卡：触发 MVU 的「重试额外模型解析」（第 13 条）
+ *   planReplay(id): { ok, reason?, from?, steps?, prevStat? }  补中间楼层：能不能重演到最后一层，起点的变量
+ *   replayFrom(id, text, plan): Promise<{ok, reason?, last?, summaries?}>  补中间楼层：执行补好的更新块、重演到最后一层
  *   notify(level, message): void            弹提示（info / success / warning / error）
  *   log(level, message, error?): void
  * }
@@ -82,7 +87,20 @@ export function createRepairer(host) {
     }
     if (!host.hasMvu()) return finish(id, 'no-mvu', 'warning', `${head}页面里没找到 MVU，没法补写，请重新生成这一层。`);
     if (host.updateMode() === '额外模型解析') {
-      return finish(id, 'extra-model', 'warning', `${head}这张卡用额外模型更新变量，请在 MVU 的面板里点「重试额外模型解析」。`);
+      // 第 13 条（v0.9）：像点 MVU 面板的「重试额外模型解析」一样触发它（酒馆助手脚本按钮的事件，§9.31）；找不到按钮才提醒去点
+      if (typeof host.retryExtra !== 'function') return finish(id, 'extra-model', 'warning', `${head}这张卡用额外模型更新变量，请在 MVU 的面板里点「重试额外模型解析」。`);
+      if (busy) return manual ? finish(id, 'busy', 'info', '正在补写，请等这一次做完。') : null;
+      busy = true;
+      try {
+        if (confirm && !(await confirm())) return finish(id, 'cancelled', 'info', '');
+        const r = await host.retryExtra();
+        if (!r || !r.ok) return finish(id, 'extra-model', 'warning', `${head}这张卡用额外模型更新变量，插件没能替你触发重试（${r && r.reason ? r.reason : '没找到 MVU 的按钮'}），请在 MVU 的面板里点「重试额外模型解析」。`);
+        return finish(id, 'extra-retry', 'info', `${head}这张卡用额外模型更新变量，已经让 MVU 重试额外模型解析（会再调用一次额外模型；结果 MVU 自己会弹出来）。`);
+      } catch (e) {
+        return finish(id, 'error', 'error', `触发 MVU 重试额外模型解析时出错：${e && e.message ? e.message : e}。请在 MVU 的面板里点「重试额外模型解析」。`);
+      } finally {
+        busy = false;
+      }
     }
     if (busy) return manual ? finish(id, 'busy', 'info', '正在补写，请等这一次做完。') : null;
     busy = true;
@@ -109,8 +127,82 @@ export function createRepairer(host) {
     }
   }
 
+  /** 聊天里变量更新块没写完的回复（开场白不算），给控制台列出来：[{ floor, missing }] */
+  function scan() {
+    const config = host.getConfig();
+    const chat = host.getChat();
+    if (!config || !Array.isArray(chat)) return [];
+    const out = [];
+    for (let i = 1; i < chat.length; i++) {
+      const m = chat[i];
+      if (!m || m.is_user || m.is_system) continue;
+      const info = inspectUpdate(typeof m.mes === 'string' ? m.mes : '', config.repair.thinkTags);
+      if (info.broken) out.push({ floor: i, missing: info.missing });
+    }
+    return out;
+  }
+
+  /**
+   * 补写中间楼层（v0.9 第 13 条，§9.31；驾驶员 12-13 定：修文字 + 重演到最后一层）。
+   * 请求里的聊天截到第 id 层为止（模型看不到后面的剧情），附上第 id 层之前的变量；补好后让 MVU 在那份变量上执行，
+   * 再把之后每一层的变化叠上去，写进最后一层（中间各层的变量、存档不改写）。起点的变量被清理了没法重演时，问用户要不要只修文字。
+   * 最后一层交给 check（和「补写最后一层」一样）。
+   * @param confirm(info) 真要调模型之前问用户；info = { floor, missing, replay: bool, reason }，返回 false 就不补
+   */
+  async function repairFloor(id, { confirm = null } = {}) {
+    const chat = host.getChat();
+    if (Array.isArray(chat) && id === chat.length - 1) return check({ manual: true, confirm: confirm ? () => confirm({ floor: id, last: true }) : null });
+    const config = host.getConfig();
+    if (!config) return finish(id, 'off', 'info', '这张卡的自动存档关着，补写不可用。');
+    const msg = Array.isArray(chat) ? chat[id] : null;
+    if (!msg || msg.is_user || msg.is_system || id < 1) return finish(id, 'not-reply', 'info', `第 ${id} 层不是角色的回复，没有可补写的。`);
+    const text = typeof msg.mes === 'string' ? msg.mes : '';
+    const info = inspectUpdate(text, config.repair.thinkTags);
+    if (!info.broken) return finish(id, 'fine', 'info', `第 ${id} 层的变量更新块是完整的，不用补写。`);
+    if (!host.hasMvu()) return finish(id, 'no-mvu', 'warning', '页面里没找到 MVU，没法补写。');
+    if (host.updateMode() === '额外模型解析') return finish(id, 'extra-model', 'warning', `这张卡用额外模型更新变量，中间楼层没法补写（MVU 的「重试额外模型解析」只管最后一层）。第 ${id} 层正文里的更新块不影响变量。`);
+    if (busy) return finish(id, 'busy', 'info', '正在补写，请等这一次做完。');
+    busy = true;
+    try {
+      const plan = host.planReplay(id);
+      if (confirm && !(await confirm({ floor: id, missing: info.missing, replay: !!plan.ok, reason: plan.reason || '' }))) return finish(id, 'cancelled', 'info', '');
+      const chatId = host.getChatId();
+      const swipe = msg.swipe_id ?? 0;
+      const length = chat.length;
+      host.notify('info', `正在让模型补写第 ${id} 层的变量更新块…`);
+      const reply = await host.generate(repairPrompt(info.missing, { floor: id, stat: plan.prevStat || {} }), { upTo: id });
+      const block = extractBlock(reply, config.repair.thinkTags);
+      if (!block) return finish(id, 'bad-reply', 'error', `第 ${id} 层补写失败：模型没有给出完整的变量更新块，原文没动。可以再试一次。`);
+      const now = host.getChat();
+      if (host.getChatId() !== chatId || now.length !== length || now[id] !== msg || msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
+        return finish(id, 'changed', 'warning', `第 ${id} 层补写期间聊天变了，这次补写的结果没有用上。`);
+      }
+      const fixed = patchText(text, info.start, block);
+      if (!plan.ok) {
+        await host.writeMessage(id, fixed);
+        return finish(id, 'repaired-text', 'success', `第 ${id} 层的变量更新块已经补写好（只修了文字：${plan.reason}；变量和存档没动）。`);
+      }
+      const r = await host.replayFrom(id, fixed, plan);
+      if (!r || !r.ok) return finish(id, 'apply-failed', 'error', `第 ${id} 层补写出了更新块，但没能重演到最后一层（${r && r.reason ? r.reason : 'MVU 没能执行'}），原文和变量都没动。`);
+      try {
+        await host.writeMessage(id, fixed);
+      } catch (e) {
+        // 变量已经重演进最后一层了：不能再说「原文没动」，要讲清楚是文字没存上
+        return finish(id, 'text-failed', 'warning', `第 ${id} 层补上的变化已经重演到最后一层（第 ${r.last} 层），但这一层的文字没能改好（${e && e.message ? e.message : e}）。变量是对的；这一层正文里的更新块还是坏的，列表里会继续列出来，不要再点补写（会重复算一遍），可以手动编辑这一层补上结尾。`);
+      }
+      const sum = r.summaries ? `，补进 ${r.summaries} 条摘要` : '';
+      return finish(id, 'repaired-mid', 'success', `第 ${id} 层的变量更新块已经补写好，变量重演到了最后一层（第 ${r.last} 层）${sum}；中间各层的变量和存档没改写。`);
+    } catch (e) {
+      return finish(id, 'error', 'error', `第 ${id} 层补写失败：${e && e.message ? e.message : e}。`);
+    } finally {
+      busy = false;
+    }
+  }
+
   return {
     check,
+    scan,
+    repairFloor,
     isBusy: () => busy,
     status: () => (last ? { ...last } : null),
     /** 换聊天时清掉记录 */

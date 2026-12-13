@@ -34,6 +34,7 @@ export const REASON_LABELS = Object.freeze({
   renamed: '改了名（键换成新名字，见新的那一份）',
   manual: '玩家手动改的（比对补记）',
   correct: '校正写入',
+  repair: '补写中间楼层后重演写入',
   dupe: '同名处理（合并、改名）',
   absent: '离场时存档',
   overflow: '超出保留数量后存档',

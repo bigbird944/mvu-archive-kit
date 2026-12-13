@@ -107,6 +107,30 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
 }
 
 /**
+ * 补写中间楼层（v0.9 第 13 条，§9.31）：把第 floor 层补出来的摘要按楼层插进仓库（不是接在最后），清空投递口。
+ * 插进已经合并过的那一段时，覆盖到插入位置的合并记号跟着 +1（算它已经合并过了，不再要求模型合并它）。
+ * 总结、大总结（投递口集合）不在这里收：留在变量里，下一次变量更新时照常收走。
+ * @returns {number} 插了几条
+ */
+export function insertSummaries({ store, config, stat, floor, touched = [] }) {
+  const nc = config && config.notes;
+  if (!nc || !isObj(stat) || !Number.isInteger(floor)) return 0;
+  const notes = repairNotes(store);
+  const box = getPath(stat, nc.path);
+  const incoming = isObj(box) ? list(box[nc.summary]) : [];
+  if (!incoming.length) return 0;
+  const taken = new Set(notes.summaries.map(s => s && s.id).filter(Boolean));
+  const uids = Array.from(new Set(list(touched)));
+  let at = notes.summaries.findIndex(s => isObj(s) && s.floor > floor);
+  if (at < 0) at = notes.summaries.length;
+  const items = incoming.map(text => { const id = summaryId(floor + notes.offset, taken); taken.add(id); return { id, floor, text, uids }; });
+  notes.summaries.splice(at, 0, ...items);
+  for (const m of notes.marks) if (m.count > at) m.count += items.length;
+  box[nc.summary] = [];
+  return items.length;
+}
+
+/**
  * 给大总结补上插件算的两项（返回新对象）：起止 = [开始的楼层, 了结的楼层]；
  * 关联对象 = 这一段的摘要贴过的编号（关键对象、它自己、它来自的未了结除外），和模型写的合在一起。
  */

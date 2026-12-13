@@ -16,7 +16,7 @@
 
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget, checkReferences } from '../core/uid.mjs';
-import { collectNotes, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
+import { collectNotes, insertSummaries, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
 import { buildRecall, createReadApi } from '../core/read.mjs';
@@ -164,6 +164,8 @@ export function createRuntime(host) {
   // MVU 这一次是不是在重跑旧楼层：「指令解析完」时按它带来的那段文字认出来，「变量更新结束」时用掉。两个事件在 MVU 的同一次更新里先后发出
   // （MagVarUpdate@571f5d6 bundle.js：同一个函数里先 COMMAND_PARSED 后 VARIABLE_UPDATE_ENDED）。{ floor, old }；没有就是 null
   let processing = null;
+  // 补写中间楼层（v0.9 第 13 条，§9.31）：外壳让 MVU 执行补好的第 N 层时设 { floor: N, touched }；这一次照常换编号、读回，但不按最后一层存档
+  let replay = null;
   let eventsBusy = false; // 单独写大总结的请求正在跑（writeEvents）
   let card = null; // 这张卡通用的图鉴（换卡、换聊天时重新读）
   let semantic = null; // 向量化在这次生成前找回来的（§9.30；外壳在拦截器里设），没开就是 null
@@ -306,7 +308,7 @@ export function createRuntime(host) {
       flushDeleted();
       readBack = [];
       renames = [];
-      processing = guard('认楼层时出错', () => locateFloor(text));
+      processing = replay ? { floor: replay.floor, old: false, replay: true } : guard('认楼层时出错', () => locateFloor(text));
       if (processing && processing.old) { skipOld(processing.floor); return { skipped: true, floor: processing.floor }; }
       return guard('读回存档时出错', () => {
         const config = host.getConfig();
@@ -325,6 +327,7 @@ export function createRuntime(host) {
         renames = moveRenames(config, commands);
         const paths = commandPaths(commands);
         touched = Array.from(new Set(paths.map(p => core.locate(config, p)).filter(Boolean).map(h => h.key)));
+        if (replay) replay.touched = touched;
         if (!paths.length) return { restored: 0, assigned: ids.assigned.length };
         const ref = core.resolveReferences({ store: getStore(), config, variables: stat, paths });
         core.applyRestores(stat, ref.restore);
@@ -349,6 +352,7 @@ export function createRuntime(host) {
       readBack = [];
       const rn = renames;
       renames = [];
+      if (at && at.replay) return { skipped: true, replay: true, floor: at.floor };
       if (at && at.old) {
         guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
         return { skipped: true, floor: at.floor };
@@ -472,17 +476,24 @@ export function createRuntime(host) {
      * @param chat     酒馆给的数组（会被修改）
      * @param type     生成类型；quiet（别的扩展、斜杠命令在后台发的请求）不动。插件自己补写更新块的那次后台请求，外壳传 'repair'，照常截
      * @param floorOf  item → 这条消息在真聊天里的楼层号（认不出时 -1）
+     * @param upTo     补写中间楼层（v0.9 第 13 条，§9.31）：聊天只发到第几层，之后的去掉；这一次插件不放 <记事>、<存档资料>（里面有之后的剧情）
      */
-    onIntercept(chat, type, floorOf) {
+    onIntercept(chat, type, floorOf, upTo) {
       flushDeleted();
       return guard('隐藏楼层时出错', () => {
         const config = host.getConfig();
         if (!config || !Array.isArray(chat) || type === 'quiet') return null;
+        const mid = Number.isInteger(upTo) && upTo >= 0;
+        if (mid) {
+          const keep = chat.filter(m => { const n = floorOf(m); return !(Number.isInteger(n) && n > upTo); });
+          chat.splice(0, chat.length, ...keep);
+        }
         const floors = chat.map(m => { const n = floorOf(m); return Number.isInteger(n) ? n : -1; });
         const keepIdx = core.hideKeep(floors, config.hide);
         const dropped = floors.filter((_, i) => !keepIdx.includes(i));
         if (dropped.length) chat.splice(0, chat.length, ...keepIdx.map(i => chat[i]));
         const sent = keepIdx.map(i => floors[i]).filter(n => n >= 0);
+        if (mid) { clearPrompt(); last.sent = { floors: sent, dropped: dropped.length, hide: !!config.hide.enabled, upTo }; return { sent, dropped: dropped.length, upTo }; }
         buildPrompt(undefined, sent);
         last.sent = { floors: sent, dropped: dropped.length, hide: !!config.hide.enabled };
         return { sent, dropped: dropped.length };
@@ -626,6 +637,32 @@ export function createRuntime(host) {
         return { changed: r.changed, floor: now.floor };
       });
     },
+
+    /**
+     * 补写中间楼层（v0.9 第 13 条，§9.31）。beginReplay(N) 之后外壳让 MVU 执行补好的第 N 层（事件照常进来，按第 N 层换编号、读回，不存档）；
+     * 外壳把之后各层的变化叠好、写进最后一层以后调 endReplay：第 N 层补出来的摘要按楼层插进仓库，最后一层和存档不一样的对象记「补写重演」节点。
+     * 中途失败调 endReplay() 不带参数，只退出重演模式。
+     */
+    beginReplay(floor) { replay = Number.isInteger(floor) ? { floor, touched: [] } : null; },
+    endReplay(args) {
+      const r = replay;
+      replay = null;
+      processing = null;
+      if (!r || !args) return null;
+      return guard('记补写重演时出错', () => {
+        const config = host.getConfig();
+        const { statN, lastFloor, lastStat } = args;
+        if (!config || !isObj(lastStat) || !Number.isInteger(lastFloor)) return null;
+        const s = getStore();
+        const summaries = isObj(statN) ? insertSummaries({ store: s, config, stat: statN, floor: r.floor, touched: r.touched }) : 0;
+        const m = core.syncManual({ store: s, config, stat: lastStat, floor: lastFloor, reason: 'repair' });
+        if (m.changed.length) { const dx = dexOnUpdate({ store: s, config, stat: lastStat, floor: lastFloor, card: getCard() }); if (dx.cardChanged) saveCard(); }
+        host.writeStore(s);
+        host.log('info', `补写第 ${r.floor} 层后重演到第 ${lastFloor} 层：补进 ${summaries} 条摘要，${m.changed.length} 个对象记了「补写重演」节点${m.changed.length ? `（${m.changed.map(c => `${c.collection}/${c.key}`).join('、')}）` : ''}`);
+        return { summaries, changed: m.changed };
+      });
+    },
+    replaying: () => !!replay,
 
     /**
      * 校正写进了最新一层的变量（§9.28.2c）：外壳已经用 MVU 写好变量（那次执行的事件外壳自己挡掉了，不会走 onUpdateEnded），

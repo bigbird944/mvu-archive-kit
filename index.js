@@ -25,9 +25,10 @@
 
 import { createAutoUpdater, extensionNameFromUrl } from './core/updater.mjs';
 import { inspectCard, removeInjection, SUMMARY_MODE_LABELS, META_KEY } from './core/cardkit.mjs';
-import { normalizeConfig, stripNonStory } from './core/core.mjs';
+import { normalizeConfig, stripNonStory, getPath } from './core/core.mjs';
 import { createVectorService, KEY_STORAGE as VECTOR_KEY, RERANK_KEY_STORAGE } from './shell/vectors.mjs';
-import { normalizeVectorSettings, vectorQueryText, TAVERN_SOURCES, effectiveModel } from './core/vector.mjs';
+import { normalizeVectorSettings, vectorQueryText, TAVERN_SOURCES, effectiveModel, stringHash } from './core/vector.mjs';
+import { planReplay, replayStats } from './core/replay.mjs';
 import * as settings from './core/settings.mjs';
 import { mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
@@ -382,6 +383,7 @@ function staleNote(floor) {
 
 // ───────── 变量更新块写坏了自动补写（规格书 §9.24 第一条；逻辑在 shell/repair.mjs、core/repair.mjs） ─────────
 let repairing = false; // 补写的那次后台请求进行中：拦截器照常按隐藏楼层设置截
+let repairUpTo = -1; // 补写中间楼层（第 13 条）：那次请求聊天只发到第几层；-1 = 不截
 let repairTimer = 0;
 const repairer = createRepairer({
   getConfig: archiveConfig,
@@ -389,10 +391,68 @@ const repairer = createRepairer({
   getChatId: () => { const c = ctx(); return String((typeof c.getCurrentChatId === 'function' ? c.getCurrentChatId() : c.chatId) ?? ''); },
   hasMvu: () => { const M = globalThis.Mvu; return !!(M && typeof M.parseMessage === 'function' && typeof M.replaceMvuData === 'function' && typeof M.getMvuData === 'function'); },
   // 只读「更新方式」这一项（MVU 的设置里还存着接口密钥，不整块读）
-  updateMode: () => { const s = ctx().extensionSettings.mvu_settings; return s && typeof s.更新方式 === 'string' ? s.更新方式 : ''; },
-  async generate(prompt) {
+  updateMode: () => mvuUpdateMode(),
+  async generate(prompt, opts = {}) {
     repairing = true;
-    try { return String(await ctx().generateQuietPrompt({ quietPrompt: prompt, removeReasoning: true }) || ''); } finally { repairing = false; }
+    repairUpTo = Number.isInteger(opts.upTo) ? opts.upTo : -1;
+    try { return String(await ctx().generateQuietPrompt({ quietPrompt: prompt, removeReasoning: true }) || ''); } finally { repairing = false; repairUpTo = -1; }
+  },
+  // 第 13 条（§9.31）：像点 MVU 面板的「重试额外模型解析」一样触发它。那是酒馆助手的脚本按钮：点按钮 = 发事件「脚本编号_按钮名的散列」
+  // （酒馆助手 getButtonEvent；散列和酒馆的 getStringHash 同一种算法），MVU 不管按钮显不显示都在听。带这个按钮、开着的脚本就是 MVU 所在的脚本
+  async retryExtra() {
+    const TH = globalThis.TavernHelper;
+    if (!TH || typeof TH.getScriptTrees !== 'function') return { ok: false, reason: '没有酒馆助手' };
+    const name = '重试额外模型解析';
+    const flat = list => (Array.isArray(list) ? list : []).flatMap(x => (x && x.type === 'folder' ? flat(x.scripts) : [x]));
+    const ids = [];
+    for (const type of ['character', 'preset', 'global']) {
+      let trees = [];
+      try { trees = TH.getScriptTrees({ type }); } catch { continue; }
+      for (const sc of flat(trees)) if (sc && sc.enabled && sc.button && Array.isArray(sc.button.buttons) && sc.button.buttons.some(b => b && b.name === name)) ids.push(String(sc.id));
+    }
+    if (!ids.length) return { ok: false, reason: '开着的脚本里没找到 MVU 的「重试额外模型解析」按钮' };
+    for (const id of ids) await ctx().eventSource.emit(`${id}_${stringHash(name)}`);
+    return { ok: true };
+  },
+  // 补中间楼层（第 13 条，§9.31）：能不能重演到最后一层；起点（第 N 层之前最近一层带变量的）的变量
+  planReplay(id) {
+    const chat = ctx().chat;
+    const p = planReplay(chat.map((m, i) => ({ floor: i, has: !!statAt(chat, i) })), id);
+    if (p.ok) p.prevStat = statAt(chat, p.from);
+    else { const prev = latestStatData(chat.slice(0, id)); if (prev) p.prevStat = prev.data; }
+    return p;
+  },
+  // 补中间楼层：让 MVU 在起点的变量上执行补好的第 N 层（插件按第 N 层换编号、读回，不存档），再把之后每一层的变化叠上去，写进最后一层
+  async replayFrom(id, text, plan) {
+    const M = globalThis.Mvu;
+    const c = ctx();
+    const chat = c.chat;
+    const lastFloor = chat.length - 1;
+    const old = M.getMvuData({ type: 'message', message_id: plan.from });
+    if (!old || typeof old !== 'object' || !old.stat_data) return { ok: false, reason: `读不到第 ${plan.from} 层的变量` };
+    let vars;
+    runtime.beginReplay(id);
+    try { vars = await M.parseMessage(text, structuredClone(old)); } catch (e) { runtime.endReplay(); throw e; }
+    if (!vars || !vars.stat_data) { runtime.endReplay(); return { ok: false, reason: 'MVU 没能执行补好的更新块' }; }
+    const statN = structuredClone(vars.stat_data);
+    // 第 N 层补出来的摘要按楼层插进仓库：先从要往后叠的那份里拿掉，免得留在投递口里、下一轮被当成新写的再收一次
+    const cfg = archiveConfig();
+    const nc = cfg && cfg.notes;
+    const start = structuredClone(vars.stat_data);
+    if (nc) { const box = getPath(start, nc.path); if (box && typeof box === 'object' && Array.isArray(box[nc.summary])) box[nc.summary] = []; }
+    const anchor = statAt(chat, id) ? id : plan.from;
+    const floors = [anchor, ...plan.steps];
+    const steps = plan.steps.map((k, i) => ({ floor: k, prev: statAt(chat, floors[i]), cur: statAt(chat, k) }));
+    const lastStat = replayStats(start, steps);
+    const target = M.getMvuData({ type: 'message', message_id: lastFloor });
+    if (!target || typeof target !== 'object') { runtime.endReplay(); return { ok: false, reason: `读不到第 ${lastFloor} 层的变量` }; }
+    if (ctx().chat.length - 1 !== lastFloor) { runtime.endReplay(); return { ok: false, reason: '重演期间聊天变了' }; }
+    target.stat_data = lastStat;
+    await M.replaceMvuData(target, { type: 'message', message_id: lastFloor });
+    try { await c.saveChat(); } catch (e) { console.debug(LOG, e); }
+    const r = runtime.endReplay({ statN, lastFloor, lastStat: structuredClone(lastStat) });
+    scheduleRefresh();
+    return { ok: true, last: lastFloor, summaries: r ? r.summaries : 0 };
   },
   // 和 MVU 自己处理一条回复时一样：取这一层之前最近一层的变量，解析这一层的文字，写回这一层
   async applyVariables(id, text) {
@@ -412,7 +472,8 @@ const repairer = createRepairer({
     m.mes = text;
     const sw = m.swipe_id ?? 0;
     if (Array.isArray(m.swipes) && sw < m.swipes.length) m.swipes[sw] = text;
-    c.updateMessageBlock(id, m);
+    // 酒馆只画最近的几十层：补写中间楼层时那一层多半不在页面上（实机 12-13：第 86 层 updateMessageBlock 报 getAttribute），在页面上的才重画
+    if (globalThis.document.querySelector(`#chat .mes[mesid="${id}"]`)) c.updateMessageBlock(id, m);
     await c.saveChat();
     scheduleRefresh();
   },
@@ -430,8 +491,25 @@ function describeRepairStatus() {
   if (repairer.isBusy()) return '正在补写…';
   return r && r.message ? `最近一次（第 ${r.floor} 层）：${r.message}` : '这次打开页面后还没碰到写坏的更新块。';
 }
+/** MVU 的更新方式（只读这一项，MVU 的设置里还存着接口密钥） */
+const mvuUpdateMode = () => { const s = ctx().extensionSettings.mvu_settings; return s && typeof s.更新方式 === 'string' ? s.更新方式 : ''; };
+/** 补写中间楼层（第 13 条，§9.31） */
+async function doRepairFloor(floor) {
+  const ask = info => confirmBox(info.last ? ['让模型补写最后一层的变量更新块？', '会用正文的接口在后台多调用一次模型。'] : [
+    `让模型补写第 ${info.floor} 层的变量更新块？`,
+    `只发到第 ${info.floor} 层为止的聊天（模型看不到之后的剧情），附上那一层之前的变量；会用正文的接口在后台多调用一次模型。`,
+    info.replay
+      ? '补好后，插件把这一层补上的变化重演到最后一层：最后一层的变量和存档跟着变，中间各层的变量、存档不改写；这一层补出来的摘要按楼层插进存档。'
+      : `没法重演到最后一层（${info.reason}）：只修这一层的文字，变量和存档不动。`,
+  ]);
+  await repairer.repairFloor(floor, { confirm: ask });
+  renderConsole();
+}
 async function doRepair() {
-  const ask = () => confirmBox(['让模型补写最后一层的变量更新块？', '会用正文的接口在后台多调用一次模型（自动补写关着时也只补这一次）。']);
+  const extra = mvuUpdateMode() === '额外模型解析';
+  const ask = () => confirmBox(extra
+    ? ['让 MVU 重试最后一层的额外模型解析？', '和点 MVU 面板里的「重试额外模型解析」一样，会再调用一次额外模型。']
+    : ['让模型补写最后一层的变量更新块？', '会用正文的接口在后台多调用一次模型（自动补写关着时也只补这一次）。']);
   await repairer.check({ manual: true, confirm: ask });
   renderConsole();
 }
@@ -493,7 +571,7 @@ async function interceptGeneration(chat, _contextSize, _abort, type) {
     } catch (e) { console.debug(LOG, e); }
   }
   // 后台请求（quiet）本来不截；插件自己补写更新块的那一次要和正常生成一样截，所以换个名字传进去
-  runtime.onIntercept(chat, repairing && type === 'quiet' ? 'repair' : type, floorFinder());
+  runtime.onIntercept(chat, repairing && type === 'quiet' ? 'repair' : type, floorFinder(), repairing && repairUpTo >= 0 ? repairUpTo : undefined);
   try { renderConsole(); } catch (e) { console.debug(LOG, e); }
 }
 /** 把楼层号列表写成「0、71–80」这样 */
@@ -956,7 +1034,8 @@ function buildPage() {
   const repairRow = el('div', 'mvk-con-row');
   ui.repairBtn = button('补写最后一层', doRepair);
   repairRow.append(ui.repairBtn);
-  ui.repairBox.append(repair.label, tagLine, repairRow, ui.repairStatus, help([notes.repair.note]));
+  ui.repairMid = el('div', 'mvk-con-list');
+  ui.repairBox.append(repair.label, tagLine, repairRow, ui.repairStatus, ui.repairMid, help([notes.repair.note]));
   ui.cardOnly = el('div', 'mvk-con-cardonly'); // 只按卡设的几样：改「所有卡的默认」时收起来
   ui.cardOnly.append(panel.label, archive.label, row, ui.archiveStatus);
   show.append(ui.cardOnly, ui.hideBox, ui.repairBox, ui.notesBox, help([
@@ -1488,6 +1567,21 @@ function renderConsole() {
     ui.repairToggle.checked = !!repairCfg.enabled;
     if (globalThis.document.activeElement !== ui.repairTags) ui.repairTags.value = repairCfg.thinkTags.join(', ');
     ui.repairStatus.textContent = live ? describeRepairStatus() : '';
+    ui.repairBtn.textContent = mvuUpdateMode() === '额外模型解析' ? '重试最后一层的额外模型解析' : '补写最后一层';
+    // 第 13 条：中间楼层里更新块没写完的，列出来，每层一个按钮（最多列 10 层）
+    const lastFloor = ctx().chat.length - 1;
+    // 用额外模型更新变量的卡：正文里的更新块不影响变量，中间楼层不用补，不列
+    const broken = live && mvuUpdateMode() !== '额外模型解析' ? repairer.scan().filter(x => x.floor !== lastFloor) : [];
+    ui.repairMid.replaceChildren();
+    ui.repairMid.hidden = !broken.length;
+    if (broken.length) {
+      ui.repairMid.append(el('div', 'mvk-con-line', `这段聊天里还有 ${broken.length} 层（不是最后一层）的变量更新块没写完：`));
+      const row = el('div', 'mvk-con-row');
+      for (const b of broken.slice(-10)) row.append(button(`补写第 ${b.floor} 层`, () => doRepairFloor(b.floor)));
+      ui.repairMid.append(row);
+      if (broken.length > 10) ui.repairMid.append(el('div', 'mvk-con-note', `只列了最近的 10 层，更早的还有 ${broken.length - 10} 层。`));
+      ui.repairMid.append(el('div', 'mvk-con-note', '补写中间楼层：模型只看到那一层为止的聊天；补好后把这一层的变化重演到最后一层（中间各层的变量、存档不改写）。MVU 的「自动清理旧变量」清掉了那一层之前的变量时，只能修文字。'));
+    }
   }
   // 字段分层：这张卡开着自动存档、有集合时才出现
   ui.fields.render(!global && v.cardId && cfg && Array.isArray(cfg.collections) && cfg.collections.length ? {

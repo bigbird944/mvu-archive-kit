@@ -23,7 +23,7 @@ const text = (v, d = '') => (typeof v === 'string' ? v.trim() : d);
 
 export const ITEM_MAX = 500;
 /** 「在场」的几种存档理由（和 core.mjs 的 LIVE_REASONS 一致）：最新一份是这几种的对象还在变量里 */
-const LIVE = new Set(['live', 'manual', 'correct', 'dupe']);
+const LIVE = new Set(['live', 'manual', 'correct', 'dupe', 'repair']);
 
 /**
  * 酒馆自带的向量来源（1.19.1 src/endpoints/vectors.js 的 SOURCES）。fields = 这个来源除了 model 还要哪些参数。

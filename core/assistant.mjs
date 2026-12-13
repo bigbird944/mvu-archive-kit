@@ -125,6 +125,13 @@ export function validateConfig(raw, statData) {
     for (const f of col.recallFields || []) if (!has(f)) warnings.push(`「${col.path}」里没有召回字段「${f}」`);
     if (!col.presence) warnings.push(`「${col.path}」没有离场字段：只在对象被删除时存档`);
   }
+  // 记事的摘要栏（原生卡指定摘要字段时就是原卡的字段，§9.32）：在变量里有、却不是列表的，插件收不了
+  if (config.notes) {
+    const box = getPath(statData, config.notes.path);
+    const field = config.notes.path ? `${config.notes.path}.${config.notes.summary}` : config.notes.summary;
+    const v = isObj(box) ? box[config.notes.summary] : undefined;
+    if (v !== undefined && !(Array.isArray(v) && v.every(x => typeof x === 'string'))) errors.push(`摘要字段「${field}」不是一列文字，插件没法把它当摘要收`);
+  }
   return { ok: !errors.length, config: errors.length ? null : config, errors, warnings };
 }
 

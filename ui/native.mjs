@@ -9,11 +9,12 @@
 // 这里不碰酒馆：数据和保存都经 deps（index.js）走。所有内容用 textContent 写。
 import { buildAdapterMessages, parseAdapterReply, validateConfig, extractJson } from '../core/assistant.mjs';
 import { guessNoteFields } from '../core/cardkit.mjs';
+import { collectionCandidates, buildPickedConfig, summaryFieldCandidates, summaryNotes, summaryFieldOf } from '../core/pick.mjs';
 import { findSchemaScripts, activeCandidates, buildReworkAsk, parseReworkReply, checkRework } from '../core/rework.mjs';
 
 export const NATIVE_CHOICES = Object.freeze({
   disable: { label: '① 停用原卡的总结字段', note: '插件按字段名找出原卡里像摘要、总结的字段，以及世界书里写到它们的条目，列在下面，由你手动改、删（改世界书里的更新规则）。这一项不装插件的核心记事（原卡的变量结构会丢掉它不认识的字段）；要装核心记事请选③。' },
-  structure: { label: '② 只用原卡的变量结构（不推荐）', note: '存档和图鉴能用，但没有核心记事（摘要、总结、大总结、未了结），提到旧事时调用不稳定。' },
+  structure: { label: '② 只用原卡的变量结构（不推荐）', note: '存档和图鉴能用，但没有核心记事（摘要、总结、大总结、未了结），提到旧事时调用不稳定。原卡自己有一条条往后加的文字列表（近期事件、日志这类）的话，可以在下面把它指定成摘要字段（第 15 条）。' },
   assistant: { label: '③ 用智能助手改成适配的结构', note: '让模型照原卡的变量结构脚本改一份：原样保留，加上插件的核心记事，可选给几组对象加「活跃」开关。插件核对后给你看，你确认了才复制一份副本装上（原卡不动；副本里原来的脚本停用、留着，撤回时恢复）。会花模型接口的额度。' },
 });
 
@@ -37,11 +38,17 @@ export function mentionText(list) {
   return `，世界书里写到它的条目：${names}${more}`;
 }
 
-/** 选②时去掉适配配置里的记事；别的选择原样 */
-export function applyChoice(config, choice) {
+/**
+ * 选②时去掉适配配置里的记事；指定了摘要字段的（第 15 条，§9.32）换成只有摘要一栏的记事。别的选择原样。
+ * @param summaryField  要指定的摘要字段路径；不传时，配置里本来就是「只有摘要一栏」的记事留着
+ */
+export function applyChoice(config, choice, summaryField) {
   if (!isObj(config)) return config;
   const out = JSON.parse(JSON.stringify(config));
-  if (choice === 'structure') delete out.notes;
+  if (choice !== 'structure') return out;
+  const field = summaryField === undefined ? summaryFieldOf(out) : summaryField;
+  if (field) out.notes = summaryNotes(field);
+  else delete out.notes;
   return out;
 }
 
@@ -71,6 +78,7 @@ export function createNativeBlock(deps) {
   editBox.append(editor, editRow);
   const choiceBox = el('div', 'mvk-con-native-choice');
   const fieldsBox = el('div', 'mvk-con-list');
+  const sumBox = el('div', 'mvk-con-sub');
   let v = null;
   let busy = false;
   // ③：改结构
@@ -122,7 +130,7 @@ export function createNativeBlock(deps) {
     if (error) { result.replaceChildren(el('div', 'mvk-con-h', '没问成'), el('div', 'mvk-con-line', error)); return; }
     const parsed = parseAdapterReply(reply, v.stat);
     const raw = extractJson(reply);
-    if (isObj(raw)) openEditor(applyChoice(raw, deps.getChoice(v.cardId)));
+    if (isObj(raw)) openEditor(applyChoice(raw, deps.getChoice(v.cardId), summaryFieldOf(v.config)));
     result.replaceChildren(el('div', 'mvk-con-h', parsed.ok ? '模型写好了，核对通过（还没保存）' : '模型写的有问题（还没保存）'),
       ...parsed.errors.map(t => el('div', 'mvk-con-line', `· 错误：${t}`)), ...parsed.warnings.map(t => el('div', 'mvk-con-line', `· 提醒：${t}`)),
       el('div', 'mvk-con-note', '模型的原话：'), pre);
@@ -131,7 +139,45 @@ export function createNativeBlock(deps) {
     if (!v) return;
     openEditor(v.config || { name: v.card ? v.card.name : '', collections: [] }, '改下面的 JSON，点「核对」再「保存」。格式见说明。');
   });
-  row.append(askBtn, editBtn);
+  // 第 15 条（§9.32）：不调模型，插件按变量的样子列出像「一组同类对象」的路径，勾选后生成适配配置
+  const pickBox = el('div', 'mvk-con-sub');
+  pickBox.hidden = true;
+  let pickChecks = [];
+  const pickBtn = button('勾选要保存的对象', () => {
+    if (!v) return;
+    if (!v.stat) { deps.toast('error', '这段聊天里还没有变量：先用这张卡聊一层，让变量出来再选。'); return; }
+    const cands = collectionCandidates(v.stat);
+    const had = new Set(v.config && Array.isArray(v.config.collections) ? v.config.collections.map(c => c.path) : []);
+    pickChecks = cands.map(c => {
+      const label = el('label', 'checkbox_label mvk-con-check');
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = had.size ? had.has(c.path) : c.checked;
+      input.disabled = c.path.includes('*');
+      const guess = [c.nameField ? `名字「${c.nameField}」` : '键就是名字', c.aliasField && `别名「${c.aliasField}」`, c.ownerField && `归属「${c.ownerField}」`, c.presence ? `离场看「${c.presence.field}」` : '没有离场字段'].filter(Boolean).join('，');
+      label.append(input, el('span', '', c.empty ? `${c.path}（现在是空的）` : `${c.path}（${c.count} 个，例：${c.keys.join('、')}）`));
+      return { c, input, nodes: c.empty ? [label] : [label, el('div', 'mvk-con-note', `猜的：${guess}${c.note ? `。${c.note}` : ''}`)] };
+    });
+    pickBox.replaceChildren(
+      el('div', 'mvk-con-line', cands.length ? '插件按这段聊天最新的变量，找到这几处像「一组同类对象」的（只是按样子猜的，请自己确认）。勾上要存档的：' : '按变量的样子没找到像「一组同类对象」的路径：请用「手动改适配配置」自己写。'),
+      ...pickChecks.filter(x => !x.c.empty).flatMap(x => x.nodes),
+      ...(pickChecks.some(x => x.c.empty) ? [el('div', 'mvk-con-note', '下面这些现在是空的，看不出放的是什么（开场时角色、物品这类往往还空着）。以后会放一个个人物、物品的就勾上；名字、离场这些字段等有了对象再在 JSON 里补，或者聊几层后再来勾。')] : []),
+      ...pickChecks.filter(x => x.c.empty).flatMap(x => x.nodes),
+      ...(cands.length ? [pickRow] : [button('关掉', () => { pickBox.hidden = true; })]));
+    pickBox.hidden = false;
+  });
+  const pickRow = el('div', 'mvk-con-row');
+  pickRow.append(
+    button('用勾选的生成适配配置', () => {
+      if (!v) return;
+      const picked = pickChecks.filter(x => x.input.checked && !x.input.disabled).map(x => x.c);
+      if (!picked.length) { deps.toast('warning', '一个都没勾。'); return; }
+      const cfg = buildPickedConfig({ cardName: v.card ? v.card.name : '', picked, base: v.config });
+      pickBox.hidden = true;
+      openEditor(applyChoice(cfg, deps.getChoice(v.cardId)), `按勾选的 ${picked.length} 组生成好了（还没保存）。猜的名字、别名、归属、离场字段请在 JSON 里看一眼，点「核对」再「保存」。`);
+    }),
+    button('取消', () => { pickBox.hidden = true; }));
+  row.append(askBtn, pickBtn, editBtn);
 
   const showCheck = (title, r, extra = []) => {
     const lines = [...r.errors.map(t => `· 错误：${t}`), ...r.warnings.map(t => `· 提醒：${t}`)];
@@ -209,8 +255,9 @@ export function createNativeBlock(deps) {
     button('取消', () => { editBox.hidden = true; result.replaceChildren(); }));
   editBox.hidden = true;
 
-  node.append(cfgLine, why, row, editBox, result, el('div', 'mvk-con-h2', '核心记事：三选一'), choiceBox, fieldsBox, rwBox, help([
+  node.append(cfgLine, why, row, pickBox, editBox, result, el('div', 'mvk-con-h2', '核心记事：三选一'), choiceBox, fieldsBox, sumBox, rwBox, help([
     '插件要靠三样东西保证聊了上千楼也能回溯：对象的编号、「在场／活跃」开关、核心记事（摘要、总结、大总结、未了结）。原生卡自己有变量结构，插件不改原卡，所以要先写适配配置，再选核心记事怎么办。',
+    '适配配置可以让模型写（只发变量的结构轮廓），也可以点「勾选要保存的对象」：插件按变量的样子列出像「一组同类对象」的路径、猜好字段，勾上的生成配置（不调模型）。两种都放进编辑框，核对后才保存。',
     '适配配置是一段 JSON：collections 里每一项是一组同类对象（以名字或编号做键），写清 path（在变量里的路径）、nameField（名字字段，键就是名字时留空）、presence（表示离场的字段和取值，没有写 null）。让模型写的时候只发变量的结构轮廓。',
     '原生卡的 Zod 结构默认会丢掉它不认识的字段，直接往变量里加核心记事会被丢掉，所以核心记事要靠③改结构一起装；①只帮你找出要改的字段和世界书条目。',
     '③的结果在副本上：原卡不动；副本里原来的结构脚本停用、留着，加上改好的脚本、核心记事的初始变量和更新规则（在副本自己的世界书里），适配配置带上记事。不满意就在「给没有 MVU 的卡装上变量结构」那块撤回，原来的脚本恢复启用。装好后开新聊天。',
@@ -245,6 +292,28 @@ export function createNativeBlock(deps) {
     for (const f of found) fieldsBox.append(el('div', 'mvk-con-line', `· ${f.path}：像「${f.label}」${mentionText(f.mentionedIn)}`));
     fieldsBox.append(el('div', 'mvk-con-note', '要停用的话：在酒馆的世界书里改、删这些条目里写到这些字段的更新规则；变量结构里的字段要改卡的脚本。插件不替你改原卡。'));
   }
+  function renderSummary() {
+    const on = deps.getChoice(v.cardId) === 'structure';
+    sumBox.hidden = !on;
+    if (!on) return;
+    const cur = summaryFieldOf(v.config);
+    const cands = v.stat ? summaryFieldCandidates(v.stat) : [];
+    const sel = el('select', 'text_pole mvk-con-select');
+    sel.setAttribute('aria-label', '摘要字段');
+    const opt = (value, text) => { const o = el('option', '', text); o.value = value; return o; };
+    sel.append(opt('', '（不指定：没有核心记事）'), ...cands.map(c => opt(c.path, `${c.path}（现在 ${c.count} 条${c.likely ? '，像摘要' : ''}）`)));
+    if (cur && !cands.some(c => c.path === cur)) sel.append(opt(cur, `${cur}（已保存，现在的变量里没有）`));
+    sel.value = cur;
+    sel.addEventListener('change', () => {
+      if (!v.config) { deps.toast('error', '先在上面写好适配配置（让模型写、勾选或手动改都行），再指定摘要字段。'); sel.value = cur; return; }
+      openEditor(applyChoice(v.config, 'structure', sel.value), sel.value ? `摘要字段改成「${sel.value}」（还没保存）：点「核对」再「保存」才生效。` : '不指定摘要字段（还没保存）：点「核对」再「保存」才生效。');
+    });
+    sumBox.replaceChildren(
+      el('div', 'mvk-con-h2', '指定摘要字段（可选）'),
+      el('div', 'mvk-con-line', cur ? `现在的摘要字段：${cur}` : '现在没有指定摘要字段。'),
+      ...(v.stat ? [sel] : [el('div', 'mvk-con-line', '这段聊天里还没有变量（或这张卡不是当前聊天的卡），列不出字段：用这张卡聊一层后再看。')]),
+      el('div', 'mvk-con-note', '指定以后，插件把这个字段当摘要的投递口：模型每轮往里写的文字，插件收进存档、按楼层整理，然后把这个字段清空；早的摘要按规则放进提示词，提到旧事时调出来。原卡要是靠这个字段自己显示「最近几条」（状态栏、世界书里的规则），清空后就看不到了，请先确认。总结、大总结、未了结原卡没有，不装。'));
+  }
   function renderRework() {
     const on = deps.getChoice(v.cardId) === 'assistant';
     rwBox.hidden = !on;
@@ -275,8 +344,11 @@ export function createNativeBlock(deps) {
     why.textContent = v.current ? '' : '这张卡不是当前聊天用的卡：让模型写配置、找字段要用这段聊天的变量，先切到用它的聊天。';
     why.hidden = !why.textContent;
     askBtn.hidden = !v.current;
+    pickBtn.hidden = !v.current;
+    if (!v.current) pickBox.hidden = true;
     renderChoice();
     renderFields();
+    renderSummary();
     renderRework();
   }
   return { node, render };

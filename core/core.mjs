@@ -420,7 +420,7 @@ function normalizeNotes(raw, errors) {
   for (const [k, def] of Object.entries(NOTE_DEFAULTS)) {
     const v = raw[k];
     if (v === undefined) out[k] = def;
-    else if (typeof def === 'string') { if (typeof v === 'string' && v) out[k] = v; else { errors.push(`notes.${k} 应为非空文字`); out[k] = def; } }
+    else if (typeof def === 'string') { if (typeof v === 'string' && (v || k === 'path')) out[k] = v; else { errors.push(`notes.${k} 应为非空文字`); out[k] = def; } } // path 可以空：记事字段在变量最外层（原生卡指定摘要字段，§9.32）
     else if (isNonNegInt(v)) out[k] = v;
     else { errors.push(`notes.${k} 应为非负整数`); out[k] = def; }
   }
@@ -908,7 +908,7 @@ export function applyMerges(variables, merge) {
 }
 
 /** 存档里「还在变量里」的那几种原因：最新节点是这几种的对象，按理此刻应该在变量里 */
-const LIVE_REASONS = new Set(['live', 'manual', 'correct', 'dupe']);
+const LIVE_REASONS = new Set(['live', 'manual', 'correct', 'dupe', 'repair']);
 
 /**
  * 比对补记（规格书 §9.28.7）：玩家手动改了变量（酒馆助手的变量管理器、别的脚本写变量都不发事件），插件在固定的时机拿
@@ -919,9 +919,10 @@ const LIVE_REASONS = new Set(['live', 'manual', 'correct', 'dupe']);
  * - 桩、投递口不比（桩本来就和存档不一样；投递口等下一次变量更新时照常收走）。
  * 和 MVU 刚做完的那一轮不会撞：变量更新结束时插件已经把变量整份记进存档，两边一样，比不出差别。
  * @param floor  stat 是哪一层的变量（最新一层有变量的楼层）
+ * @param reason 节点原因：默认 manual；补写中间楼层重演到最后一层后用 repair（v0.9 第 13 条，§9.31）
  * @returns {{ changed: { collection, key, reason }[] }}
  */
-export function syncManual({ store, config, stat, floor }) {
+export function syncManual({ store, config, stat, floor, reason = 'manual' }) {
   repairStore(store);
   const out = { changed: [] };
   if (!config || !config.mirror || !isObj(stat) || !isNonNegInt(floor)) return out;
@@ -933,8 +934,8 @@ export function syncManual({ store, config, stat, floor }) {
       if (isStub(store, col, key)) continue;
       const snap = latest(store.objects[col.id] && store.objects[col.id][key]);
       if (snap && same(snap.data, item)) continue;
-      saveSnapshot(store, config, col, key, item, floor, 'manual');
-      out.changed.push({ collection: col.id, key, reason: 'manual' });
+      saveSnapshot(store, config, col, key, item, floor, reason);
+      out.changed.push({ collection: col.id, key, reason });
     }
     for (const [key, entry] of Object.entries(store.objects[col.id] || {})) {
       if (key in live || isStub(store, col, key)) continue;

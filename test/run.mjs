@@ -38,6 +38,8 @@ import * as rwMod from '../core/rework.mjs';
 import * as fieldsMod from '../ui/fields.mjs';
 import * as namesMod from '../ui/chatnames.mjs';
 import * as uidMod from '../core/uid.mjs';
+import * as replayMod from '../core/replay.mjs';
+import * as pickMod from '../core/pick.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -5172,6 +5174,178 @@ await test('第 18 条：重名带编号（可选）——打开后 <存档资�
   const on = rt.recallBlock('· 甲', 'full', '', { uidHint: true });
   ok(!off.includes('〔编号〕') && on.includes('〔编号〕') && on.includes('守卫〔char00057〕'), '只在打开时加');
   eq(rt.recallBlock('', 'full', '', { uidHint: true }), '', '没有存档资料时不放');
+});
+
+// ───────── v0.9 第 13 条：补写第二版（规格书 §9.31） ─────────
+await test('第 13 条：重演的纯逻辑——数字按差值叠、对象逐键比、其余照抄；planReplay 看起点和最后一层', () => {
+  const t = { 好感: 35, 地点: '衙署', 角色: { 甲: { 血: 10 }, 乙: { 血: 5 } } };
+  replayMod.applyChange(t, { 好感: 30, 地点: '码头', 角色: { 甲: { 血: 10 }, 乙: { 血: 5 } } }, { 好感: 32, 地点: '城门', 角色: { 甲: { 血: 8 }, 丙: { 血: 1 } } });
+  eq(t, { 好感: 37, 地点: '城门', 角色: { 甲: { 血: 8 }, 丙: { 血: 1 } } }, '好感 +2 叠在补上的 35 上；文字照后一层；乙被删、丙新加');
+  eq(replayMod.applyChange(0.1, 0, 0.2), 0.3, '小数不留浮点尾巴');
+  eq(replayMod.applyChange('x', 1, 2), 2, '原来不是数字：直接用后一层的值');
+  const start = { n: 1, l: [1] };
+  const out = replayMod.replayStats(start, [{ floor: 6, prev: { n: 0, l: [] }, cur: { n: 3, l: [9] } }, { floor: 8, prev: { n: 3, l: [9] }, cur: { n: 4, l: [9] } }]);
+  eq([out, start], [{ n: 5, l: [9] }, { n: 1, l: [1] }], '依次叠两层；列表照抄；起点不被改');
+  const fl = has => has.map((h, floor) => ({ floor, has: h }));
+  eq(replayMod.planReplay(fl([true, false, true, false, true, true]), 3), { ok: true, from: 2, steps: [4, 5] }, '起点 = 前面最近一层有变量的；之后有变量的楼层都要叠');
+  eq([replayMod.planReplay(fl([false, false, false, true]), 2).ok, replayMod.planReplay(fl([true, true, true, false]), 1).ok, replayMod.planReplay(fl([true, true, true]), 2).ok, replayMod.planReplay(fl([true, true, true]), 0).ok], [false, false, false, false], '起点被清理了、最后一层没变量、最后一层本身、开场白：都不重演');
+});
+
+await test('第 13 条：补出来的摘要按楼层插进去，合并标记跟着挪；中间楼层的补写说明附上那一轮之前的变量', () => {
+  const config = core.normalizeConfig(JSON.parse(oldPreset('仅记录').adapter)).config;
+  const store = core.createStore();
+  const s0 = { 记事: { 摘要: ['二'], 总结: {}, 大总结: {}, 未了结: {} } };
+  notesMod.collectNotes({ store, config, stat: s0, floor: 2 });
+  s0.记事.摘要 = ['六']; notesMod.collectNotes({ store, config, stat: s0, floor: 6 });
+  s0.记事.摘要 = ['八']; notesMod.collectNotes({ store, config, stat: s0, floor: 8 });
+  store.notes.marks = [{ floor: 7, count: 2 }, { floor: 3, count: 1 }];
+  const st = { 记事: { 摘要: ['四'], 总结: {}, 大总结: {}, 未了结: {} } };
+  eq(notesMod.insertSummaries({ store, config, stat: st, floor: 4, touched: ['char00001'] }), 1, '补进 1 条');
+  eq([store.notes.summaries.map(s => [s.floor, s.text]), st.记事.摘要, store.notes.summaries[1].uids], [[[2, '二'], [4, '四'], [6, '六'], [8, '八']], [], ['char00001']], '按楼层插在第 2、6 层之间；变量里的清空；贴上这一轮碰过的编号');
+  eq(store.notes.marks.map(m => m.count), [3, 1], '合并标记：插在已合并的那段里面的往后挪一条，插在后面的不动');
+  eq(new Set(store.notes.summaries.map(s => s.id)).size, 4, '编号不重');
+  const p = repairCore.repairPrompt(['JSONPatch'], { floor: 4, stat: { 好感: 30 } });
+  ok(p.includes('第 4 层') && p.includes('<那一轮之前的变量>') && p.includes('"好感": 30') && p.includes('</JSONPatch>'), '说明里写第几层、附那一份变量、缺哪个结尾');
+});
+
+await test('第 13 条：补写中间楼层（外壳）——列出写坏的楼层；能重演就重演到最后一层，起点没了只修文字；额外模型的卡点按钮重试', async () => {
+  const UPD = '<UpdateVariable>\n<Analysis>a</Analysis>\n<JSONPatch>\n[{"op":"replace","path":"/地点","value":"衙署"}]\n</JSONPatch>\n</UpdateVariable>';
+  const BROKEN = '正文。\n' + UPD.replace('</JSONPatch>\n', '');
+  const FIXED = '正文。\n' + UPD;
+  const make = (over = {}) => {
+    const s = {
+      config: core.normalizeConfig({ collections: [] }).config,
+      chat: [{ mes: '开场' }, { is_user: true, mes: '甲' }, { mes: BROKEN, swipe_id: 0 }, { is_user: true, mes: '乙' }, { mes: '好。\n' + UPD, swipe_id: 0 }],
+      chatId: 'c1', mode: '随AI输出', mvu: true, reply: '好的\n' + UPD, notes: [], gens: [], written: [], replays: [],
+      plan: { ok: true, from: 0, steps: [4], prevStat: { 地点: '码头' } }, replayResult: { ok: true, last: 4, summaries: 1 }, retry: { ok: true },
+    };
+    Object.assign(s, over);
+    s.r = repairShell.createRepairer({
+      getConfig: () => s.config, getChat: () => s.chat, getChatId: () => s.chatId, hasMvu: () => s.mvu, updateMode: () => s.mode,
+      async generate(p, opts) { s.gens.push([p, opts]); if (s.during) await s.during(); return s.reply; },
+      async applyVariables() { return true; },
+      async writeMessage(id, text) { s.written.push([id, text]); s.chat[id].mes = text; },
+      planReplay: () => s.plan,
+      async replayFrom(id, text, plan) { s.replays.push([id, text, plan]); return s.replayResult; },
+      async retryExtra() { s.retried = (s.retried || 0) + 1; return s.retry; },
+      notify: (level, m) => s.notes.push(level + ':' + m), log() {},
+    });
+    return s;
+  };
+  let s = make();
+  eq(s.r.scan(), [{ floor: 2, missing: ['JSONPatch'] }], '列出写坏的楼层（开场白、用户消息不算）');
+  let asked = null;
+  let r = await s.r.repairFloor(2, { confirm: async info => { asked = info; return true; } });
+  eq([r.result, asked], ['repaired-mid', { floor: 2, missing: ['JSONPatch'], replay: true, reason: '' }], '问过用户后补写、重演');
+  eq(s.gens[0][1], { upTo: 2 }, '请求里的聊天截到第 2 层');
+  ok(s.gens[0][0].includes('第 2 层') && s.gens[0][0].includes('码头'), '说明里附第 2 层之前的变量');
+  eq([s.replays[0][0], s.replays[0][1], s.written], [2, FIXED, [[2, FIXED]]], '先重演、成功了再改文字');
+  ok(r.message.includes('第 4 层') && r.message.includes('1 条摘要'), '告诉用户重演到了哪一层、补进几条摘要');
+  eq((await s.r.repairFloor(2)).result, 'fine', '补完以后再点：说不用补');
+
+  s = make({ plan: { ok: false, reason: '起点被清理了' } });
+  asked = null;
+  r = await s.r.repairFloor(2, { confirm: async info => { asked = info; return true; } });
+  eq([r.result, asked.replay, s.replays.length, s.written.length], ['repaired-text', false, 0, 1], '起点没了：问的时候说明不能重演，只修文字');
+  s = make({ replayResult: { ok: false, reason: 'MVU 出错' } });
+  eq([(await s.r.repairFloor(2)).result, s.written.length], ['apply-failed', 0], '重演失败：原文不动');
+  s = make();
+  s.r = repairShell.createRepairer({ getConfig: () => s.config, getChat: () => s.chat, getChatId: () => s.chatId, hasMvu: () => true, updateMode: () => '随AI输出', generate: async () => s.reply, planReplay: () => s.plan, replayFrom: async () => s.replayResult, async writeMessage() { throw new Error('画不出来'); }, notify: (l, m) => s.notes.push(l + ':' + m), log() {} });
+  r = await s.r.repairFloor(2);
+  ok(r.result === 'text-failed' && r.message.includes('已经重演') && r.message.includes('不要再点补写'), '变量重演好了、文字没存上：照实说，不说「原文没动」（实机 12-13 第 86 层）');
+  s = make();
+  eq([(await s.r.repairFloor(2, { confirm: async () => false })).result, s.gens.length], ['cancelled', 0], '用户不同意：不调模型');
+  s = make();
+  s.during = () => { s.chat.push({ is_user: true, mes: '又说一句' }); };
+  eq([(await s.r.repairFloor(2)).result, s.written.length], ['changed', 0], '补写期间聊天变了：结果不用');
+  s = make({ reply: '写不出来' });
+  eq((await s.r.repairFloor(2)).result, 'bad-reply', '模型没写好：原文不动');
+  s = make({ mode: '额外模型解析' });
+  eq([(await s.r.repairFloor(2)).result, s.gens.length], ['extra-model', 0], '额外模型的卡：中间楼层不补');
+  eq((await s.r.repairFloor(1)).result, 'not-reply', '用户消息：不补');
+
+  // 最后一层交给 check；额外模型的卡点 MVU 的按钮重试
+  s = make({ mode: '额外模型解析' });
+  s.chat[4].mes = BROKEN;
+  eq([(await s.r.repairFloor(4)).result, s.retried], ['extra-retry', 1], '最后一层、额外模型：触发 MVU 的「重试额外模型解析」');
+  s = make({ mode: '额外模型解析', retry: { ok: false, reason: '没找到 MVU 的按钮' } });
+  s.chat[4].mes = BROKEN;
+  r = await s.r.check({ manual: true });
+  ok(r.result === 'extra-model' && r.message.includes('没找到 MVU 的按钮') && r.message.includes('重试额外模型解析'), '触发不了：提醒用户自己去点');
+  s = make({ mode: '额外模型解析' });
+  s.chat[4].mes = BROKEN;
+  eq([(await s.r.check({ manual: true, confirm: async () => false })).result, s.retried], ['cancelled', undefined], '用户不同意：不重试');
+});
+
+await test('第 13 条：重演模式（运行时）——第 N 层的事件不存档；结束时摘要按楼层插进去；补写请求只发到第 N 层', () => {
+  const raw = JSON.parse(oldPreset('仅记录').adapter);
+  const config = core.normalizeConfig({ ...raw, notes: { ...raw.notes, skipRecent: 0 } }).config;
+  const h = fakeHost(config, JSON.parse(oldPreset('仅记录').initVar));
+  const say = (floor, text) => h.turn(floor, text ? [{ type: 'insert', args: ['["记事"]["摘要"]', '-', JSON.stringify(text)], reason: 'json_patch' }] : [], s => { if (text) s.记事.摘要.push(text); });
+  h.send(1); say(2, '二'); h.send(3); say(4, ''); h.send(5); say(6, '六');
+  const writes = h.writes;
+  h.rt.beginReplay(4);
+  ok(h.rt.replaying(), '进了重演模式');
+  const vars = { stat_data: clone(h.stat) };
+  h.floor = 6;
+  h.rt.onCommandParsed(vars, [{ type: 'insert', args: ['["记事"]["摘要"]', '-', '"四"'], reason: 'json_patch' }], '补好的第 4 层');
+  vars.stat_data.记事.摘要.push('四');
+  eq(h.rt.onUpdateEnded(vars, { stat_data: clone(h.stat) }), { skipped: true, replay: true, floor: 4 }, '第 4 层那次执行：不存档');
+  eq(h.writes, writes, '仓库没动');
+  const r = h.rt.endReplay({ statN: vars.stat_data, lastFloor: 6, lastStat: clone(h.stat) });
+  eq([r.summaries, h.saved.notes.summaries.map(x => [x.floor, x.text]), h.rt.replaying()], [1, [[2, '二'], [4, '四'], [6, '六']], false], '补出来的摘要插在第 2、6 层之间；退出重演模式');
+  h.rt.beginReplay(4);
+  eq([h.rt.endReplay(), h.rt.replaying()], [null, false], '中途失败：不带参数只退出');
+
+  const chat = Array.from({ length: 8 }, (_, i) => ({ floor: i, mes: '消息' + i }));
+  h.rt.onIntercept([{ floor: 7, mes: '消息7' }], 'normal', m => m.floor);
+  ok(h.prompt, '（对照）平常的请求放 <记事>');
+  const x = h.rt.onIntercept(chat, 'normal', m => m.floor, 4);
+  eq([chat.map(m => m.floor), x.upTo], [[0, 1, 2, 3, 4], 4], '补写请求：聊天只发到第 4 层');
+  ok(!h.prompt, '这一次不放 <记事>、<存档资料>（里面有之后的剧情）');
+});
+
+// ───────── v0.9 第 15 条：原生卡手动选保存对象、指定摘要字段（规格书 §9.32） ─────────
+await test('第 15 条：勾选保存对象——按样子找「一组同类对象」，猜字段；几个不同的单个对象、像记事的、对象里面带的组默认不勾', () => {
+  const stat = {
+    $meta: { x: 1 },
+    主角: { 属性: { 力量: 3 }, 背包: { 剑: { 数量: 1, 归属: '主角' }, 盾: { 数量: 1, 归属: '主角' } } },
+    世界: { 时间: { 日: 1 }, 天气: { 状态: '晴' } },
+    角色: { 艾莉娅: { 名称: '艾莉娅', 别名: ['小艾'], 在场: true, 技能: { 剑术: { 等级: 2 } } }, 老周: { 名称: '老周', 在场: false, 技能: {} } },
+    怪物: { mon00001: { 名字: '狼', 冻结: false } },
+    记事: { 总结: { s1: { 名称: 'x' } } },
+  };
+  const c = pickMod.collectionCandidates(stat);
+  eq(c.map(x => [x.path, x.checked]), [['主角.背包', true], ['角色', true], ['角色.*.技能', false], ['怪物', true], ['记事.总结', false]], '主角、世界是几个不同的单个对象：往里找；像记事的、每个角色身上的技能列出来不勾');
+  const role = c.find(x => x.path === '角色');
+  eq([role.nameField, role.aliasField, role.presence, c[0].ownerField, c[0].nameField, c[3].presence], ['名称', '别名', { field: '在场', absentValues: [false] }, '归属', '', { field: '冻结', absentValues: [true] }], '名字、别名、归属、离场字段按名字猜；「冻结」是 true 时离场');
+  const cfg = pickMod.buildPickedConfig({ cardName: '卡', picked: c.filter(x => x.checked).concat(c[2]), base: { name: '旧', notes: { path: '系统', summary: '近期' }, collections: [{ id: 'x', path: 'x' }, { id: '人', path: '角色', label: '人物', nameField: '名称' }] } });
+  eq(cfg.collections.map(x => [x.id, x.path, x.matchKey]), [['背包', '主角.背包', true], ['人', '角色', undefined], ['怪物', '怪物', false]], '带 * 的不生成；键是名字的 matchKey，键是编号的不是；原来就有的（角色）原样留着，没勾的（x）去掉');
+  eq([cfg.name, cfg.notes], ['旧', { path: '系统', summary: '近期' }], '已有配置的名字、记事留着');
+  eq(ai.validateConfig(cfg, stat).ok, true, '生成的配置按这份变量核对得过');
+  eq(pickMod.collectionCandidates(null), [], '没有变量');
+  eq(pickMod.collectionCandidates({ 仓库: {}, 角色: { 甲: { 名称: '甲' } }, 主角: { 背包: {} } }).map(x => [x.path, x.checked, !!x.empty]), [['角色', true, false], ['仓库', false, true], ['主角.背包', false, true]], '开场时还空着的：列在后面、不勾（看不出放的是什么）');
+});
+
+await test('第 15 条：指定摘要字段——列文字列表、像摘要的排前面；记事只有摘要一栏；②存配置时留着；最外层的字段也能收', () => {
+  const stat = { 标签: ['x'], 系统: { 近期事件: ['a'], 日志: [], 数: 1 }, 角色: { 甲: { 经历: ['y'] } } };
+  eq(pickMod.summaryFieldCandidates(stat).map(x => [x.path, x.likely]), [['系统.近期事件', true], ['系统.日志', true], ['标签', false]], '文字列表才列；对象组里面的不列');
+  const nc = pickMod.summaryNotes('系统.近期事件');
+  eq(nc, { path: '系统', summary: '近期事件', mergeAt: 0, openWarn: 0, eventAsk: 0, showDigests: 0, showEvents: 0 }, '合并、提醒、单独写大总结、固定放总结和大总结都关掉');
+  eq([pickMod.summaryFieldOf({ notes: nc }), pickMod.summaryFieldOf({ notes: { path: '记事', summary: '摘要', mergeAt: 20 } }), pickMod.summaryFieldOf({})], ['系统.近期事件', '', ''], '认得出是不是指定摘要字段生成的');
+  const base = { collections: [], notes: { path: '记事' } };
+  eq(native.applyChoice(base, 'structure').notes, undefined, '②：完整的记事去掉');
+  eq(native.applyChoice(base, 'structure', '系统.近期事件').notes, nc, '②指定了摘要字段：换成只有摘要一栏');
+  eq(native.applyChoice({ collections: [], notes: nc }, 'structure').notes, nc, '保存时（不传字段）：只有摘要一栏的留着');
+  eq(native.applyChoice({ collections: [], notes: nc }, 'structure', '').notes, undefined, '改成不指定：去掉');
+  eq(native.applyChoice(base, 'disable', '系统.近期事件').notes, { path: '记事' }, '别的选择不动');
+  const top = core.normalizeConfig({ collections: [], notes: pickMod.summaryNotes('标签') });
+  eq([top.errors, top.config.notes.path, top.config.notes.summary], [[], '', '标签'], '最外层的字段：记事路径可以空');
+  eq(core.normalizeConfig({ collections: [], notes: { summary: '' } }).errors.length, 1, '别的文字项还是不能空');
+  eq([ai.validateConfig({ collections: [], notes: pickMod.summaryNotes('系统.数') }, stat).ok, ai.validateConfig({ collections: [], notes: pickMod.summaryNotes('系统.近期事件') }, stat).ok, ai.validateConfig({ collections: [], notes: pickMod.summaryNotes('系统.还没有') }, stat).ok], [false, true, true], '核对：指定的摘要字段在变量里却不是一列文字，不让保存；还没出现的不拦');
+  const store = core.createStore();
+  const s = { 标签: ['到了码头'] };
+  eq([notesMod.collectNotes({ store, config: top.config, stat: s, floor: 2 }).added, s.标签, store.notes.summaries.map(x => x.text)], [1, [], ['到了码头']], '最外层的字段照样收进存档、清空');
 });
 
 console.log(`离线测试：通过 ${passed} 项，失败 ${failures.length} 项`);

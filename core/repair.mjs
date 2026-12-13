@@ -140,8 +140,19 @@ export function replaceBlock(text, start, block) {
 
 const TAG_TEXT = { Analysis: '</Analysis>', JSONPatch: '</JSONPatch>' };
 /** 补写时附在最后的说明（发给正文模型，按后台请求发出） */
-export function repairPrompt(missing) {
+export function repairPrompt(missing, mid = null) {
   const lack = (Array.isArray(missing) ? missing : []).map(t => TAG_TEXT[t] || `</${t}>`).join('、') || '结束标签';
+  // 补中间楼层（v0.9 第 13 条，§9.31）：请求里的聊天截到第 N 层为止；提示词里别处显示的变量是最后一层的，给模型附上第 N 层之前的那一份
+  if (mid && Number.isInteger(mid.floor)) {
+    return [
+      '【补写变量更新】',
+      `上一条回复（第 ${mid.floor} 层）末尾的 <UpdateVariable> 变量更新块没写完（缺少 ${lack}），那一轮的变量没有更新。`,
+      '请根据上一条回复的正文，按变量输出格式重新写出完整的变量更新块：从 <UpdateVariable> 开始，到 </UpdateVariable> 结束，里面的 <Analysis> 和 <JSONPatch> 都要写完整。',
+      '那一轮更新之前的变量是下面这份（以它为准；提示词里别处显示的变量是之后的，不要参考）。上一条回复正文里这一轮发生的变化都要写进去；规则要求每轮写的内容（比如摘要）照常写。',
+      `<那一轮之前的变量>\n${JSON.stringify(mid.stat ?? {}, null, 1)}\n</那一轮之前的变量>`,
+      '只输出这一个更新块：不要重复正文，不要解释，不要放进代码框。',
+    ].join('\n');
+  }
   return [
     '【补写变量更新】',
     `上一条回复末尾的 <UpdateVariable> 变量更新块没写完（缺少 ${lack}），这一轮的变量没有更新。`,
