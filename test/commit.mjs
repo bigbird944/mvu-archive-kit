@@ -229,6 +229,18 @@ test('T04 切未成交再切回，重开后仍有原来的摘要与来源',()=>{
     assert.deepEqual(h.saved.notes.summaries,sw?[]:notes);
   }
 });
+test('T04/A06 切回确认回复后重建到期备份，不带入另一候选的交易或重复备份',()=>{
+  const h=fixture();h.config.backupInterval=1;
+  h.write(h.parse());h.drain();
+  const original=structuredClone(h.saved.backups);
+  assert.equal(original[0].data.人.p1.分,7);
+  h.c.chat[1].variables.push({stat_data:initial()});
+  for(const sw of [1,0,1,0]){
+    h.c.chat[1].swipe_id=sw;
+    h.rt.onSwiped(1);h.rt.syncManual({swipedFloor:1});h.reopen();
+    assert.deepEqual(h.saved.backups,sw?[]:original);
+  }
+});
 test('T03 重开时按楼层补收仍在待交的摘要',()=>{
   const h=fixture();h.fail=true;
   h.write(h.parse());h.drain();h.fail=false;

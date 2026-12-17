@@ -863,6 +863,21 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     if (!Object.keys(tracking).length) delete store.tracking[col.id];
   }
 
+  result.backedUp = periodicBackup(store, config, floor);
+  if (result.merge.length) {
+    addLog(store, floor, 'info', `迟到读回 ${result.merge.length} 个对象：` +
+      result.merge.map(x => `${x.collection}/${x.key}`).join('、'));
+  }
+  if (result.archived.length) {
+    addLog(store, floor, 'info', `存档 ${result.archived.length} 个对象：` +
+      result.archived.map(x => `${x.collection}/${x.key}`).join('、'));
+  }
+  return result;
+}
+
+// 切回已确认候选时也按原顺序备份。当前楼的摘要要到下一次备份才合并。
+export function periodicBackup(store, config, floor) {
+  if (store.backups.at(-1)?.floor >= floor) return false;
   // 备份：只备份存档里的对象，按编号合并——从上一份备份出发，已有的编号换成最新的，没有的直接写进去（规格书 §9.20）
   if (config.backupInterval > 0 && floor > 0 && floor % config.backupInterval === 0) {
     const prev = store.backups[store.backups.length - 1];
@@ -876,22 +891,14 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     }
     // 摘要没有对象编号，按它的楼层编号（id）合并进来
     const sums = isObj(store.notes) && Array.isArray(store.notes.summaries) ? store.notes.summaries : [];
-    for (const s of sums) if (isObj(s) && typeof s.id === 'string' && s.id) (data[SUMMARY_BACKUP_KEY] ||= {})[s.id] = clone(s);
+    for (const s of sums) if (isObj(s) && s.floor !== floor && typeof s.id === 'string' && s.id) (data[SUMMARY_BACKUP_KEY] ||= {})[s.id] = clone(s);
     if (Object.keys(data).length) { // 还没有任何存档对象时不做空备份
       store.backups.push({ floor, data });
       if (store.backups.length > config.backupKeep) store.backups.splice(0, store.backups.length - config.backupKeep);
-      result.backedUp = true;
+      return true;
     }
   }
-  if (result.merge.length) {
-    addLog(store, floor, 'info', `迟到读回 ${result.merge.length} 个对象：` +
-      result.merge.map(x => `${x.collection}/${x.key}`).join('、'));
-  }
-  if (result.archived.length) {
-    addLog(store, floor, 'info', `存档 ${result.archived.length} 个对象：` +
-      result.archived.map(x => `${x.collection}/${x.key}`).join('、'));
-  }
-  return result;
+  return false;
 }
 
 /** 把 evict 列表里的对象从变量里移除（会修改 variables） */

@@ -41,7 +41,8 @@ import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
 import { statAt, registeredMvuSchema } from './shell/host.mjs';
 import { same } from './core/history.mjs';
-import { confirmedSnapshots, floorTarget, policy, replyId, storyView } from './shell/confirmed.mjs';
+import { confirmedSnapshots, floorTarget, policy, storyView } from './shell/confirmed.mjs';
+import {messageSig} from './core/reply.mjs';
 import {exportCheckpoint, recoverCopy} from './core/recovery.mjs';
 import { recordSamples } from './core/schema.mjs';
 import { createInlineBars } from './ui/inline.mjs';
@@ -596,10 +597,6 @@ async function doRepair() {
     : ['让模型补写最后一层的变量更新块？', '会用正文的接口在后台多调用一次模型（自动补写关着时也只补这一次）。']);
   await repairer.check({ manual: true, confirm: ask });
   renderConsole();
-}
-function messageSig(m) {
-  const id = replyId(m);
-  return id == null ? '' : `${String(id)}|${m.is_user ? 'u' : 'a'}`;
 }
 
 // ───────── 隐藏楼层（规格书 §9.21）：酒馆的生成拦截器，manifest 里的 generate_interceptor 指向这个名字 ─────────
@@ -2589,7 +2586,7 @@ function start() {
   on(t.MESSAGE_SWIPED, async id => {
     const floor = Number(id), c = ctx();
     if (!runtime.onSwiped(floor) || floor !== c.chat.length - 1 || !statAt(c.chat, floor)) return;
-    runtime.syncManual();
+    runtime.syncManual({swipedFloor:floor});
     try { await c.saveChat(); }
     catch (e) { console.error(LOG, '候选保存失败', e); toast('warning', '候选未能保存，请在离开前重新保存。'); }
   });

@@ -918,7 +918,7 @@ export function createRuntime(host) {
      * 比对补记（规格书 §9.28.7）：玩家手动改了变量（不经过 MVU 的更新，没有事件），拿最新一层变量和存档比，不一样的记一个「手动」节点。
      * 外壳在生成前、打开聊天、外部通知时调。MVU 正在处理一轮更新（指令解析完、还没结束）时不比。
      */
-    syncManual() {
+    syncManual({swipedFloor} = {}) {
       if (gate?.active()) return gate.check();
       if (last.commitState === 'unverified') return null;
       return guard('比对补记时出错', () => {
@@ -928,7 +928,13 @@ export function createRuntime(host) {
         if (!now || !isObj(now.data) || !Number.isInteger(now.floor) || now.floor < 0) return null;
         const s = gate ? core.repairStore(host.readStore()) : getStore();
         const r = core.syncManual({ store: s, config, stat: now.data, floor: now.floor });
-        if (!r.changed.length) return { changed: [], floor: now.floor };
+        // 切候选会回退本楼备份。仅在原回复核对通过、快照已更新后重建。
+        const backedUp = swipedFloor === now.floor && s.floorSigs?.[now.floor] &&
+          s.floorSigs[now.floor] === host.getFloorSig?.(now.floor) && core.periodicBackup(s, config, now.floor);
+        if (!r.changed.length) {
+          if (backedUp) { host.writeStore(s); store = s; }
+          return { changed: [], floor: now.floor };
+        }
         const draft = gate ? repairCardDex(structuredClone(host.readCardDex?.() || {})) : getCard();
         const dx = dexOnUpdate({ store: s, config, stat: now.data, floor: now.floor, card: draft });
         host.writeStore(s);

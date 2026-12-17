@@ -39,6 +39,29 @@ test('A06 合法空首楼、旧备份原件、少楼、错卡、未知版本、�
     assert.equal(recoverCopy(input,target).copy,undefined);
   }
 });
+test('A06 无发送时间的助手回复可导出，重开后只认同一回复',()=>{
+  const f=fixture(), key='mvk-'+'1'.repeat(32);
+  f.chat[1]={mes:'初遇',extra:{mvk_archive_id:key}};
+  f.store.floorSigs={1:key+'|a',2:'12|a'};
+  const file=JSON.parse(JSON.stringify(exportCheckpoint(f,2)));
+  assert.equal(file.prefix[1][0],key);
+  assert.equal(recoverCopy(file,structuredClone(f)).report.status,'ready');
+  for (const id of ['mvk-'+'2'.repeat(32),undefined,'invalid']) {
+    const other=structuredClone(f);
+    other.chat[1].extra.mvk_archive_id=id;
+    assert.equal(recoverCopy(file,other).report.status,'blocked');
+    assert.throws(()=>exportCheckpoint(other,2),/备份楼层/);
+  }
+});
+test('A06 带发送时间的旧版备份沿用原标识和候选位置',()=>{
+  const f=fixture();
+  f.store.floorSigs={1:'11|a',2:'12|a'};
+  const file=exportCheckpoint(f,2);
+  f.chat[1].extra={mvk_archive_id:'mvk-'+'a'.repeat(32)};
+  assert.deepEqual(exportCheckpoint(f,2),file);
+  f.chat[1].swipe_id=1;
+  assert.equal(recoverCopy(file,f).report.status,'blocked');
+});
 test('A06 预览同时列出编号冲突和缺失引用，拒绝部分恢复',()=>{
   const f=fixture(),file=exportCheckpoint(f,2);
   f.variables.人={char00001:{名:'乙'}};

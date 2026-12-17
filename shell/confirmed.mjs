@@ -1,6 +1,8 @@
 import {stringHash} from '../core/vector.mjs';
 import {same} from '../core/history.mjs';
 import {statAt} from './host.mjs';
+import {replyId} from '../core/reply.mjs';
+export {replyId};
 
 export function policy(c) {
   return !c.groupId && c.characters?.[c.characterId]?.data?.extensions?.mvu_archive_policy || {};
@@ -27,13 +29,6 @@ export function storyView(text, {exclude = []} = {}, warn) {
   }
   if (broken || stack.length) warn?.('正文中的过滤标签没有正确配对，已保留异常段落，请核对正文。');
   return parts.join('') + text.slice(start);
-}
-
-// 酒馆助手创建的回复可能没有 send_date。酒馆会把 extra 随候选保存、切换和还原。
-export function replyId(row) {
-  if (row?.send_date != null && row.send_date !== '') return row.send_date;
-  const key = row?.extra?.mvk_archive_id;
-  return typeof key === 'string' && /^mvk-[0-9a-f]{32}$/.test(key) ? key : null;
 }
 
 // MVU 会在消息写回前追加状态栏占位符。只允许这一步自动排版。

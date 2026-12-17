@@ -1,12 +1,13 @@
 import {getPath, latestOf, recordObject, SUMMARY_BACKUP_KEY, UID_LIKE} from './core.mjs';
 import {same} from './history.mjs';
 import {stringHash} from './vector.mjs';
+import {messageSig, replyId} from './reply.mjs';
 
 const format = 'mvk-archive-snapshot';
 const record = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const safe = k => typeof k === 'string' && !!k.trim() && !Object.hasOwn(Object.prototype,k) && k !== 'prototype';
 const floorNumber = i => Number.isSafeInteger(i) && i >= 0;
-const signature = row => [row.send_date ?? null, !!row.is_user, row.swipe_id ?? 0, stringHash(String(row.mes ?? ''))];
+const signature = row => [replyId(row) ?? row.send_date ?? null, !!row.is_user, row.swipe_id ?? 0, stringHash(String(row.mes ?? ''))];
 const layout = config => config.collections.map(c => [c.id,c.path,c.uid?.prefix ?? null]);
 
 // 只封装聊天内按楼保存的定期备份。卡安装备份是另一种文件，不能混用。
@@ -17,7 +18,7 @@ export function exportCheckpoint({store,chat,avatar,config},floor) {
   const messages = chat.slice(0,floor+1);
   for (const [i,row] of messages.entries()) {
     const sig = store.floorSigs?.[i];
-    if (sig && sig !== String(row.send_date)+'|'+(row.is_user?'u':'a')) throw Error('备份楼层与当前聊天不符。');
+    if (sig && sig !== messageSig(row)) throw Error('备份楼层与当前聊天不符。');
   }
   const data = structuredClone(point.data);
   return {format,version:1,avatar,layout:layout(config),prefix:messages.map(signature),floor,data,
