@@ -1,5 +1,5 @@
 // MVU 变量库管理插件 · 外壳的运行部分（v0.4，第三步）
-// 把核心（core/core.mjs）接到 MVU 的事件上：指令解析完 → 读回；变量更新结束 → 存档、移出；生成前 → 把被提到的存档放进提示词；
+// 指令解析完 → 读回。变量更新结束 → 等楼层写回并核对 → 存档、移出。生成前 → 按需召回。
 // 删楼、换 swipe → 回退。这里不直接碰酒馆：取配置、读写仓库、取楼层号、放提示词都由外面传进来（host），所以可以离线测试。
 //
 // 为什么放在扩展里运行，而不是打包成脚本注入到卡里（规格书 §9.8 原来的设想）：
@@ -14,12 +14,17 @@
 //     VARIABLE_UPDATE_ENDED(variables, variables_before_update)；variables 是 { stat_data, ... }；commands[i].args[0] 是路径。
 //   - SillyTavern 1.18.0：eventSource.emit 按注册顺序逐个等处理函数做完。
 
+import {stringHash} from '../core/vector.mjs';
+import {floorTarget, commitGate, policy} from './confirmed.mjs';
+import {same} from '../core/history.mjs';
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget, checkReferences } from '../core/uid.mjs';
-import { collectNotes, insertSummaries, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
+import { repairNotes, collectNotes, insertSummaries, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
-import { buildRecall, createReadApi } from '../core/read.mjs';
+import { buildRecall, createReadApi, readContext, view } from '../core/read.mjs';
+import { pageRows, retrievalOptions } from '../core/retrieval.mjs';
+import { traceObject } from '../core/trace.mjs';
 import { onDemandPass, onDemandCols, formatRemind } from '../core/ondemand.mjs';
 import { findDupes, listDupes, dupeCount, resolveDupe } from '../core/dupes.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
@@ -164,6 +169,7 @@ export function createRuntime(host) {
   // MVU 这一次是不是在重跑旧楼层：「指令解析完」时按它带来的那段文字认出来，「变量更新结束」时用掉。两个事件在 MVU 的同一次更新里先后发出
   // （MagVarUpdate@571f5d6 bundle.js：同一个函数里先 COMMAND_PARSED 后 VARIABLE_UPDATE_ENDED）。{ floor, old }；没有就是 null
   let processing = null;
+  let interrupted = new WeakMap();
   // 补写中间楼层（v0.9 第 13 条，§9.31）：外壳让 MVU 执行补好的第 N 层时设 { floor: N, touched }；这一次照常换编号、读回，但不按最后一层存档
   let replay = null;
   let eventsBusy = false; // 单独写大总结的请求正在跑（writeEvents）
@@ -176,7 +182,7 @@ export function createRuntime(host) {
   const saveCard = () => { if (card && typeof host.writeCardDex === 'function') host.writeCardDex(card); };
   const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
   const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
-  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, error: '' });
+  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, retrieval: null, error: '' });
   const last = blank();
 
   const getStore = () => {
@@ -243,7 +249,18 @@ export function createRuntime(host) {
     const latest = core.buildScanText(messages, 1); // 最后一条消息（通常是用户刚发的）：调旧摘要时，这里面提到的对象先挑
     const off = config.recall.mode === 'off' || config.recall.limit === 0;
     const variables = isObj(stat) ? stat : (host.getStat() || {});
-    const recalled = text && !off ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest, semantic: semantic && semantic.objects }) : { items: [], omitted: {}, total: 0, semantic: 0 };
+    const scoped = Object.hasOwn(config,'retrieval');
+    const options = scoped && retrievalOptions(config.retrieval);
+    last.retrieval = null;
+    if (scoped) clearPrompt();
+    if (scoped && !options) {
+      last.retrieval = {status:'invalid'};
+      last.recalled = 0;
+      host.log('warn','资料库检索配置无效，本轮未注入资料。');
+      return {recalled:0,text:'',retrieval:last.retrieval};
+    }
+    const recalled = text && !off ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest,
+      semantic: semantic && semantic.objects, filter:options?.matches }) : { items: [], omitted: {}, total: 0, semantic: 0 };
     const items = recalled.items;
     const notes = buildNotesBlock({ store: getStore(), config, text, latest, semantic, sent: Array.isArray(sent) ? sent : predictSent(config) });
     last.semantic = (recalled.semantic || 0) + notes.semantic.summaries + notes.semantic.digests + notes.semantic.events;
@@ -257,13 +274,39 @@ export function createRuntime(host) {
     if (evo.keys.length) host.log('info', `玩家要了演变史：${evo.keys.join('、')}（估算 ${evo.tokens} token）`);
     if (evo.missing.length) host.log('warn', `演变史：存档里没有 ${evo.missing.join('、')}，没放`);
     if (evo.over) host.log('warn', `这一轮的演变史估算有 ${evo.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
-    const recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages), { uidHint: typeof host.uidHint === 'function' && !!host.uidHint() });
+    const hint = { uidHint: typeof host.uidHint === 'function' && !!host.uidHint() };
+    let recallText;
+    if (options) {
+      const c = readContext({store:getStore(),config,variables});
+      const tiers = ['anchor','brief','full'];
+      const rows = items.map(it => view(c,it,tiers[Math.min(tiers.indexOf(it.tier),tiers.indexOf(options.tier))]));
+      const overhead = recallBlock('x',config.recall.mode,'',hint).length - 1;
+      const page = pageRows(rows,{...options,maxChars:Math.max(0,options.maxChars-overhead)});
+      recallText = recallBlock(page.text,config.recall.mode,'',hint);
+      last.retrieval = {status:page.status, chars:0, matched:recalled.total, shown:page.items.length,
+        tierOmitted:recalled.total-items.length, omitted:page.omitted, skipped:[]};
+      if (page.omitted.tooLarge) last.retrieval.skipped.push('过长对象');
+    } else {
+      recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages), hint);
+    }
     const recallTokens = recallText ? estimateTokens(recallText) : 0;
     if (recallTokens > config.recall.warnTokens) host.log('warn', `这一轮放进提示词的存档资料估算有 ${recallTokens} token，超过了 ${config.recall.warnTokens}（只提醒，没有截断）`);
-    const block = [recallText, notes.text, dex.text, evo.text].filter(Boolean).join('\n\n');
-    last.recalled = items.length;
+    let block = recallText;
+    for (const [label,part] of [['记事',notes.text],['图鉴',dex.text],['演变史',evo.text]]) {
+      if (!part) continue;
+      const next = block ? block + '\n\n' + part : part;
+      if (options && next.length > options.maxChars) last.retrieval.skipped.push(label);
+      else block = next;
+    }
+    if (options) {
+      const info = last.retrieval;
+      info.chars = block.length;
+      if (info.shown < info.matched || info.omitted.clipped.length || info.skipped.length)
+        host.log('info', '本轮资料按预算取舍 ' + JSON.stringify(info));
+    }
+    last.recalled = last.retrieval?.shown ?? items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
-    return { recalled: items.length, text: block, notes, dex, evo };
+    return { recalled: last.recalled, text: block, notes, dex, evo, retrieval:last.retrieval };
   };
 
   /**
@@ -299,28 +342,230 @@ export function createRuntime(host) {
     }
   };
 
+  function savedNotes(receipt) {
+    const items = receipt?.summaries;
+    if (receipt?.version !== 1 || !Array.isArray(items) || !items.length ||
+        !items.every(x => typeof x?.text === 'string' && typeof x.id === 'string' && !x.gone &&
+          Array.isArray(x.uids) && x.uids.every(id => typeof id === 'string')) ||
+        new Set(items.map(x => x.id)).size !== items.length) return null;
+    return items;
+  }
+
+  function matchesNotes(receipt, active) {
+    const items = savedNotes(receipt);
+    // 中间删楼会改变楼层号，摘要编号不变。
+    return items?.length === active.length && items.every((x,i) =>
+      x.id === active[i].id && x.text === active[i].text && same(x.uids, active[i].uids));
+  }
+
+  function restoreNotes(s, target) {
+    const items = savedNotes(target.receipt());
+    if (!items) return false;
+    const floor = target.floor;
+    const notes = repairNotes(s);
+    if (notes.summaries.some(n => (!n.gone && n.floor === floor) || items.some(x => x.id === n.id))) return false;
+    notes.summaries.push(...structuredClone(items).map(item => ({...item, floor})));
+    s.floorSigs[floor] = host.getFloorSig(floor);
+    return true;
+  }
+
+  // 只认紧邻的上一楼和原始变量。积压必须同时出现在输入和输出的开头，
+  // 一并保存成功后才清空两个投递口，避免把本轮的同文新摘要误删。
+  function carryNotes(s, config, floor, before, stat) {
+    const nc = config.notes;
+    if (!nc || floor < 1) return null;
+    const origin = floorTarget(host.context, floor - 1);
+    const receipt = origin?.receipt();
+    if (receipt?.version !== 1 || receipt.pending == null) return null;
+    const previous = origin.read();
+    const box = core.getPath(previous, nc.path), current = core.getPath(stat, nc.path);
+    const texts = box?.[nc.summary];
+    if (!Array.isArray(texts) || !texts.length || !Array.isArray(receipt.touched) ||
+        receipt.pending !== stringHash(JSON.stringify(previous)) ||
+        receipt.config !== stringHash(JSON.stringify(config)) ||
+        !same(core.getPath(before,nc.path)?.[nc.summary],texts) ||
+        !same(current?.[nc.summary]?.slice(0,texts.length),texts)) {
+      throw Error('上一楼待交摘要的来源无法核对，已保留原文');
+    }
+    const previousFloor = origin.floor;
+    core.syncManual({store:s,config,stat:previous,floor:previousFloor});
+    s.floorSigs[previousFloor] = host.getFloorSig(previousFloor);
+    insertSummaries({store:s,config,stat:previous,floor:previousFloor,touched:receipt.touched});
+    current[nc.summary].splice(0,texts.length);
+    const summaries = repairNotes(s).summaries.filter(n => n.floor === previousFloor && !n.gone);
+    const batches = Array.isArray(receipt.batches) ? [...receipt.batches] : [];
+    if (receipt.batch) batches.push(receipt.batch);
+    return {origin, previous, saved:{version:1,summaries:structuredClone(summaries),batches}};
+  }
+
+  function publish({target, expected, before, rb, rn, touched, variables}) {
+    const res = guard('存档时出错', () => {
+      const config = host.getConfig();
+      const stat = structuredClone(expected);
+      if (!config || !isObj(stat)) return null;
+      const floor = target ? target.floor : host.getFloor();
+      if (!Number.isInteger(floor) || floor < 0) return null;
+      target?.identify();
+      const prev = before;
+      const s = target ? core.repairStore(host.readStore()) : getStore();
+      const draftCard = target ? repairCardDex(structuredClone(host.readCardDex?.() || {})) : getCard();
+      const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor(floor) : false;
+      // 回复里有 <UpdateVariable>，变量却和更新前一模一样：多半是更新块的格式坏了（比如漏了结束标签），MVU 没有执行，
+      // 这一轮的摘要也就没存下。要在插件自己动变量之前比。只看得出「随正文输出」的情形；用额外模型更新变量时回复里没有这个块。
+      // 思维链里写到的 <UpdateVariable> 不算（§9.24 第一条，标签见 core/repair.mjs）。
+      const reply = !isUser && typeof host.getFloorText === 'function' ? String(host.getFloorText(floor) || '') : '';
+      const stale = inspectUpdate(reply, config.repair && config.repair.thinkTags).armed && JSON.stringify(prev) === JSON.stringify(stat);
+
+      const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
+      const carry = target && carryNotes(s, config, floor, prev, stat);
+      const receipt = target?.receipt();
+      const batch = target && config.notes ? stringHash(JSON.stringify([prev,expected])) : null;
+      // 同一回复可能先有正文更新、再有额外解析。保留前一次已收的摘要及玩家编辑。
+      const prior = target ? s.notes?.summaries?.filter(n => n.floor === floor) || [] : [];
+      const active = prior.filter(n => !n.gone);
+      if (active.length && (!sig || s.floorSigs[floor] !== sig || !matchesNotes(receipt, active))) {
+        throw Error('本楼原摘要与当前回复无法核对，已保留原档');
+      }
+      const repeated = active.length && Array.isArray(receipt?.batches) && receipt.batches.includes(batch);
+      if (repeated) {
+        const box = core.getPath(stat, config.notes.path);
+        if (Array.isArray(box?.[config.notes.summary])) box[config.notes.summary] = [];
+      }
+      const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb, renames: rn });
+      if (prior?.length) repairNotes(s).summaries.push(...prior);
+      // 首楼也要有签名，才能识别只保留开场白的分支。
+      if (target && floor && host.getFloorSig?.(0)) s.floorSigs[0] ||= host.getFloorSig(0);
+      // 这一层第一次出现的对象建具名图鉴（在移出之前看：变量里还是完整的样子）
+      const dx = dexOnUpdate({ store: s, config, stat, floor, card: draftCard });
+
+      if (dx.created.length) host.log('info', `第 ${floor} 层：新建具名图鉴 ${dx.created.map(c => `${c.collection}/${c.key}${c.template ? `（参考 ${c.template}）` : ''}`).join('，')}`);
+      if (dx.restored && dx.restored.length) host.log('info', `第 ${floor} 层重新处理：接回玩家改过的具名图鉴 ${dx.restored.map(c => `${c.collection}/${c.key}`).join('，')}`);
+      core.applyMerges(stat, res.merge);
+      core.applyEvictions(stat, res.evict);
+      // 按需型（§9.25.16）：玩家发消息那一层，用不着的移出变量，上一条回复和这条消息提到的调回
+      const od = isUser && onDemandCols(config).length
+        ? onDemandPass({ store: s, config, stat, floor, ...onDemandText(host.getMessages()) })
+        : null;
+      if (od) {
+        core.applyRestores(stat, od.restore);
+        core.applyEvictions(stat, od.evict);
+        if (od.restored.length || od.evicted.length) host.log('info', `第 ${floor} 层按需型：调回 ${od.restored.join('、') || '无'}；移出 ${od.evicted.join('、') || '无'}`);
+        if (od.skipped.length) host.log('info', `第 ${floor} 层按需型：提到了但没调回 ${od.skipped.join('、')}（同名分不清或超过每轮上限）`);
+      }
+      // 同名检查（第 22c 条）：每轮回复结束、变量更新完后查；撞上的进资料库「待处理」，悬浮球亮红点
+      if (!isUser) {
+        const dp = findDupes({ store: s, config, stat, floor });
+        // 不弹提示（驾驶员 12-12 定：固定入口 + 红点），外壳刷新时亮悬浮球红点、资料库页签和扩展面板写条数
+        if (dp.added.length) host.log('info', `第 ${floor} 层同名检查：${dp.added.map(g => `「${g.name}」${g.members.map(m => m.key).join('、')}`).join('；')}，放进资料库「待处理」`);
+      }
+      const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched, source:expected });
+      // 未了结这一层了结了：等这一层处理完，单独调用一次模型写大总结（§9.28.10）
+      const closed = trackClosures({ store: s, config, before: prev, floor });
+      if (closed.added.length) host.log('info', `第 ${floor} 层：未了结 ${closed.added.map(p => `${p.name}（${p.open}）`).join('、')} 了结了，接下来单独调用一次模型写大总结`);
+      // 直到再次比对成功才替换本候选。写库失败时恢复原引用，摘要继续留在楼层。
+      if (target) {
+        const slot = target.slot();
+        if (!slot || !same(slot.stat_data, expected)) return null;
+        const original = slot.stat_data;
+        const summaries = s.notes?.summaries?.filter(n => n.floor === floor && !n.gone) || [];
+        const batches = Array.isArray(receipt?.batches) ? [...receipt.batches] : [];
+        if (noted.added) batches.push(batch);
+        const saved = summaries.length ? {version:1, summaries:structuredClone(summaries), batches} : null;
+        const previousSlot = carry?.origin.slot();
+        const previousStat = previousSlot?.stat_data;
+        if (carry && !previousSlot) return null;
+        let undoCurrent, undoPrevious;
+        try {
+          if (saved) undoCurrent = target.remember(saved);
+          if (carry) undoPrevious = carry.origin.remember(carry.saved);
+          if (carry) previousSlot.stat_data = carry.previous;
+          slot.stat_data = stat;
+          host.writeStore(s);
+        } catch (error) {
+          undoPrevious?.();
+          undoCurrent?.();
+          slot.stat_data = original;
+          if (carry) previousSlot.stat_data = previousStat;
+          throw error;
+        }
+        store = s;
+        card = draftCard;
+        last.commitState = 'local';
+        last.commit = '本页已更新，保存待核实。';
+      } else {
+        variables.stat_data = stat;
+        host.writeStore(s);
+      }
+
+      if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
+      Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
+
+      if (dx.cardChanged) guard('保存卡图鉴时出错', saveCard);
+      if (res.archived.length || res.evict.length) host.log('info', `第 ${floor} 层：存档 ${res.archived.length} 个，移出 ${res.evict.length} 个`);
+      if (stale) host.log('warn', `第 ${floor} 层的回复里写了变量更新，但变量没有变化`);
+      return { stale, floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, user: isUser };
+    });
+    if (res && res.user) guard('准备存档资料时出错', () => buildPrompt(target ? target.read() : variables.stat_data));
+    if (res && !res.stale) api.writeEvents();
+    return res;
+  }
+
+  function report(kind, job, actual) {
+    const nc = host.getConfig()?.notes;
+    const pending = nc && core.getPath(actual, nc.path)?.[nc.summary]?.length || 0;
+    // 读取仓库、准备副本或提交失败都可能早于 writeStore。只给已核对的楼层留凭据。
+    if (kind === 'failed' && pending && job.target.valid() && same(actual, job.expected)) {
+      guard('保留待交摘要来源时出错', () => job.target.remember({
+        ...job.target.receipt(), version:1, pending:stringHash(JSON.stringify(actual)),
+        config:stringHash(JSON.stringify(job.config)), touched:job.touched,
+        before:stringHash(JSON.stringify(job.before)), batch:stringHash(JSON.stringify([job.before,job.expected]))
+      }));
+    }
+    last.commitState = kind;
+    last.commit = kind === 'failed'
+      ? pending ? '变量已更新，仍有摘要待归档（' + pending + ' 条）。请勿重复行动。' : '变量已更新，归档失败。请核对当前楼。'
+      : same(actual, job.initial) ? '未确认变量写回，未归档。' : '楼层变量与预期不符，未归档。请核对本次行动，勿重复提交。';
+    if (kind === 'failed' || !same(actual, job.initial)) host.notify?.('warning',last.commit);
+    host.log('warn',last.commit);
+  }
+  // 只有独立的纯逻辑调用不带聊天上下文，插件入口始终走核对。
+  const gate = host.context ? commitGate(host, publish, report, setTimer, clearTimer) : null;
+
   return (api = {
     /**
      * 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量。
      * text 是 MVU 这次在处理的那段文字，用来认出是哪一层；MVU 在重跑旧楼层时整个跳过。
      */
     onCommandParsed(variables, commands, text) {
+      gate?.check();
       flushDeleted();
+      if (gate && processing?.target) {
+        interrupted.set(processing.variables, {at:processing, readBack, renames, touched});
+      }
+      touched = [];
       readBack = [];
       renames = [];
       processing = replay ? { floor: replay.floor, old: false, replay: true } : guard('认楼层时出错', () => locateFloor(text));
+      if (processing && gate) processing.variables = variables;
       if (processing && processing.old) { skipOld(processing.floor); return { skipped: true, floor: processing.floor }; }
       return guard('读回存档时出错', () => {
         const config = host.getConfig();
         const stat = isObj(variables) ? variables.stat_data : null;
         if (!config || !isObj(stat)) return null;
+        if (gate && !replay) {
+          const target = floorTarget(host.context);
+          if (!target || !processing) { processing = null; return null; }
+          Object.assign(processing, {target, variables, config:structuredClone(config), initial:target.read()});
+          if (target.slot()?.stat_data === stat) { processing = null; return null; }
+        }
+        const source = gate ? core.repairStore(host.readStore()) : getStore();
         // 先把临时键换成编号，再找要读回的（换完的新编号在变量和仓库里都没有，不会被误当成读回）
-        const ids = assignUids({ config, stat, store: getStore(), commands, floor: processing ? processing.floor : undefined });
+        const ids = assignUids({ config, stat, store: source, commands, floor: processing ? processing.floor : undefined });
         last.assigned = ids.assigned.length;
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
         // 引用校验（第 18 条）：写进去的编号变量里、仓库里都没有的，丢掉那条指令（或那一项）
-        const refs = checkReferences({ config, stat, store: getStore(), commands, created: ids.assigned.map(a => a.uid) });
+        const refs = checkReferences({ config, stat, store: source, commands, created: ids.assigned.map(a => a.uid) });
         last.droppedRefs = refs.dropped.length + refs.pruned.length;
         if (refs.dropped.length) host.log('warn', `这些指令指向不存在的编号，没有执行：${refs.dropped.map(d => `${d.path} = ${d.value}`).join('，')}`);
         if (refs.pruned.length) host.log('warn', `这些地方写了不存在的编号，去掉了这一项：${refs.pruned.map(d => `${d.path} = ${d.value}`).join('，')}`);
@@ -329,7 +574,7 @@ export function createRuntime(host) {
         touched = Array.from(new Set(paths.map(p => core.locate(config, p)).filter(Boolean).map(h => h.key)));
         if (replay) replay.touched = touched;
         if (!paths.length) return { restored: 0, assigned: ids.assigned.length };
-        const ref = core.resolveReferences({ store: getStore(), config, variables: stat, paths });
+        const ref = core.resolveReferences({ store: source, config, variables: stat, paths });
         core.applyRestores(stat, ref.restore);
         readBack = ref.restore.map(r => ({ collection: r.collection, key: r.key }));
         last.restored = ref.restore.length;
@@ -344,74 +589,69 @@ export function createRuntime(host) {
      * 生成前算的那一次看不到这条消息；到这里消息已经在聊天里，变量也是移出以后的样子，提示词还没组装。
      */
     onUpdateEnded(variables, before) {
-      flushDeleted();
-      // 前面「指令解析完」认出 MVU 在重跑旧楼层：不存档，只清空投递口。其余情形认出来的都是最后一层，这里照旧取最后一层
-      const at = processing;
-      processing = null;
-      const rb = readBack;
-      readBack = [];
-      const rn = renames;
-      renames = [];
-      if (at && at.replay) return { skipped: true, replay: true, floor: at.floor };
-      if (at && at.old) {
-        guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
-        return { skipped: true, floor: at.floor };
-      }
-      const res = guard('存档时出错', () => {
-        const config = host.getConfig();
-        const stat = isObj(variables) ? variables.stat_data : null;
-        if (!config || !isObj(stat)) return null;
-        const floor = host.getFloor();
-        if (!Number.isInteger(floor) || floor < 0) return null;
-        const prev = isObj(before) && isObj(before.stat_data) ? before.stat_data : {};
-        const s = getStore();
-        const isUser = typeof host.isUserFloor === 'function' ? !!host.isUserFloor(floor) : false;
-        // 回复里有 <UpdateVariable>，变量却和更新前一模一样：多半是更新块的格式坏了（比如漏了结束标签），MVU 没有执行，
-        // 这一轮的摘要也就没存下。要在插件自己动变量之前比。只看得出「随正文输出」的情形；用额外模型更新变量时回复里没有这个块。
-        // 思维链里写到的 <UpdateVariable> 不算（§9.24 第一条，标签见 core/repair.mjs）。
-        const reply = !isUser && typeof host.getFloorText === 'function' ? String(host.getFloorText(floor) || '') : '';
-        const stale = inspectUpdate(reply, config.repair && config.repair.thinkTags).armed && JSON.stringify(prev) === JSON.stringify(stat);
-        if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
-        const sig = typeof host.getFloorSig === 'function' ? String(host.getFloorSig(floor) || '') : '';
-        const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb, renames: rn });
-        // 这一层第一次出现的对象建具名图鉴（在移出之前看：变量里还是完整的样子）
-        const dx = dexOnUpdate({ store: s, config, stat, floor, card: getCard() });
-        if (dx.cardChanged) saveCard();
-        if (dx.created.length) host.log('info', `第 ${floor} 层：新建具名图鉴 ${dx.created.map(c => `${c.collection}/${c.key}${c.template ? `（参考 ${c.template}）` : ''}`).join('，')}`);
-        if (dx.restored && dx.restored.length) host.log('info', `第 ${floor} 层重新处理：接回玩家改过的具名图鉴 ${dx.restored.map(c => `${c.collection}/${c.key}`).join('，')}`);
-        core.applyMerges(stat, res.merge);
-        core.applyEvictions(stat, res.evict);
-        // 按需型（§9.25.16）：玩家发消息那一层，用不着的移出变量，上一条回复和这条消息提到的调回
-        const od = isUser && onDemandCols(config).length
-          ? onDemandPass({ store: s, config, stat, floor, ...onDemandText(host.getMessages()) })
-          : null;
-        if (od) {
-          core.applyRestores(stat, od.restore);
-          core.applyEvictions(stat, od.evict);
-          if (od.restored.length || od.evicted.length) host.log('info', `第 ${floor} 层按需型：调回 ${od.restored.join('、') || '无'}；移出 ${od.evicted.join('、') || '无'}`);
-          if (od.skipped.length) host.log('info', `第 ${floor} 层按需型：提到了但没调回 ${od.skipped.join('、')}（同名分不清或超过每轮上限）`);
+      return guard('核对变量时出错', () => {
+        flushDeleted();
+        // 前面「指令解析完」认出 MVU 在重跑旧楼层：不存档，只清空投递口。其余情形认出来的都是最后一层，这里照旧取最后一层
+        const previous = interrupted.get(variables);
+        interrupted.delete(variables);
+        const at = previous?.at || processing;
+        if (gate && (!at || (at.variables && at.variables !== variables))) return null;
+        const rb = previous?.readBack || readBack, rn = previous?.renames || renames;
+        const ids = previous?.touched || touched;
+        if (!previous) {
+          processing = null;
+          readBack = []; renames = []; touched = [];
         }
-        // 同名检查（第 22c 条）：每轮回复结束、变量更新完后查；撞上的进资料库「待处理」，悬浮球亮红点
-        if (!isUser) {
-          const dp = findDupes({ store: s, config, stat, floor });
-          // 不弹提示（驾驶员 12-12 定：固定入口 + 红点），外壳刷新时亮悬浮球红点、资料库页签和扩展面板写条数
-          if (dp.added.length) host.log('info', `第 ${floor} 层同名检查：${dp.added.map(g => `「${g.name}」${g.members.map(m => m.key).join('、')}`).join('；')}，放进资料库「待处理」`);
+        if (at && at.replay) return { skipped: true, replay: true, floor: at.floor };
+        if (at && at.old) {
+          guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
+          return { skipped: true, floor: at.floor };
         }
-        const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched });
-        // 未了结这一层了结了：等这一层处理完，单独调用一次模型写大总结（§9.28.10）
-        const closed = trackClosures({ store: s, config, before: prev, floor });
-        if (closed.added.length) host.log('info', `第 ${floor} 层：未了结 ${closed.added.map(p => `${p.name}（${p.open}）`).join('、')} 了结了，接下来单独调用一次模型写大总结`);
-        touched = [];
-        host.writeStore(s);
-        Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
-        if (res.archived.length || res.evict.length) host.log('info', `第 ${floor} 层：存档 ${res.archived.length} 个，移出 ${res.evict.length} 个`);
-        if (stale) host.log('warn', `第 ${floor} 层的回复里写了变量更新，但变量没有变化`);
-        return { stale, floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, user: isUser };
+        const stat = variables?.stat_data;
+        if (!isObj(stat) || !host.getConfig()) return null;
+        const expected = structuredClone(stat);
+        delete expected.$internal; // MVU 本轮显示用的临时数据，写回前会移除
+        const job = {expected, before: structuredClone(before?.stat_data || {}), rb, rn, touched:ids};
+        if (!gate) return publish({...job, variables});
+        if (!at?.target?.valid() || at.variables !== variables) return null;
+        const floor = at.floor;
+        const stale = !host.isUserFloor?.(floor) && same(job.before, expected) &&
+          inspectUpdate(host.getFloorText?.(floor) || '', host.getConfig().repair?.thinkTags).armed;
+        if (stale) staleFloor = floor;
+        if (same(at.initial, expected)) return {floor, stale, skippedWrite:true};
+        last.commitState = 'pending';
+        last.commit = '正在核对楼层变量。';
+        gate.wait({...job, config:at.config, target:at.target, initial:at.initial});
+        return {floor, stale, pending:true};
       });
-      if (res && res.user) guard('准备存档资料时出错', () => buildPrompt(variables.stat_data));
-      if (res && !res.stale) api.writeEvents();
-      return res;
     },
+
+    cancelUpdate() {
+      gate?.reset();
+      interrupted = new WeakMap();
+      processing = null;
+      readBack = []; renames = []; touched = [];
+      last.commitState = '';
+      last.commit = '';
+    },
+    checkUpdate() { return gate?.check(); },
+    // 卡端已回读的独立确认楼。不能再跑一次同楼回退，回退会删除已经收过的摘要。
+    committedFloor() {
+      if (!gate || processing || !host.getConfig()) return null;
+      if (gate.active()) return gate.check();
+      const target = floorTarget(host.context);
+      if (!target || target.floor < 1) return null;
+      const floor = target.floor, expected = target.read(), before = host.context().chat[floor-1];
+      const prev = before?.variables?.[before.swipe_id ?? 0]?.stat_data;
+      if (!expected || !prev) return null;
+      const s = guard('核对确认楼时出错', () => host.readStore());
+      if (!s || s.floorSigs?.[floor] || target.receipt() || s.notes?.summaries?.some(n=>n.floor===floor)) return null;
+      if (!target.identify() || !host.getFloorSig?.(floor)) return null;
+      const job = {target,expected,before:prev,rb:[],rn:[],touched:[],config:host.getConfig()};
+      gate.wait(job);
+      return gate.check();
+    },
+
 
     /**
      * 单独写大总结（§9.28.10）：有等着写的就一件一件发请求，写好的记进仓库。在后台跑、不挡变量更新；同时只跑一份。
@@ -430,7 +670,7 @@ export function createRuntime(host) {
           const s = getStore();
           const p = nextPendingEvent(s);
           if (!p) break;
-          const ask = buildEventRequest({ store: s, config, pending: p, floorText: typeof host.getFloorText === 'function' ? host.getFloorText(p.to) : '' });
+          const ask = buildEventRequest({ store: s, config, pending: p, floorText: host.getStoryText?.(p.to) ?? host.getFloorText?.(p.to) ?? '' });
           host.log('info', `单独写大总结：${p.name}（${p.open}，第 ${p.from}–${p.to} 层）`);
           let reply = '';
           let error = '';
@@ -510,6 +750,8 @@ export function createRuntime(host) {
       return guard('给额外模型重算记事时出错', () => {
         const config = host.getConfig();
         if (!config || !Array.isArray(messages) || !Number.isInteger(n) || n < 1 || typeof host.getVisibleFloors !== 'function') return null;
+        // 限量模式沿用已经计量的整段，避免额外解析临时扩充图鉴或摘要超出预算。
+        if (Object.hasOwn(config,'retrieval')) return null;
         const floors = host.getVisibleFloors();
         if (!Array.isArray(floors)) return null;
         const sent = floors.slice(-n);
@@ -545,6 +787,7 @@ export function createRuntime(host) {
      * 再打开原来那段聊天时，打开时的对齐会把末尾多出来的那段回退掉）。
      */
     onDeletedLater(chatLength, wait = DELETE_SETTLE_MS) {
+      api.cancelUpdate();
       pendingDelete = chatLength;
       if (deleteTimer !== null) clearTimer(deleteTimer);
       deleteTimer = setTimer(() => { deleteTimer = null; flushDeleted(); }, wait);
@@ -555,14 +798,18 @@ export function createRuntime(host) {
 
     /** 删楼之后：chatLength 是删完以后的楼层数。只删了末尾就丢掉那之后的记录；删了中间的就对齐楼层号并记下哪一段没了 */
     onDeleted(chatLength) {
+      api.cancelUpdate();
       dropPendingDelete();
       return guard('回退存档时出错', () => {
         const config = host.getConfig();
         if (!config || !Number.isInteger(chatLength) || chatLength < 0) return null;
-        const s = getStore();
+        const s = gate ? core.repairStore(host.readStore()) : getStore();
         const sigs = typeof host.getChatSigs === 'function' ? host.getChatSigs() : null;
         const r = core.reconcileFloors(s, sigs, chatLength, config);
         host.writeStore(s);
+        store = s;
+        // 末尾撤回可能删掉唯一的补记节点。只在最后一层确有变量时补回。
+        if (chatLength && host.getLatestStat?.()?.floor === chatLength - 1) api.syncManual();
         if (staleFloor >= chatLength) staleFloor = -1;
         if (r.mode === 'middle' && r.deleted.length) {
           host.log('warn', `中间楼层被删除：原来的第 ${r.deleted.join('、')} 层${r.summaries.length ? `，对应摘要 ${r.summaries.join('、')} 已标记` : ''}；之后的楼层号已对齐`);
@@ -577,12 +824,27 @@ export function createRuntime(host) {
 
     /** 换 swipe：这一层要重来，丢掉这一层及之后的记录 */
     onSwiped(floor) {
+      api.cancelUpdate();
       flushDeleted();
       return guard('回退存档时出错', () => {
         if (!host.getConfig() || !Number.isInteger(floor) || floor < 0) return null;
-        const s = getStore();
+        const s = gate ? core.repairStore(host.readStore()) : getStore();
+        const target = gate && floorTarget(host.context);
+        const atFloor = s.notes?.summaries?.filter(n => n.floor === floor) || [];
+        const active = atFloor.filter(n => !n.gone);
+        const copies = host.context?.().chat[floor]?.mvk_archive_notes;
+        if (gate && (target?.floor !== floor || (active.length &&
+            !Object.values(copies || {}).some(copy => matchesNotes(copy, active))))) {
+          last.commitState = 'unverified';
+          last.commit = '切换的不是末楼或原摘要缺少匹配副本。已保留原档，摘要归属待核对，请先备份再检查原回复。';
+          host.notify?.('warning',last.commit);
+          return null;
+        }
         core.rollback(s, floor);
+        if (gate && atFloor.length) repairNotes(s).summaries.push(...atFloor.filter(n => n.gone));
+        if (target?.floor === floor && target.read() && host.getConfig().notes) restoreNotes(s, target);
         host.writeStore(s);
+        store = s;
         if (staleFloor >= floor) staleFloor = -1;
         return { from: floor };
       });
@@ -590,6 +852,8 @@ export function createRuntime(host) {
 
     /** 换了聊天或换了卡：手里的仓库作废，下次用时重新读；提示词里的存档资料撤掉 */
     reload() {
+      api.cancelUpdate();
+      replay = null;
       store = null;
       card = null;
       semantic = null;
@@ -615,25 +879,63 @@ export function createRuntime(host) {
      * 打开了一段聊天（换聊天之后，在 reload 之后调）：马上读一次仓库，仓库比聊天多出来的那段（分支、检查点抄过来的）当场回退掉。
      * 不等到下一次生成才读，这样查看页、控制台一打开看到的就是对齐以后的。自动存档关着时不碰仓库。
      */
-    open() { return guard('读取存档时出错', () => { if (!host.getConfig()) return null; getStore(); api.syncManual(); return aligned; }); },
+    open() {
+      return guard('读取存档时出错', () => {
+        const config = host.getConfig();
+        if (!config) return null;
+        const s = getStore();
+        const target = gate && floorTarget(host.context);
+        if (target && config.notes && policy(host.context()).confirmed !== true) {
+          const actual = target.read(), receipt = target.receipt();
+          if (actual && receipt?.version === 1 && receipt.pending != null) {
+            const before = host.context().chat[target.floor-1];
+            const prev = before?.variables?.[before.swipe_id ?? 0]?.stat_data || {};
+            if (receipt.before === stringHash(JSON.stringify(prev)) &&
+                receipt.pending === stringHash(JSON.stringify(actual)) && Array.isArray(receipt.touched) &&
+                receipt.config === stringHash(JSON.stringify(config))) {
+              const job = {target, expected:actual, before:prev, rb:[], rn:[], touched:receipt.touched, config};
+              gate.wait(job);
+              gate.check();
+              return aligned;
+            }
+            last.commit = '变量已变更，待交摘要的来源待核对。';
+            last.commitState = 'unverified';
+            return aligned;
+          } else if (actual && restoreNotes(s, target)) host.writeStore(s);
+          const count = core.getPath(actual, config.notes.path)?.[config.notes.summary]?.length;
+          if (count) {
+            last.commitState = 'unverified';
+            last.commit = '变量已更新，仍有摘要待归档（' + count + ' 条），来源待核对。';
+            return aligned;
+          }
+        }
+        api.syncManual();
+        return aligned;
+      });
+    },
 
     /**
      * 比对补记（规格书 §9.28.7）：玩家手动改了变量（不经过 MVU 的更新，没有事件），拿最新一层变量和存档比，不一样的记一个「手动」节点。
-     * 外壳在生成前、打开聊天、打开查看页／控制台时调（以后接 UP 的 vars-changed）。MVU 正在处理一轮更新（指令解析完、还没结束）时不比。
+     * 外壳在生成前、打开聊天、外部通知时调。MVU 正在处理一轮更新（指令解析完、还没结束）时不比。
      */
     syncManual() {
+      if (gate?.active()) return gate.check();
+      if (last.commitState === 'unverified') return null;
       return guard('比对补记时出错', () => {
         const config = host.getConfig();
         if (!config || processing || typeof host.getLatestStat !== 'function') return null;
         const now = host.getLatestStat();
         if (!now || !isObj(now.data) || !Number.isInteger(now.floor) || now.floor < 0) return null;
-        const s = getStore();
+        const s = gate ? core.repairStore(host.readStore()) : getStore();
         const r = core.syncManual({ store: s, config, stat: now.data, floor: now.floor });
         if (!r.changed.length) return { changed: [], floor: now.floor };
-        const dx = dexOnUpdate({ store: s, config, stat: now.data, floor: now.floor, card: getCard() });
-        if (dx.cardChanged) saveCard();
+        const draft = gate ? repairCardDex(structuredClone(host.readCardDex?.() || {})) : getCard();
+        const dx = dexOnUpdate({ store: s, config, stat: now.data, floor: now.floor, card: draft });
         host.writeStore(s);
-        host.log('info', `比对补记：第 ${now.floor} 层有 ${r.changed.length} 个对象是手动改的，已记进存档：${r.changed.map(c => `${c.collection}/${c.key}`).join('、')}`);
+        store = s;
+        card = draft;
+        if (dx.cardChanged) saveCard();
+        host.log('info', `比对补记：第 ${now.floor} 层有 ${r.changed.length} 个对象与存档不同，来源未确认。已记录 ${r.changed.map(c => `${c.collection}/${c.key}`).join('、')}`);
         return { changed: r.changed, floor: now.floor };
       });
     },
@@ -653,11 +955,15 @@ export function createRuntime(host) {
         const config = host.getConfig();
         const { statN, lastFloor, lastStat } = args;
         if (!config || !isObj(lastStat) || !Number.isInteger(lastFloor)) return null;
-        const s = getStore();
+        const s = gate ? core.repairStore(host.readStore()) : getStore();
         const summaries = isObj(statN) ? insertSummaries({ store: s, config, stat: statN, floor: r.floor, touched: r.touched }) : 0;
         const m = core.syncManual({ store: s, config, stat: lastStat, floor: lastFloor, reason: 'repair' });
-        if (m.changed.length) { const dx = dexOnUpdate({ store: s, config, stat: lastStat, floor: lastFloor, card: getCard() }); if (dx.cardChanged) saveCard(); }
+        const draft = gate ? repairCardDex(structuredClone(host.readCardDex?.() || {})) : getCard();
+        const dx = m.changed.length && dexOnUpdate({ store: s, config, stat: lastStat, floor: lastFloor, card:draft });
         host.writeStore(s);
+        store = s;
+        card = draft;
+        if (dx.cardChanged) guard('保存卡图鉴时出错',saveCard);
         host.log('info', `补写第 ${r.floor} 层后重演到第 ${lastFloor} 层：补进 ${summaries} 条摘要，${m.changed.length} 个对象记了「补写重演」节点${m.changed.length ? `（${m.changed.map(c => `${c.collection}/${c.key}`).join('、')}）` : ''}`);
         return { summaries, changed: m.changed };
       });
@@ -728,11 +1034,23 @@ export function createRuntime(host) {
     },
     /** 读取口（第 22 条）：给 EJS、世界书用的只读接口，每次调用现取此刻的存档、配置、变量 */
     readApi() {
-      return createReadApi(() => {
+      const read = createReadApi(() => {
         const config = host.getConfig();
-        if (!config) return null;
-        return { store: getStore(), config, variables: host.getStat() || {}, card: getCard() };
+        if (!config) return {config:null};
+        const store = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
+        return store ? { store, config, variables: host.getStat() || {}, card: host.readCardDex?.() || {} } : null;
+      }, () => {
+        // 初次 getStore 可能执行分支对齐并回写。诊断只看当前聊天的副本。
+        const snapshot = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
+        return snapshot ? { store: snapshot, config: host.getConfig() } : null;
       });
+      return Object.freeze({...read, trace(id,edges,limit){
+        try {
+          const store = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
+          if (!store) return {status:'unavailable'};
+          return traceObject({store,config:host.getConfig(),variables:host.getStat()||{},card:host.readCardDex?.()||{}},id,edges,limit);
+        } catch { return {status:'error'}; }
+      }});
     },
     saveCardDex() { return guard('保存图鉴时出错', saveCard); },
 

@@ -65,7 +65,7 @@ export function findMarks(text, m, seen = new Set()) {
 function skipped(node, root) {
   for (let p = node.parentNode; p && p !== root; p = p.parentNode) {
     if (p.nodeType !== 1) continue;
-    if (SKIP_TAGS.has(String(p.tagName).toUpperCase())) return true;
+    if (p.hasAttribute?.("data-simx6") || SKIP_TAGS.has(String(p.tagName).toUpperCase())) return true;
     if (p.classList && (p.classList.contains('mvk-name') || p.classList.contains('mvk-uid'))) return true;
     if (p.isContentEditable) return true;
   }

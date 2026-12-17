@@ -19,6 +19,10 @@ const PRESENCE = [
   [/^(在场|活跃|出场|在队|present|active)$/i, [false]],
   [/^(离场|已离场|冻结|退场|absent|frozen|inactive)$/i, [true]],
 ];
+// 文字状态里表示「这个对象的事完了」的取值（任务失败、人死了、势力解散）
+const END_RE = /^(已?(死亡|阵亡|身亡|失败|结束|完成|结算|放弃|解散|离开|离队|退场|消失|摧毁|毁坏|销毁|失效|过期|取消)|死了|已死)$/;
+// 路径里有这些的，多半是卡的脚本自己维护的（12-13 轮回空间：世界.后台.*），默认不勾
+const SCRIPTISH = /(^|\.)(后台|缓存|统计|内部|cache|internal)(\.|$)/i;
 
 /**
  * 一组值里大多数是对象（至少一个、一半以上），而且这些对象长得像（字段名有一半以上相同）。
@@ -29,7 +33,9 @@ const mostlyObjects = node => {
   const vals = Object.entries(node).filter(([k]) => !skipKey(k)).map(([, v]) => v);
   const objs = vals.filter(isObj);
   if (!vals.length || objs.length < vals.length / 2) return false;
-  if (objs.length < 2) return Object.keys(objs[0]).some(k => !skipKey(k)); // 只有一个、还是空的：看不出
+  // 只有一个对象：要「这一层只有对象」才算一组（{ 苏晓: {...} }）；旁边还有文字、数字的，是一个对象自己的字段（{ 类型: '人物', 情报记录: {...} }），
+  // 不算一组（12-13 实机轮回空间：只有一条情报时，把「情报.黑袍人」当成了一组）
+  if (objs.length < 2) return vals.length === objs.length && Object.keys(objs[0]).some(k => !skipKey(k)); // 只有一个、还是空的：看不出
   const first = new Set(Object.keys(objs[0]).filter(k => !skipKey(k)));
   const rest = objs.slice(1, 6);
   if (!first.size) return false;
@@ -46,19 +52,33 @@ const fieldsOf = items => {
   return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
 };
 
-/** 猜一组对象的名字、别名、归属、在场字段 */
-export function guessFields(items) {
+// 像「人」的一组：这些字段有两个以上。人身上的「归属」是上级、阵营，不是「在谁身上」，不能当归属字段
+// （当了的话主人离场时会把下属一起收走；文档《用存档插件制卡》第三节）。召唤物、物品没有性别、年龄、好感这类字段，照常猜
+const PERSON_FIELDS = new Set(['性别', '年龄', '种族', '好感', '好感度', '性格', '喜爱', '关系类型', '与主角关系']);
+export const PERSON_OWNER_NOTE = '像人物（有性别、年龄、好感这类字段）：人的「归属」是上级、阵营，不是「在谁身上」，没当归属字段';
+
+/** 猜一组对象的名字、别名、归属、在场字段；person = 像人物（这时不猜归属字段）。enums = 结构里写成固定选项的字段（字段名 → 选项） */
+export function guessFields(items, enums = {}) {
   const objs = (Array.isArray(items) ? items : []).filter(isObj);
   const fields = fieldsOf(objs);
   const nameField = fields.find(f => NAME_RE.test(f)) || '';
   const aliasField = fields.find(f => ALIAS_RE.test(f)) || '';
-  const ownerField = fields.find(f => OWNER_RE.test(f)) || '';
+  const person = fields.filter(f => PERSON_FIELDS.has(f)).length >= 2;
+  const ownerField = person ? '' : (fields.find(f => OWNER_RE.test(f)) || '');
   let presence = null;
   for (const [re, absent] of PRESENCE) {
     const f = fields.find(x => re.test(x) && objs.some(o => typeof o[x] === 'boolean'));
     if (f) { presence = { field: f, absentValues: absent }; break; }
   }
-  return { nameField, aliasField, ownerField, presence, fields };
+  // 12-13 第 6 条：没有是／否的在场字段时，看文字字段：取值（变量里见过的、结构里写的选项）里有「死亡、失败、已解散」这类的，算离场
+  if (!presence) {
+    for (const f of fields) {
+      const vals = new Set([...objs.map(o => o[f]).filter(x => typeof x === 'string'), ...(isObj(enums) && Array.isArray(enums[f]) ? enums[f] : [])]);
+      const ends = [...vals].filter(x => END_RE.test(x.trim()));
+      if (ends.length) { presence = { field: f, absentValues: ends }; break; }
+    }
+  }
+  return { nameField, aliasField, ownerField, presence, fields, person };
 }
 
 /**
@@ -67,11 +87,14 @@ export function guessFields(items) {
  * 默认勾上的：不在别的组里面、不是容器、不像记事的那些（就是「对象」上面那一层）。组里面的对象又带一组的（比如每个人的装备），列出来但不勾。
  * @param stat      这段聊天最新的变量（stat_data）
  * @param maxDepth  往下找几层（默认 4）
+ * @param filled    变量里还空着、照卡的结构放了默认样子的路径（core/schema.mjs fillEmptyFromSchema）：数量记 0、不列键例
+ * @param enums     结构里写成固定选项的字段：路径 → { 字段名: 选项 }，认文字离场值用
  * @returns {{ path, label, count, keys: string[], checked: boolean, inside: string, note: string, nameField, aliasField, ownerField, presence, fields }[]}
  */
-export function collectionCandidates(stat, { maxDepth = 4 } = {}) {
+export function collectionCandidates(stat, { maxDepth = 4, filled = [], enums = {} } = {}) {
   const out = [];
   if (!isObj(stat)) return out;
+  const fromSchema = new Set(filled); // 变量里还空着、照卡的结构放了一个默认样子的（core/schema.mjs fillEmptyFromSchema）
   const noteish = new Set(guessNoteFields(stat).map(f => f.path));
   const isGroup = v => isObj(v) && mostlyObjects(v);
   const walk = (node, path, depth, inside) => {
@@ -91,9 +114,14 @@ export function collectionCandidates(stat, { maxDepth = 4 } = {}) {
       const container = kids.filter(([, x]) => isGroup(x)).length > kids.length / 2;
       if (container && !inside) { if (depth < maxDepth) walk(v, p, depth + 1, inside); continue; }
       const items = kids.map(([, x]) => x).filter(isObj);
-      const g = guessFields(items);
-      const note = noteish.has(p) ? '像记事（摘要、总结一类），一般不当对象存' : inside ? `在「${inside}」的对象里面，一般跟着那个对象一起存` : '';
-      out.push({ path: p, label: k, count: items.length, keys: kids.slice(0, 4).map(([kk]) => kk), checked: !inside && !noteish.has(p), inside, note, ...g });
+      const g = guessFields(items, enums[p]);
+      const ownerNote = g.person && items.some(o => Object.keys(o).some(f => OWNER_RE.test(f))) ? PERSON_OWNER_NOTE : '';
+      const note = noteish.has(p) ? '像记事（摘要、总结一类），一般不当对象存' : inside ? `在「${inside}」的对象里面，一般跟着那个对象一起存` : ownerNote;
+      const schemaNote = fromSchema.has(p) ? '变量里还空着，字段是照卡的变量结构取的默认样子；会放一个个人物、物品、任务的就勾上' : '';
+      const scriptNote = SCRIPTISH.test(p) ? '路径像卡的脚本自己维护的（后台、缓存这类），一般不交给插件' : '';
+      out.push({ path: p, label: k, count: fromSchema.has(p) ? 0 : items.length, keys: fromSchema.has(p) ? [] : kids.slice(0, 4).map(([kk]) => kk),
+        checked: !inside && !noteish.has(p) && !fromSchema.has(p) && !scriptNote, inside,
+        note: [schemaNote, scriptNote, note].filter(Boolean).join('；'), fromSchema: fromSchema.has(p), ...g });
       // 组里面每个对象往下看：带的一组（装备、技能……）列出来但不勾；各个对象里同一处的合成一项，路径里的 * 代表对象的键
       if (inside) continue;
       const seen = new Map();
@@ -117,7 +145,7 @@ export function collectionCandidates(stat, { maxDepth = 4 } = {}) {
     }
   };
   walk(stat, '', 0, '');
-  return [...out.filter(c => !c.empty), ...out.filter(c => c.empty)];
+  return [...out.filter(c => !c.empty && !c.fromSchema), ...out.filter(c => c.fromSchema), ...out.filter(c => c.empty)];
 }
 
 /** 集合的编号：路径最后一段，重了就加序号 */

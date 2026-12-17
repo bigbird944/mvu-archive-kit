@@ -7,7 +7,7 @@
 // `_` 开头的字段模型看得到、改不了（MVU 跳过），层级照常选，标一句。
 // 层级存在扩展设置里这张卡的设置（profile.fieldLayers），只影响存档和图鉴，不改 MVU 变量、不改字段名。
 // 这里不碰酒馆：数据和保存都经 deps（index.js）走。所有内容用 textContent 写。
-import { briefFieldsOf, getPath, latestOf } from '../core/core.mjs';
+import { briefFieldsOf, getPath, latestOf, hiddenTop } from '../core/core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 export const LAYERS = Object.freeze({ brief: '简要', full: '完整', hidden: '只写不读' });
@@ -36,7 +36,7 @@ export function fieldRows(col, { stat = null, store = null } = {}) {
     if (snap && isObj(snap.data)) { add(snap.data); sample ||= snap.data; }
   }
   const anchors = [col.nameField, ...(Array.isArray(col.aliasFields) ? col.aliasFields : [])].filter(Boolean);
-  const hidden = new Set(Array.isArray(col.hiddenFields) ? col.hiddenFields : []);
+  const hidden = new Set(hiddenTop(col));
   const merged = {};
   for (const k of seen) merged[k] = true;
   const brief = new Set(briefFieldsOf(col, merged));

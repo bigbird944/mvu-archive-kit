@@ -2,6 +2,8 @@
 // 作用：让用户用自己的 API 调用模型，帮忙为一张卡生成「适配配置」，以及回答使用问题。
 // 本模块不保存密钥、不打印密钥；密钥只在 callChatCompletion 的请求头里使用一次。
 import { normalizeConfig, getPath } from './core.mjs';
+import { guessFields } from './pick.mjs';
+import { SAMPLE_KEY } from './schema.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -12,8 +14,10 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 export function describeShape(value, opts = {}) {
   const maxDepth = opts.maxDepth ?? 6;
   const maxKeys = opts.maxKeys ?? 24;
+  // 12-13 第 4 条：一组对象里拿来当例子的那一个，字段放宽到 groupKeys 个（默认 80）：人物 39 个字段时，是否队友、好感度这些最该挑的排在后面，原来被截掉
+  const groupKeys = opts.groupKeys ?? 80;
   const sample = opts.sampleChars ?? 12;
-  const walk = (v, depth) => {
+  const walk = (v, depth, wide = false) => {
     if (v === null) return 'null';
     if (Array.isArray(v)) return v.length ? [walk(v[0], depth + 1), `…共${v.length}项`] : [];
     if (typeof v === 'string') return v.length > sample ? `文字(${v.length}字):${v.slice(0, sample)}…` : `文字:${v}`;
@@ -21,13 +25,16 @@ export function describeShape(value, opts = {}) {
     const keys = Object.keys(v);
     if (depth >= maxDepth) return `对象(${keys.length}个键)`;
     const objs = keys.filter(k => isObj(v[k]));
-    // 看起来像「以名字或编号做键的一组同类对象」：只展开第一个
+    // 看起来像「以名字或编号做键的一组同类对象」：只展开第一个。只有一个、键是「结构里的默认样子」的：变量里还空着，照卡的结构放的例子
+    const sampled = keys.length === 1 && keys[0] === SAMPLE_KEY && isObj(v[keys[0]]);
+    if (sampled) return { '<一组对象，变量里还空着，下面是卡的结构给一个对象的默认样子>': walk(v[keys[0]], depth + 1, true) };
     if (keys.length >= 2 && objs.length === keys.length && looksAlike(v, keys)) {
-      return { [`<一组对象，共${keys.length}个，键例：${keys.slice(0, 4).join('、')}>`]: walk(v[keys[0]], depth + 1) };
+      return { [`<一组对象，共${keys.length}个，键例：${keys.slice(0, 4).join('、')}>`]: walk(v[keys[0]], depth + 1, true) };
     }
+    const limit = wide ? groupKeys : maxKeys;
     const out = {};
-    for (const k of keys.slice(0, maxKeys)) out[k] = walk(v[k], depth + 1);
-    if (keys.length > maxKeys) out['…'] = `另有${keys.length - maxKeys}个键`;
+    for (const k of keys.slice(0, limit)) out[k] = walk(v[k], depth + 1);
+    if (keys.length > limit) out['…'] = `另有${keys.length - limit}个键`;
     return out;
   };
   return walk(value, 0);
@@ -45,6 +52,8 @@ function looksAlike(obj, keys) {
   return alike >= Math.min(keys.length - 1, 5) / 2;
 }
 
+// 12-13 按轮回空间方案对比第 5 条更新：简要字段改用 briefFields（recallFields 还认）；补「只写不读」「按需」、文字状态当离场值、
+// 人的「归属」不是归属字段、脚本管的路径和主角自己的东西不当集合
 const CONFIG_GUIDE = `适配配置是一个 JSON 对象，告诉插件这张卡的变量库里「对象」放在哪里：
 {
   "name": "卡名",
@@ -55,21 +64,30 @@ const CONFIG_GUIDE = `适配配置是一个 JSON 对象，告诉插件这张卡�
       "label": "给用户看的名字",
       "nameField": "对象里存放名字的字段；对象的键本身就是名字时留空字符串",
       "aliasField": "存放别名的字段；没有就留空字符串",
-      "ownerField": "表示『在谁身上／属于谁』的字段，值是另一个对象的键；没有就留空字符串",
-      "presence": { "field": "表示是否离场的字段", "absentValues": [表示已离场的取值] },
+      "ownerField": "表示『在谁身上』的字段，值是另一个对象的键；没有就留空字符串",
+      "presence": { "field": "表示是否离场的字段", "absentValues": [表示已离场的取值], "exceptField": "", "exceptValues": [true] },
       "keepRounds": 3,
       "matchKey": true,
-      "recallFields": ["召回时要带上的字段名"]
+      "briefFields": ["简要一档带的字段名"],
+      "hiddenFields": ["模型照写、但不放回提示词的字段名"]
     }
   ]
 }
 规则：
 1. 只有「以名字或编号做键、值是同类对象」的那些路径才算集合，例如角色、物品、任务、地点、组织。单个对象（如主角自己、世界状态）和纯数字不算。
-2. presence：只有对象里确实有表示在场／离场／冻结的字段时才填；没有就写 null（这种集合只在对象被删除时存档）。
-   absentValues 写「表示已离场」的取值：字段叫「在场」时通常是 [false]；字段叫「冻结」「已离场」时通常是 [true]。
-3. matchKey：对象的键就是名字（不是编号）时写 true。
-4. recallFields：挑 3～8 个老对象再次出现时最需要知道的字段（给「简要」一档用，完整一档带全部字段）；拿不准就写 null（按字段名找身份、类型、现状、状态这类）。
-5. 路径和字段名必须是结构轮廓里真实出现的，不要编造。`;
+2. 不要当集合的：
+   - 卡的脚本自己维护、模型不该改的路径（名字像「后台」「缓存」「统计」的，或者明显是程序算出来的）；
+   - 主角自己身上的技能、道具、装备（用掉、换掉就删了，不该再被读回来）。
+3. ownerField 只给被持有的东西：物品、技能、装备、载具、召唤物。主人离场时它们跟着一起存档、回来时一起读回。
+   人物、地点、势力里的「归属」「所属」是上级或阵营，不是「在谁身上」，不要填（填了主人离场会把下属一起收走）。
+4. presence：只有对象里确实有表示在场／离场／结束的字段时才填；没有就写 null（这种集合只在对象被删除时存档）。
+   absentValues 写「表示已离场」的取值：字段叫「在场」「活跃」时通常是 [false]；叫「冻结」「已离场」时通常是 [true]；
+   文字状态也可以，比如「状态」字段取「死亡」「失败」「已解散」就算离场，写 ["死亡"] 这样的取值，要写结构轮廓里真的会出现的值。
+   exceptField、exceptValues：另一个字段取这些值时不算离场，比如「不在场但是队友的留着」写 "exceptField": "是否队友", "exceptValues": [true]；用不着就写空字符串。
+5. matchKey：对象的键就是名字（不是编号）时写 true。
+6. briefFields：挑 3～8 个老对象再次出现时最需要知道的字段，比如身份、关系、好感、现状（给「简要」一档用，完整一档带全部字段）；拿不准就写 null（按字段名找身份、类型、现状、状态这类）。
+7. hiddenFields：脚本每轮重算、只给脚本用的字段（比如算好的最终属性）可以列进来；嵌在里面的写 "*.字段名"（各层都去掉）或 "装备.字段名"（照路径）；没有就写 []。
+8. 路径和字段名必须是结构轮廓里真实出现的，不要编造。结构轮廓里写着「另有 N 个键」的，是没展开的字段，不要猜它们的名字。`;
 
 /** 生成「请帮我写适配配置」的对话消息 */
 export function buildAdapterMessages({ cardName = '', statData, notes = '', shapeOptions } = {}) {
@@ -121,8 +139,11 @@ export function validateConfig(raw, statData) {
     if (col.nameField && !has(col.nameField)) errors.push(`「${col.path}」里没有名字字段「${col.nameField}」`);
     if (col.aliasField && !has(col.aliasField)) warnings.push(`「${col.path}」里没有别名字段「${col.aliasField}」`);
     if (col.ownerField && !has(col.ownerField)) warnings.push(`「${col.path}」里没有归属字段「${col.ownerField}」`);
+    else if (col.ownerField && guessFields(objs).person) warnings.push(`「${col.path}」像人物（有性别、年龄、好感这类字段），人的「${col.ownerField}」一般是上级、阵营，不是「在谁身上」；当归属字段的话主人离场会把他一起收走，确认一下`);
     if (col.presence && !has(col.presence.field)) errors.push(`「${col.path}」里没有离场字段「${col.presence.field}」`);
-    for (const f of col.recallFields || []) if (!has(f)) warnings.push(`「${col.path}」里没有召回字段「${f}」`);
+    if (col.presence && col.presence.exceptField && !has(col.presence.exceptField)) warnings.push(`「${col.path}」里没有离场例外字段「${col.presence.exceptField}」`);
+    for (const f of col.briefFields || col.recallFields || []) if (!has(f)) warnings.push(`「${col.path}」里没有简要字段「${f}」`);
+    for (const f of col.hiddenFields || []) if (!f.includes('.') && !has(f)) warnings.push(`「${col.path}」里没有只写不读字段「${f}」`);
     if (!col.presence) warnings.push(`「${col.path}」没有离场字段：只在对象被删除时存档`);
   }
   // 记事的摘要栏（原生卡指定摘要字段时就是原卡的字段，§9.32）：在变量里有、却不是列表的，插件收不了

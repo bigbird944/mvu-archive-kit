@@ -582,7 +582,8 @@ export function effectiveConfig(profile) {
     const l = layers[c.path];
     if (!isObj(l)) continue;
     if (Array.isArray(l.brief)) { c.briefFields = l.brief.filter(f => typeof f === 'string' && f); c.briefSet = true; } // 玩家设过：空的就是简要一个字段都不带，不再按字段名猜
-    if (Array.isArray(l.hidden)) c.hiddenFields = Array.from(new Set(l.hidden.filter(f => typeof f === 'string' && f)));
+    // 控制台只能按最外层的字段设；卡作者写的各层、路径写法（`*.真属性`、`装备.真属性`）玩家改不到，留着
+    if (Array.isArray(l.hidden)) c.hiddenFields = Array.from(new Set([...l.hidden.filter(f => typeof f === 'string' && f), ...(c.hiddenFields || []).filter(f => f.includes('.'))]));
   }
   return cfg;
 }

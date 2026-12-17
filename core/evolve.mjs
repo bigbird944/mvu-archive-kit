@@ -47,7 +47,7 @@ function findCollection(store, config, key) {
   return null;
 }
 
-const REASON_WORDS = { absent: '离场', removed: '被删除', renamed: '改名', manual: '玩家手动改', correct: '校正', repair: '补写中间楼层后重演', overflow: '超出保留数量，移出变量', ondemand: '用不着，移出变量', dupe: '同名处理' };
+const REASON_WORDS = { absent: '离场', removed: '被删除', renamed: '改名', manual: '更新后又被改过（玩家或卡的脚本）', correct: '校正', repair: '补写中间楼层后重演', overflow: '超出保留数量，移出变量', ondemand: '用不着，移出变量', dupe: '同名处理' };
 const show = v => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /** 存档节点 → 一句话：「第 12 层：好感 5→8，位置 码头→酒馆」 */

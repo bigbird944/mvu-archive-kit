@@ -51,6 +51,26 @@ export function repairNotes(store) {
   return store.notes;
 }
 
+// 可选关联。仅解析摘要开头的编号，按本次变量中的真实对象取引用。
+function summaryLinks(config, stat, text, fallback) {
+  const spec = config.summaryLinks;
+  if (!spec || !Array.isArray(spec.fields)) return fallback;
+  const col = config.collections.find(c => !c.inbox && c.id === spec.collection);
+  const key = text.match(/^([a-z]+[0-9]+)\s/u)?.[1];
+  if (!key) return []; // 已要求逐条核对时没有明确编号就不猜来源
+  const row = col && getPath(stat, col.path)?.[key];
+  if (!isObj(row)) return []; // 已要求逐条核对时不能把整轮对象当作这条的来源
+  const ids = new Set([key]);
+  for (const field of spec.fields) {
+    if (!Object.hasOwn(row, field)) continue;
+    for (const id of list(row[field])) {
+      if (/^[a-z]+[0-9]+$/u.test(id) && config.collections.some(c =>
+        !c.inbox && Object.hasOwn(getPath(stat, c.path) || {}, id))) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
 /** 已经合并到第几条摘要 */
 export function mergedCount(store) {
   const n = repairNotes(store);
@@ -65,7 +85,7 @@ export function mergedCount(store) {
  * @param touched   这一轮的更新指令动过的对象编号（外壳从指令里取）
  * @returns {{ added: number, digests: number, events: number }}
  */
-export function collectNotes({ store, config, stat, floor, archived = [], touched = [] }) {
+export function collectNotes({ store, config, stat, floor, archived = [], touched = [], source = stat }) {
   const out = { added: 0, digests: 0, events: 0 };
   const nc = config && config.notes;
   if (!nc || !isObj(stat)) return out;
@@ -78,7 +98,7 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
   for (const text of incoming) {
     const id = summaryId(floor + notes.offset, taken);
     taken.add(id);
-    notes.summaries.push({ id, floor, text, uids });
+    notes.summaries.push({ id, floor, text, uids: summaryLinks(config, source, text, uids) });
     out.added++;
   }
   if (isObj(box) && Array.isArray(box[nc.summary]) && box[nc.summary].length) box[nc.summary] = [];
@@ -123,7 +143,7 @@ export function insertSummaries({ store, config, stat, floor, touched = [] }) {
   const uids = Array.from(new Set(list(touched)));
   let at = notes.summaries.findIndex(s => isObj(s) && s.floor > floor);
   if (at < 0) at = notes.summaries.length;
-  const items = incoming.map(text => { const id = summaryId(floor + notes.offset, taken); taken.add(id); return { id, floor, text, uids }; });
+  const items = incoming.map(text => { const id = summaryId(floor + notes.offset, taken); taken.add(id); return { id, floor, text, uids: summaryLinks(config, stat, text, uids) }; });
   notes.summaries.splice(at, 0, ...items);
   for (const m of notes.marks) if (m.count > at) m.count += items.length;
   box[nc.summary] = [];
@@ -523,7 +543,10 @@ function getPathSafe(store, config, nc) {
   const col = config.collections.find(c => c.id === nc.open);
   if (!col) return 0;
   let n = 0;
-  for (const entry of Object.values(store.objects[col.id] || {})) { const s = last(entry); if (s && s.reason === 'live') n++; }
+  for (const entry of Object.values(store.objects[col.id] || {})) {
+    const s = last(entry);
+    if (s && s.reason === 'live' && !isAbsent(col, s.data)) n++;
+  }
   return n;
 }
 

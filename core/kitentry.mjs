@@ -29,6 +29,8 @@ const SECTION_KEYS = {
   归属字段: ['ownerField'],
   活跃字段: ['presence.field'],
   离场值: ['presence.absentValues'],
+  离场例外字段: ['presence.exceptField'],
+  离场例外值: ['presence.exceptValues'],
   编号前缀: ['uidPrefix'],
   按字段换前缀: ['uidPrefixBy', 'prefixBy'],
   简要字段: ['briefFields'],

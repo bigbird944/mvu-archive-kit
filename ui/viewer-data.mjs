@@ -32,7 +32,7 @@ function summariesOf(store) {
 export const REASON_LABELS = Object.freeze({
   removed: '被删除时存档',
   renamed: '改了名（键换成新名字，见新的那一份）',
-  manual: '玩家手动改的（比对补记）',
+  manual: '比对补记（来源未确认）',
   correct: '校正写入',
   repair: '补写中间楼层后重演写入',
   dupe: '同名处理（合并、改名）',
@@ -56,6 +56,8 @@ export function buildViewModel(input) {
   const objects = isObj(store) && isObj(store.objects) ? store.objects : {};
   const cols = config && Array.isArray(config.collections) ? config.collections : [];
   const labelOf = new Map(cols.map(c => [c.id, c.label || c.id]));
+  const nameFields = new Map(cols.map(c => [c.id, c.nameField]));
+  const previousNames = new Map();
   const order = [...cols.map(c => c.id), ...Object.keys(objects).filter(id => !labelOf.has(id))];
 
   const groups = [];
@@ -70,6 +72,20 @@ export function buildViewModel(input) {
       const last = nodes[nodes.length - 1];
       const now = latestOf(entry);
       const lastData = now && isObj(now.data) ? now.data : {};
+      // 只读取名称字段的完整值和补丁，不为每一层重建整份对象。
+      const field = nameFields.get(id) || '名称';
+      const prior = new Set();
+      for (const node of nodes) {
+        if (isObj(node.full)) prior.add(text(node.full[field]));
+        else if (Array.isArray(node.patch)) for (const op of node.patch) {
+          if (!Array.isArray(op?.p) || op.d) continue;
+          if (!op.p.length) prior.add(text(op.v?.[field]));
+          else if (op.p.length === 1 && op.p[0] === field) prior.add(text(op.v));
+        }
+      }
+      prior.delete('');
+      prior.delete(entry.name);
+      if (prior.size) previousNames.set(`${id}\u0000${key}`, prior);
       items.push({
         id: `${id}\u0000${key}`, // 页面内部用的唯一标识
         dex: DEX_FIELDS.map(f => lastData[f]).find(v => typeof v === 'string' && v) || '', // 它用的图鉴编号（如果有）
@@ -84,6 +100,14 @@ export function buildViewModel(input) {
         // 时间线，新的在前；changed = 这一层改了哪几项（整份的节点为 null）
         snapshots: timelineOf(entry).filter(n => Number.isInteger(n.floor)).map(n => ({ floor: n.floor, reason: n.reason, changed: n.changed })).reverse(),
       });
+    }
+    const names = new Set(), repeated = new Set();
+    for (const item of items) {
+      if (names.has(item.name)) repeated.add(item.name);
+      names.add(item.name);
+    }
+    for (const item of items) {
+      item.listName = repeated.has(item.name) ? `${item.name} · ${item.key}` : item.name;
     }
     items.sort((a, b) => b.floor - a.floor || a.name.localeCompare(b.name, 'zh'));
     if (items.length) groups.push({ id, label: labelOf.get(id) || id, known: labelOf.has(id), items });
@@ -143,7 +167,7 @@ export function buildViewModel(input) {
   for (const g of groups) if (g.id !== SUMMARY_GROUP) for (const it of g.items) offer(it.key, { tab: 'archive', id: it.id, name: it.name }, true);
   for (const d of dexItems) offer(d.id, { tab: 'dex', id: d.id, name: d.name }, true);
   for (const g of groups) if (g.id !== SUMMARY_GROUP) for (const it of g.items) {
-    for (const w of [it.name, ...it.aliases]) offer(w, { tab: 'archive', id: it.id, name: it.name }, false);
+    for (const w of [it.name, ...it.aliases, ...(previousNames.get(it.id) || [])]) offer(w, { tab: 'archive', id: it.id, name: it.name }, false);
   }
   for (const d of dexItems) offer(d.name, { tab: 'dex', id: d.id, name: d.name }, false);
   const links = Object.create(null);
@@ -161,7 +185,7 @@ export function buildViewModel(input) {
   for (const g of groups) if (g.id !== SUMMARY_GROUP) for (const it of g.items) {
     const t = { tab: 'archive', id: it.id, name: it.name, key: it.key, category: g.label, floor: it.floor, aliases: it.aliases, where: it.where || '', reason: it.reason };
     ids.set(it.key, t);
-    for (const w of [it.name, ...it.aliases]) put(w, t);
+    for (const w of [it.name, ...it.aliases, ...(previousNames.get(it.id) || [])]) put(w, t);
   }
   for (const d of dexItems) {
     const t = { tab: 'dex', id: d.id, name: d.name, key: d.id, category: `图鉴 · ${d.category}`, floor: d.floor, aliases: [], where: '', reason: 'dex' };

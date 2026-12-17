@@ -226,9 +226,9 @@ export function mountViewer(container, opts = {}) {
       const sec = el('div', 'mvk-group');
       sec.append(el('h3', 'mvk-group-title', `${g.label} · ${g.items.length}`));
       for (const it of g.items) {
-        sec.append(listButton(it.id, it.name,
+        sec.append(listButton(it.id, it.listName || it.name,
           `第 ${it.floor} 层${it.snapshots.length > 1 ? ` · 记了 ${it.snapshots.length} 次` : ''}`,
-          it.active === true ? '已读回' : ''));
+          it.active === true ? '变量中有记录' : ''));
       }
       listPane.append(sec);
     }
@@ -244,7 +244,7 @@ export function mountViewer(container, opts = {}) {
     if (item.key !== item.name) parts.push(`编号 ${item.key}`);
     if (item.aliases.length) parts.push(`又名 ${item.aliases.join('、')}`);
     h.append(el('p', 'mvk-detail-meta', parts.join(' · ')));
-    if (item.active === true) h.append(el('p', 'mvk-note', '这个对象现在已经回到变量里，下面是它上次离开时的样子，可能和现在不同。'));
+    if (item.active === true) h.append(el('p', 'mvk-note', `当前变量里也有这个编号。下方显示第 ${floor} 层的存档，可能与当前值不同。`));
     detailPane.append(h);
     const chips = el('div', 'mvk-floors');
     chips.setAttribute('role', 'group');
@@ -315,7 +315,8 @@ export function mountViewer(container, opts = {}) {
     detailPane.append(detailBar());
     const h = el('header', 'mvk-detail-head');
     h.append(el('h2', 'mvk-detail-name', `第 ${sel.floor} 层的备份`));
-    h.append(el('p', 'mvk-detail-meta', '当时所有存档对象的最新一份（按编号合并）。这里只能看，恢复功能由插件设置页提供。'));
+    h.append(el('p', 'mvk-detail-meta', '按编号合并的对象快照和已收摘要。备份不包含整段聊天。'));
+    if (data.backupTools) h.append(data.backupTools(sel.floor));
     detailPane.append(h, renderNode(describeValue(getBackupData(data.store, sel.floor)), 0, ctx));
   }
 
@@ -343,7 +344,12 @@ export function mountViewer(container, opts = {}) {
 
   render();
   return {
-    update(next) { data = { ...data, ...next }; render(); },
+    update(next) {
+      const top = detailPane.scrollTop;
+      data = { ...data, ...next };
+      render();
+      detailPane.scrollTop = top;
+    },
     /** 从外面直接打开某个条目：open('char00057') 或 open({ tab: 'dex', id: 'dex00001' }) */
     open(target) {
       const t = typeof target === 'string' ? buildViewModel(data).links[target] : target;

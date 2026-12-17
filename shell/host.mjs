@@ -45,10 +45,21 @@ export function statAt(chat, floor) {
 }
 
 /** 读仓库（副本）。没有就返回空仓库的样子，查看页拿到它会显示「还没有存档」。 */
-export function readStore(chatMetadata) {
+export function readStore(chatMetadata, { strict = false } = {}) {
   const vars = isObj(chatMetadata) && isObj(chatMetadata.variables) ? chatMetadata.variables : {};
   let raw = vars[STORE_KEY];
   if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = null; } }
+  if (strict) {
+    const invalid = () => { throw Error('存档格式无法识别，已停止写入，请核对聊天备份。'); };
+    if (chatMetadata?.variables != null && !isObj(chatMetadata.variables)) invalid();
+    if (Object.hasOwn(vars,STORE_KEY)) {
+      if (!isObj(raw) || !isObj(raw.objects) || Object.values(raw.objects).some(table => !isObj(table))) invalid();
+      if (Object.hasOwn(raw,'version') && ![1,2].includes(raw.version)) {
+        throw Error('当前资料库版本不受支持，已停止写入。');
+      }
+      if (raw.notes != null && (!isObj(raw.notes) || (raw.notes.summaries != null && !Array.isArray(raw.notes.summaries)))) invalid();
+    }
+  }
   return isObj(raw) ? clone(raw) : { version: 2, objects: {}, tracking: {}, backups: [], log: [], dex: {} };
 }
 
@@ -80,7 +91,7 @@ export function cardOf(characters, characterId) {
   return { id: typeof c.avatar === 'string' ? c.avatar : '', card: { name: String(c.name || c.data.name || ''), data: clone(c.data) } };
 }
 
-/** 现在哪些对象还在变量里（只给键名），供查看页标「已读回」。查看页自己不读变量。 */
+/** 只列出当前变量里的键，不推断离场或复归。查看页自己不读变量。 */
 export function activeKeysOf(stat, config) {
   const out = {};
   for (const c of (isObj(config) && Array.isArray(config.collections) ? config.collections : [])) {
@@ -104,4 +115,22 @@ export function describeInspection(inspection) {
   const likely = sum && Array.isArray(sum.findings) ? sum.findings.filter(f => f.confidence === 'high').length : 0;
   if (likely) lines.push(`检查到 ${likely} 处很可能是原卡自带的摘要 / 总结功能。`);
   return lines;
+}
+
+/**
+ * 卡注册给酒馆助手的 MVU 变量结构（12-13 第 1 条：新开聊天时表是空的，勾选、让模型写要照结构取字段）。
+ * MVU 用 registerVariableSchema(…, { type: 'message' }) 把结构交给酒馆助手，酒馆助手存在它自己的状态库「variable_schemas」里。
+ * 酒馆助手没有读的接口，这里从它界面的 Vue 应用找到状态库，只读、不改；拿不到（版本变了、没装）就返回 null，调用方照没有结构处理。
+ * 状态库里的对象被 Vue 包了一层代理，Zod 的内部属性读不了，要取原对象（__v_raw）。
+ */
+export function registeredMvuSchema() {
+  try {
+    const root = document.getElementById('tavern_helper');
+    const app = root && root.__vue_app__;
+    const pinia = app && app.config && app.config.globalProperties && app.config.globalProperties.$pinia;
+    const store = pinia && pinia._s && typeof pinia._s.get === 'function' ? pinia._s.get('variable_schemas') : null;
+    const s = store ? store.message : null;
+    if (!s) return null;
+    return (s && s.__v_raw) || s;
+  } catch { return null; }
 }

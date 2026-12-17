@@ -147,6 +147,14 @@ export function normalizeConfig(raw) {
         const absentValues = c.presence.absentValues === undefined ? [false] : c.presence.absentValues;
         if (!Array.isArray(absentValues) || !absentValues.length) errors.push(`${at}.presence.absentValues 应为非空数组`);
         else presence = { field, absentValues: clone(absentValues) };
+        // 离场例外（12-13 轮回空间第 7 条）：另一个字段取这些值时不算离场（「不在场，但是队友」照样留在变量里）
+        if (presence && c.presence.exceptField !== undefined && c.presence.exceptField !== null && c.presence.exceptField !== '') {
+          const ef = str(c.presence.exceptField, `${at}.presence.exceptField`, true);
+          const ev = c.presence.exceptValues === undefined ? [true] : c.presence.exceptValues;
+          if (!Array.isArray(ev) || !ev.length) errors.push(`${at}.presence.exceptValues 应为非空数组`);
+          else if (ef === field) errors.push(`${at}.presence.exceptField 不能和离场字段是同一个`);
+          else { presence.exceptField = ef; presence.exceptValues = clone(ev); }
+        }
       }
     }
     let recallFields = null;
@@ -639,7 +647,9 @@ export function reconcileFloors(store, sigs, chatLength, config) {
 export function isAbsent(col, item) {
   if (!col.presence || !isObj(item)) return false;
   const v = item[col.presence.field];
-  return col.presence.absentValues.some(a => a === v);
+  if (!col.presence.absentValues.some(a => a === v)) return false;
+  const ef = col.presence.exceptField;
+  return !(ef && col.presence.exceptValues.some(a => a === item[ef]));
 }
 
 function saveSnapshot(store, config, col, key, data, floor, reason) {
@@ -733,6 +743,7 @@ function collectOwned(config, lookup, rootKey, stillHere = () => false) {
  * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean, mirrored: number }}
  */
 export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '', readBack = [], renames = [] }) {
+  const retained = new Set(Array.isArray(config.retainOnAbsence) ? config.retainOnAbsence : []);
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
   const readSet = new Set((Array.isArray(readBack) ? readBack : []).filter(r => r && r.collection && r.key).map(r => `${r.collection}\u0000${r.key}`));
   repairStore(store);
@@ -800,7 +811,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
         }
       }
       if (config.mirror && saveSnapshot(store, config, col, key, item, floor, 'live')) result.mirrored++;
-      if (!isAbsent(col, item)) { delete tracking[key]; continue; }
+      if (retained.has(col.id) || !isAbsent(col, item)) { delete tracking[key]; continue; }
       if (!(key in tracking)) tracking[key] = floor;
       // 一轮 = 用户一层 + 回复一层，所以按「用户发出时」清的时候，缓冲几轮要乘 2
       if (config.sweep === 'user' ? (!isUser || floor - tracking[key] < col.keepRounds * 2) : (floor - tracking[key] < col.keepRounds)) continue;
@@ -822,6 +833,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
         return isObj(items) ? Object.entries(items) : [];
       }, key, stillHere)];
       for (const g of group) {
+        if (retained.has(g.col.id)) continue;
         const id = `${g.col.id}\u0000${g.key}`;
         if (evicted.has(id) || isStub(store, g.col, g.key)) continue;
         evicted.add(id);
@@ -946,7 +958,7 @@ export function syncManual({ store, config, stat, floor, reason = 'manual' }) {
       out.changed.push({ collection: col.id, key, reason: 'removed' });
     }
   }
-  if (out.changed.length) addLog(store, floor, 'info', `比对补记：玩家手动改了 ${out.changed.length} 个对象：` + out.changed.map(x => `${x.collection}/${x.key}`).join('、'));
+  if (out.changed.length) addLog(store, floor, 'info', `比对补记：发现 ${out.changed.length} 个对象与存档不同，来源未确认。` + out.changed.map(x => `${x.collection}/${x.key}`).join('、'));
   return out;
 }
 
@@ -1216,18 +1228,62 @@ export const BRIEF_GUESS = Object.freeze(['身份', '类型', '现状', '状态'
 
 /** 这个对象「简要」一档带哪几个字段：集合写了 briefFields（或旧的 recallFields）用它，没写按 BRIEF_GUESS 找 */
 export function briefFieldsOf(col, data) {
-  const hidden = new Set(col && Array.isArray(col.hiddenFields) ? col.hiddenFields : []);
+  const hidden = new Set(hiddenTop(col));
   if (col && Array.isArray(col.briefFields) && (col.briefFields.length || col.briefSet)) return col.briefFields.filter(f => !hidden.has(f));
   return BRIEF_GUESS.filter(f => isObj(data) && f in data && !hidden.has(f));
 }
 
-/** 去掉不给模型读的字段：`$` 开头的（各层）和这个集合标了「只写不读」的（第一层）。返回新的对象，不改传进来的 */
+/**
+ * 只写不读字段的三种写法（12-13 轮回空间第 10 条加了后两种）：
+ * - `开关`：对象最外层的这个字段；
+ * - `*.真属性`：各层叫这个名字的字段都删（最外层也算）；
+ * - `装备.真属性`：照路径删，某一段写 `*` 表示这一层的每个键（`装备.*.真属性`）。
+ */
+const hiddenList = col => (col && Array.isArray(col.hiddenFields) ? col.hiddenFields : []);
+/** 最外层要藏的字段名（简要字段、面板排除用） */
+export function hiddenTop(col) {
+  return hiddenList(col).map(f => (f.startsWith('*.') && !f.slice(2).includes('.') ? f.slice(2) : f)).filter(f => !f.includes('.'));
+}
+function dropDeep(v, name) {
+  if (Array.isArray(v)) { v.forEach(x => dropDeep(x, name)); return; }
+  if (!isObj(v)) return;
+  delete v[name];
+  for (const x of Object.values(v)) dropDeep(x, name);
+}
+function dropPath(v, segs) {
+  if (!segs.length) return;
+  const [s, ...rest] = segs;
+  const keys = s === '*' ? (isObj(v) ? Object.keys(v) : Array.isArray(v) ? v.map((_, i) => i) : []) : [s];
+  for (const k of keys) {
+    if (v == null || typeof v !== 'object' || !(k in v)) continue;
+    if (!rest.length) { if (Array.isArray(v)) continue; delete v[k]; } else dropPath(v[k], rest);
+  }
+}
+
+/** 去掉不给模型读的字段：`$` 开头的（各层）和这个集合标了「只写不读」的（写法见上）。返回新的对象，不改传进来的 */
 export function stripHidden(col, data) {
   const clean = stripPrivate(clone(data));
-  const hidden = col && Array.isArray(col.hiddenFields) ? col.hiddenFields : [];
-  if (isObj(clean)) for (const f of hidden) delete clean[f];
+  if (!isObj(clean)) return clean;
+  for (const f of hiddenList(col)) {
+    if (!f.includes('.')) delete clean[f];
+    else if (f.startsWith('*.') && !f.slice(2).includes('.')) dropDeep(clean, f.slice(2));
+    else dropPath(clean, f.split('.'));
+  }
   return clean;
 }
+
+/**
+ * 写进提示词前去掉空值（12-13 第 12 条：一个人上千字，大半是空的弹匣、装填）：空字符串、null、空列表、空对象，各层都去，
+ * 去完变空的上一层也去。0 和 false 留着（好感 0、HP 0、在场 否都是有意思的值）。只用在排成文字的那一步，读取口给的数据不动
+ */
+export function compactEmpty(v) {
+  if (Array.isArray(v)) return v.map(compactEmpty).filter(x => !isEmptyValue(x));
+  if (!isObj(v)) return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) { const c = compactEmpty(x); if (!isEmptyValue(c)) out[k] = c; }
+  return out;
+}
+const isEmptyValue = x => x === '' || x === null || x === undefined || (Array.isArray(x) && !x.length) || (isObj(x) && !Object.keys(x).length);
 
 /**
  * 按档位取一个对象要给出去的内容（都去掉 `$` 开头的字段）：
@@ -1259,7 +1315,7 @@ export function formatObjectLine(it, col) {
     const aka = Array.isArray(it.aliases) && it.aliases.length ? `｜又称：${it.aliases.join('、')}` : '';
     return `${titleOf(it)}${aka}${via}｜${it.source === 'variables' ? '当前在变量里' : it.source === 'dex' ? '图鉴' : '已存档'}`;
   }
-  const body = shapeData(col, it.data, tier);
+  const body = compactEmpty(shapeData(col, it.data, tier));
   const empty = tier === 'brief' && isObj(body) && !Object.keys(body).length; // 简要字段一个都没有：不写空的 {}
   return `${titleOf(it)}${via}｜${sourceLabel(it)}${tier === 'brief' ? '（简要）' : ''}${empty ? '' : `：${JSON.stringify(body)}`}`;
 }

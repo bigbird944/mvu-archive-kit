@@ -40,6 +40,7 @@ import * as namesMod from '../ui/chatnames.mjs';
 import * as uidMod from '../core/uid.mjs';
 import * as replayMod from '../core/replay.mjs';
 import * as pickMod from '../core/pick.mjs';
+import * as schemaMod from '../core/schema.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const loadJson = p => JSON.parse(readFileSync(join(here, '..', p), 'utf8'));
@@ -429,6 +430,45 @@ const readFixture = (recall = {}) => {
   return { config, store, variables };
 };
 
+await test('快照诊断区分空库、缺号、上下文异常，旧读取口维持原行为', () => {
+  const f = readFixture();
+  let current = null;
+  const api = readMod.createReadApi(() => current);
+  const status = () => api.diagnose('char00002').status;
+  eq(status(), 'not-ready');
+  current = { config: null };
+  eq(status(), 'unconfigured');
+  current = { ...f, store: core.createStore() };
+  eq(status(), 'empty');
+  eq(api.get('char00001').source, 'variables');
+  current = f;
+  eq(api.diagnose('char00001').status, 'miss');
+  eq(api.diagnose('char00002'), { status: 'hit', collection: '角色', floor: 1 });
+  eq(api.diagnose(' ').status, 'invalid');
+  const broken = readMod.createReadApi(() => { throw Error('模拟异常'); });
+  eq(broken.get('char00002'), null);
+  eq(broken.diagnose('char00002'), { status: 'error' });
+});
+
+await test('快照诊断直接读当前聊天，不触发分支整理或写入', () => {
+  const f = readFixture();
+  let raw = JSON.stringify(f.store), writes = 0;
+  const runtime = rt.createRuntime({
+    getConfig: () => f.config,
+    readSnapshotStore: () => host.readStore({ variables: { [host.STORE_KEY]: raw } }, { strict: true }),
+    readStore: () => { throw Error('不应打开写入流程'); },
+    writeStore: () => { writes++; },
+  });
+  const api = runtime.readApi();
+  eq(api.diagnose('char00002').status, 'hit');
+  raw = '{';
+  eq(api.diagnose('char00002').status, 'error');
+  eq(host.readStore({ variables: { [host.STORE_KEY]: raw } }).objects, {});
+  raw = core.createStore();
+  eq(api.diagnose('char00002').status, 'empty');
+  eq(writes, 0);
+});
+
 await test('读取口：按编号取最新状态，三个档位，去掉 $ 字段', () => {
   const f = readFixture();
   const api = readMod.createReadApi(() => f);
@@ -681,6 +721,38 @@ await test('查看页：只读——冻结的仓库和配置也能整理，且�
   eq(view.buildViewModel({ store: ctx.store, config: ctx.config }).archive.groups[0].items[0].active, null, '外壳没告知时不猜');
 });
 
+await test('读取口：当前名优先，旧名可查，同名不误认，多人编号保留', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '人', path: '人', nameField: '名称' }] }).config;
+  const store = core.createStore();
+  const variables = { 人: {
+    char00001: { 名称: '林夏' }, char00002: { 名称: '林夏' },
+    char00003: { 名称: '丙', 归属: ['林夏'] }, char00004: { 名称: '丁', 归属: ['char00001', 'char00002'] },
+  } };
+  core.syncManual({ store, config, stat: variables, floor: 0 });
+  const api = readMod.createReadApi(() => ({ store, config, variables }));
+  variables.人.char00001.名称 = '夏遥';
+  eq(api.get('char00001').name, '夏遥', '当前名');
+  eq(api.find('夏遥').map(o => o.key), ['char00001'], '新名可查');
+  eq(api.find('林夏').length, 2, '旧名可查');
+  for (const id of ['char00001', 'char00002']) eq(api.children(id).map(o => o.key), ['char00004'], '只有明确列出编号的下级');
+  variables.人.char00003.归属 = ['夏遥'];
+  eq(api.children('char00001').length, 2, '唯一名称仍可用');
+  eq(core.getArchived(store, '人', 'char00001').data.名称, '林夏', '未改历史');
+});
+
+await test('查看页：同名列表带编号，首次比对不推断操作者', () => {
+  const config = core.normalizeConfig({ collections: [{ id: '角色', path: '角色', nameField: '名称' }] }).config;
+  const store = core.createStore();
+  const stat = { 角色: { char00001: { 名称: '林夏' }, char00002: { 名称: '林夏' }, char00003: { 名称: '周明' } } };
+  core.syncManual({ store, config, stat, floor: 0 });
+  ok(store.log.at(-1).message.includes('来源未确认'), '未确认来源');
+  ok(view.REASON_LABELS.manual.includes('来源未确认'), '旧原因码兼容');
+  const vm = view.buildViewModel({ store: deepFreeze(store), config, activeKeys: { 角色: Object.keys(stat.角色) } });
+  const items = vm.archive.groups[0].items;
+  eq(items.map(it => it.listName).sort(), ['周明', '林夏 · char00001', '林夏 · char00002'], '仅重名的加编号');
+  eq(view.filterItems(items, 'char00001').map(it => [it.name, it.active]), [['林夏', true]], '仍按原编号查找');
+});
+
 await test('查看页：坏数据、空数据不报错', () => {
   for (const bad of [undefined, null, {}, { store: null }, { store: { objects: { 实体: { a: null, b: { snapshots: 'x' } } }, backups: 'x', dex: [] } }]) {
     const vm = view.buildViewModel(bad);
@@ -925,6 +997,26 @@ await test('补字段建议：只列出缺什么，不改任何东西', () => {
   const tips = kit.suggestFieldFill(cfg);
   eq(tips.map(t => [t.collection, t.missing.map(m => m.role)]), [['人', ['aliasField', 'ownerField', 'presence']]], '齐全的集合不出现');
   eq([cfg.fillFields, cfg.summary.mode], [false, ''], '补字段默认关闭；摘要处理方式默认未决定');
+});
+
+await test('查看页：旧档、改名补丁和现名同名时仅按编号直接跳转', () => {
+  const store = { objects: { 人: {
+    char00001: { name: '林夏', snapshots: [{ floor: 1, data: { 名: '林夏' } }] },
+    char00002: { name: '夏遥', nodes: [
+      { floor: 1, full: { 名: '林夏' } },
+      { floor: 2, patch: [{ p: ['名'], v: '小夏' }] },
+      { floor: 3, patch: [{ p: ['名'], v: '夏遥' }] },
+    ] },
+    char00003: { name: '小周', snapshots: [{ floor: 0, data: { 名: '小夏' } }, { floor: 2, data: { 名: '小周' } }] },
+  } } };
+  const config = { collections: [{ id: '人', nameField: '名' }] };
+  const vm = view.buildViewModel({ store: deepFreeze(store), config });
+  for (const word of ['林夏', '小夏']) {
+    ok(!(word in vm.links), '冲突旧名不可直跳');
+    eq(vm.names.get(word).length, 2, '正文候选保留双方');
+  }
+  eq(vm.links['夏遥'].id, vm.links.char00002.id, '现名仍能跳转');
+  eq(vm.links.char00001.name, '林夏', '原编号指向学徒');
 });
 
 await test('查看页：跳转表——编号能跳，重名的名字不能跳', () => {
@@ -1423,7 +1515,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     async getCharacters() { context.characters = Object.entries(tavern.cards).map(([avatar, c]) => ({ name: c.data.name, avatar, data: c.data })); context.reloaded = (context.reloaded || 0) + 1; },
     async updateWorldInfoList() { context.worldsReloaded = true; },
     chat: [{ mes: '开场', swipe_id: 0, variables: [{ stat_data: mustInit() }] }],
-    chatMetadata: {}, getRequestHeaders: () => ({}), async unshallowCharacter() {},
+    getCurrentChatId: () => 'offline', chatMetadata: {}, getRequestHeaders: () => ({}), async unshallowCharacter() {},
     metaSaved: 0, saveMetadataDebounced() { context.metaSaved++; }, prompts: {}, setExtensionPrompt(key, text, position, depth) { context.prompts[key] = { text, position, depth }; },
   };
   const tavern = fakeTavern({ cards: { '无变量卡.png': { name: '无变量卡', data: withPreset.data }, '原卡.png': plainCard() } });
@@ -1474,7 +1566,10 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const texts = () => [...all(con), ...all(pg)].map(n => String(n.textContent)).filter(Boolean);
     const checkOf = text => all(pg).find(n => n.tag === 'label' && n.children.some(c => String(c.textContent).startsWith(text))).children[0];
     ok(texts().includes('「无变量卡」') && texts().some(t => t.includes('自带的预设「必装（测试中）」')), '显示当前角色卡和检查结果（预设用给人看的名字，和安装下拉框一致）');
-    ok(texts().some(t => t.includes('当前版本 0.9.0') && t.includes('没法检查更新')), '不在扩展目录里时，如实说没法检查更新，并显示版本号');
+    // 假页面没有扩展版本服务。认得目录时会发起查询并收到 404，普通目录则不会查询。
+    const inExtensions = /\/scripts\/extensions\/third-party\/[^/]+\/test\/run\.mjs$/.test(import.meta.url);
+    const updateHint = inExtensions ? '检查更新失败' : '没法检查更新';
+    ok(texts().some(t => t.includes('当前版本 0.9.0') && t.includes(updateHint)), `模拟页面应显示版本号和「${updateHint}」`);
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     let wand = find(`${host.EXTENSION_ID}-wand`);
@@ -1549,7 +1644,11 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     const emit = (name, ...args) => { for (const f of handlers[name] || []) f(...args); };
     const stat0 = { ...JSON.parse(oldPreset('简易').initVar), 角色: { 老周: { 身份: '守卫', 好感: 5, 在场: true } } };
     const gone = { stat_data: { ...clone(stat0), 角色: {} } };
+    emit(host.MVU_COMMAND_PARSED, gone, [], '回复');
     emit(host.MVU_UPDATE_ENDED, gone, { stat_data: clone(stat0) });
+    ok(!context.chatMetadata.variables?.[host.STORE_KEY], '预览时没有写入仓库');
+    context.chat.at(-1).variables[0] = clone(gone);
+    await settle();
     const saved0 = context.chatMetadata.variables[host.STORE_KEY];
     ok(saved0 && core.getArchived(saved0, '角色', '老周').data.好感 === 5 && context.metaSaved > 0, '收到「变量更新结束」：被删掉的角色存进了聊天变量里的仓库，并让酒馆保存');
     context.chat.push({ mes: '北门又见到了老周。', is_user: true });
@@ -1569,7 +1668,13 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     // 回复里写了变量更新、变量却没变：弹一条提醒，控制台也写着
     context.chat.push({ mes: '正文。\n<UpdateVariable>\n<JSONPatch>\n[]\n</JSONPatch>\n</UpdateVariable>', is_user: false });
     const staleAt = context.chat.length - 1;
-    emit(host.MVU_UPDATE_ENDED, { stat_data: clone(stat0) }, { stat_data: clone(stat0) });
+    {
+      const vars = {stat_data: clone(stat0)};
+      emit(host.MVU_COMMAND_PARSED, vars, [], context.chat.at(-1).mes);
+      emit(host.MVU_UPDATE_ENDED, vars, { stat_data: clone(stat0) });
+      context.chat.at(-1).variables = [clone(vars)];
+      await settle();
+    }
     ok(toasts.some(t => t.startsWith(`注意：第 ${staleAt} 层的回复里写了变量更新，但变量没有变化`)), '回复里写了变量更新、变量却没变：弹出提醒');
     toasts.splice(toasts.findIndex(t => t.startsWith('注意：') && t.includes('但变量没有变化')), 1);
     context.chat.pop();
@@ -1577,7 +1682,13 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(texts().some(t => t.startsWith('最近一次（第') && t.includes('移出 0 个') && t.includes('记事：摘要 0 条') && t.includes(`注意：第 ${staleAt} 层的回复里写了变量更新`)), '控制台显示最近一次干了什么、记事各有多少条，以及那条提醒');
     // 更新块没写完（漏了 </JSONPatch>）：不弹上面那条，回复写完后由补写那边提醒（自动补写默认关，不调模型）
     context.chat.push({ mes: '正文。\n<UpdateVariable>\n<JSONPatch>\n[]\n</UpdateVariable>', is_user: false, swipe_id: 0 });
-    emit(host.MVU_UPDATE_ENDED, { stat_data: clone(stat0) }, { stat_data: clone(stat0) });
+    {
+      const vars = {stat_data: clone(stat0)};
+      emit(host.MVU_COMMAND_PARSED, vars, [], context.chat.at(-1).mes);
+      emit(host.MVU_UPDATE_ENDED, vars, { stat_data: clone(stat0) });
+      context.chat.at(-1).variables = [clone(vars)];
+      await settle();
+    }
     ok(!toasts.some(t => t.includes('但变量没有变化')), '更新块没写完：不弹「变量没有变化」');
     for (const f of handlers.message_received) f(context.chat.length - 1, 'normal');
     await new Promise(r => setTimeout(r, 2100));
@@ -3065,6 +3176,11 @@ await test('补写（外壳）：关着只提醒一次；开着补写、替换�
   eq((await s.r.check({ manual: true })).result, 'changed', '补写期间这一层被改了：结果不用');
   s = make({ apply: false });
   eq([(await s.r.check({ manual: true })).result, s.written.length], ['apply-failed', 0], 'MVU 没能更新变量：原文不动');
+  s = make({ apply: { pending: true } });
+  eq([(await s.r.check({ manual: true })).result, s.written.length], ['pending', 1], '变量已写，归档待核，不重复补写');
+  ok(s.notes.at(-1).startsWith('warning:'), '归档未核实不报成功');
+  s = make({ apply: { unverified: true } });
+  eq([(await s.r.check({ manual: true })).result, s.written.length], ['changed', 0], '不能核实原楼时不覆盖正文');
 
   s = make({ chat: [{ is_user: true, mes: BROKEN }] });
   eq([(await s.r.check()), (await s.r.check({ manual: true })).result], [null, 'not-reply'], '最后一层是用户消息：不管');
@@ -5328,8 +5444,111 @@ await test('第 15 条：勾选保存对象——按样子找「一组同类对�
   eq(ai.validateConfig(cfg, stat).ok, true, '生成的配置按这份变量核对得过');
   eq(pickMod.collectionCandidates(null), [], '没有变量');
   eq(pickMod.collectionCandidates({ 仓库: {}, 角色: { 甲: { 名称: '甲' } }, 主角: { 背包: {} } }).map(x => [x.path, x.checked, !!x.empty]), [['角色', true, false], ['仓库', false, true], ['主角.背包', false, true]], '开场时还空着的：列在后面、不勾（看不出放的是什么）');
+  // 12-13 实机轮回空间（方案对比第 2、3 条）
+  const lh = pickMod.collectionCandidates({
+    情报: { 黑袍人: { 类型: '人物', 情报记录: { 遗忘之墟目击: { 原文: '黑袍人在遗忘之墟出现', 可信度: '传闻' } } } },
+    关系列表: { 苏晓: { 在场: true, 种族: '人类', 性别: '女', 年龄: 22, 好感度: 4, 归属: '守护者', HP: 40 } },
+    附属单位: { 骨犬: { 类型: '召唤物', 归属: '苏晓', HP: 10, 外貌: '' } },
+  });
+  ok(lh.some(x => x.path === '情报' && x.checked) && !lh.some(x => x.path === '情报.黑袍人'), '只有一条情报：认成「情报」这一组，不把「情报.黑袍人」（有文字字段的单个对象）当成一组');
+  const lhRel = lh.find(x => x.path === '关系列表');
+  eq([lhRel.ownerField, lhRel.person, lhRel.note, lhRel.presence], ['', true, pickMod.PERSON_OWNER_NOTE, { field: '在场', absentValues: [false] }], '像人物（种族、性别、年龄、好感）：「归属」不当归属字段，写明原因；在场照常猜');
+  eq([lh.find(x => x.path === '附属单位').ownerField, lh.find(x => x.path === '附属单位').person], ['归属', false], '召唤物没有性别、年龄这类字段：归属照常当归属字段');
+  eq(pickMod.guessFields([{ 名称: '剑', 归属: '主角' }]).ownerField, '归属', '物品照常猜归属');
+  const guide = ai.buildAdapterMessages({ cardName: '卡', statData: {} })[0].content;
+  ok(/"briefFields"/.test(guide) && /"hiddenFields"/.test(guide) && !/"recallFields"/.test(guide), '让模型写：提示词用简要字段 briefFields、只写不读 hiddenFields（不再教旧的 recallFields）');
+  ok(/上级或阵营/.test(guide) && /脚本自己维护/.test(guide) && /主角自己身上/.test(guide) && /"死亡"/.test(guide), '提示词提醒：人的归属不是归属字段；脚本管的路径、主角自己的东西不当集合；文字状态可以当离场值');
+  const lhStat = { 关系列表: { 苏晓: { 在场: true, 种族: '人类', 性别: '女', 年龄: 22, 归属: '守护者' } } };
+  ok(ai.validateConfig({ collections: [{ path: '关系列表', ownerField: '归属', briefFields: ['年龄', '不存在'] }] }, lhStat).warnings.some(w => w.includes('像人物')), '核对：人物填了归属字段要提醒');
+  ok(ai.validateConfig({ collections: [{ path: '关系列表', briefFields: ['年龄', '不存在'] }] }, lhStat).warnings.some(w => w.includes('简要字段「不存在」')), '核对：简要字段按 briefFields 查');
 });
 
+await test('12-13 轮回空间第 10、12 条：只写不读能写各层（*.字段）、照路径（装备.*.字段）；排成提示词时不写空值，0 和 false 留着', () => {
+  const col = core.normalizeConfig({ collections: [{ id: '人', path: '人', hiddenFields: ['开关', '*.真属性', '装备.*.备注'], briefFields: ['身份', '真属性'] }] }).config.collections[0];
+  const data = { 身份: '佣兵', 开关: 1, 真属性: { a: 1 }, 血统: { 龙: { 名: '龙血', 真属性: { b: 1 } } }, 装备: { 剑: { 备注: '内部', 攻: 3 }, 列: [{ 真属性: 1, n: 2 }] }, 空: '', 列表: [], 零: 0, 否: false, 嵌: { a: '', b: {} } };
+  const s = core.stripHidden(col, data);
+  eq(s, { 身份: '佣兵', 血统: { 龙: { 名: '龙血' } }, 装备: { 剑: { 攻: 3 }, 列: [{ n: 2 }] }, 空: '', 列表: [], 零: 0, 否: false, 嵌: { a: '', b: {} } }, '各层的真属性、照路径的装备备注都去掉');
+  eq(data.血统.龙.真属性, { b: 1 }, '原数据不动');
+  eq(core.compactEmpty(s), { 身份: '佣兵', 血统: { 龙: { 名: '龙血' } }, 装备: { 剑: { 攻: 3 }, 列: [{ n: 2 }] }, 零: 0, 否: false }, '空字符串、空列表、空对象（去完变空的上一层也算）去掉；0、false 留着');
+  eq(core.hiddenTop(col), ['开关', '真属性'], '最外层要藏的：开关、各层写法里的真属性');
+  eq(core.briefFieldsOf(col, data), ['身份'], '简要字段也不带各层藏着的');
+  const line = core.formatObjectLine({ name: '苏晓', key: '苏晓', source: 'archive', floor: 3, data, tier: 'full' }, col);
+  ok(!line.includes('"空"') && !line.includes('真属性') && line.includes('"零":0') && line.includes('"否":false'), '<存档资料> 那一行：没有空值和真属性，0 和 false 在');
+  eq(readMod.view({ config: { collections: [col] } }, { collection: '人', key: '苏晓', name: '苏晓', aliases: [], source: 'archive', floor: 3, data }, 'full').data.空, '', '读取口给的数据不去空值（卡的脚本可能要读）');
+  const all = set.repairProfiles({});
+  set.setFieldLayer(all, 'a.png', '人', { hidden: ['开关'] }, { base: { collections: [{ id: '人', path: '人', hiddenFields: ['*.真属性'] }] }, now: 'n' });
+  eq(set.effectiveConfig(set.getProfile(all, 'a.png')).collections[0].hiddenFields, ['开关', '*.真属性'], '玩家在控制台设了只写不读：卡作者的各层写法留着（控制台改不到它）');
+  const k = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit] x', JSON.stringify({ 人: { 只写不读字段: ['*.真属性'] } }))], parse: kitParse });
+  eq(k.config.collections[0].hiddenFields, ['*.真属性'], '作者参数里能写各层');
+  eq(ai.validateConfig({ collections: [{ path: '人', hiddenFields: ['*.真属性'] }] }, { 人: { 甲: { 身份: 'x' } } }).warnings.some(w => w.includes('只写不读')), false, '核对：各层、路径写法不按最外层字段查');
+});
+
+await test('12-13 轮回空间第 7 条：离场例外——另一个字段取某值时不算离场（不在场的队友留着）；作者参数能写；写错报错', () => {
+  const r = core.normalizeConfig({ collections: [{ id: '人', path: '人', presence: { field: '在场', absentValues: [false], exceptField: '是否队友' } }] });
+  const col = r.config.collections[0];
+  eq([r.errors, col.presence], [[], { field: '在场', absentValues: [false], exceptField: '是否队友', exceptValues: [true] }], '例外值不写时是 [true]');
+  eq([core.isAbsent(col, { 在场: false, 是否队友: true }), core.isAbsent(col, { 在场: false, 是否队友: false }), core.isAbsent(col, { 在场: false }), core.isAbsent(col, { 在场: true, 是否队友: false })], [false, true, true, false], '不在场的队友不算离场；不在场的非队友算');
+  eq(core.normalizeConfig({ collections: [{ id: '人', path: '人', presence: { field: '在场', exceptField: '在场' } }] }).errors.length, 1, '例外字段和离场字段是同一个：报错');
+  eq(core.normalizeConfig({ collections: [{ id: '人', path: '人', presence: { field: '在场', exceptField: '队友', exceptValues: [] } }] }).errors.length, 1, '例外值空列表：报错');
+  eq(core.normalizeConfig({ collections: [{ id: '人', path: '人', presence: { field: '在场', exceptField: '' } }] }).config.collections[0].presence, { field: '在场', absentValues: [false] }, '例外字段写空字符串：当没写');
+  const k = kitMod.parseKitEntries({ entries: [kitE('[mvu_kit] x', JSON.stringify({ 人: { 活跃字段: '在场', 离场例外字段: '是否队友', 离场例外值: [true] } }))], parse: kitParse });
+  eq([k.errors, k.config.collections[0].presence.exceptField], [[], '是否队友'], '作者参数「离场例外字段」「离场例外值」能读');
+  ok(/exceptField/.test(ai.buildAdapterMessages({ statData: {} })[0].content), '让模型写的提示词讲了离场例外');
+  ok(ai.validateConfig({ collections: [{ path: '人', presence: { field: '在场', absentValues: [false], exceptField: '队友' } }] }, { 人: { 甲: { 在场: true } } }).warnings.some(w => w.includes('离场例外字段「队友」')), '核对：例外字段变量里没有要提醒');
+});
+
+await test('12-13 轮回空间第 6 条：勾选认文字状态当离场值（失败、死亡、已解散）；是／否的在场字段优先', () => {
+  eq(pickMod.guessFields([{ 名称: '甲', 状态: '进行中' }, { 名称: '乙', 状态: '失败' }]).presence, { field: '状态', absentValues: ['失败'] }, '变量里见过「失败」');
+  eq(pickMod.guessFields([{ 名称: '甲', 状态: '进行中' }], { 状态: ['进行中', '可交付', '可结算', '失败'] }).presence, { field: '状态', absentValues: ['失败'] }, '结构里写的选项有「失败」（可结算、可交付不算）');
+  eq(pickMod.guessFields([{ 名称: '甲', 状态: '已解散' }, { 名称: '乙', 状态: '死亡' }]).presence, { field: '状态', absentValues: ['已解散', '死亡'] }, '几个都列上');
+  eq(pickMod.guessFields([{ 在场: true, 状态: '死亡' }]).presence, { field: '在场', absentValues: [false] }, '有是／否的在场字段：用它');
+  eq(pickMod.guessFields([{ 状态: '正常', 描述: '完成度很高' }]).presence, null, '只是文字里带这几个字的不算');
+});
+
+await test('12-13 轮回空间第 4 条：让模型写的轮廓——一组对象里当例子的那个字段全展开，别处照旧 24 个', () => {
+  const wide = Object.fromEntries(Array.from({ length: 39 }, (_, i) => [`字段${i}`, i]));
+  const shape = ai.describeShape({ 人: { 甲: wide, 乙: wide }, 杂: wide });
+  const first = Object.values(shape.人)[0];
+  eq([Object.keys(first).length, '…' in first, Object.keys(shape.杂).length, shape.杂['…']], [39, false, 25, '另有15个键'], '例子对象 39 个字段都在；不是一组的照旧截到 24 个');
+});
+
+await test('12-13 轮回空间第 1 条：新开聊天表是空的——照卡注册的变量结构取一个对象的默认样子，给勾选、让模型写、核对用', () => {
+  if (!zodLib) { ok(true, '本机没有 Zod：跳过'); return; }
+  const z = zodLib;
+  const Person = z.object({ 在场: z.boolean().default(false), 种族: z.string().default(''), 性别: z.string().default(''), 年龄: z.number().default(0), 好感度: z.number().default(0), 归属: z.string().default('') });
+  const Task = z.object({ 目标: z.string().default(''), 状态: z.enum(['进行中', '可交付', '可结算', '失败']).default('进行中') });
+  const schema = z.object({ stat_data: z.object({
+    关系列表: z.record(z.string(), Person).default({}),
+    任务: z.object({ 列表: z.record(z.string(), Task).default({}), 数: z.number().default(0) }).default({}),
+    标签: z.record(z.string(), z.string()).default({}),
+    角色: z.preprocess(v => v, z.object({ 名字: z.string().default('') })),
+  }) });
+  const samples = schemaMod.recordSamples(schema);
+  eq([...samples.keys()], ['关系列表', '任务.列表'], '只认值是对象的组（标签是文字，不算）');
+  eq(samples.get('任务.列表'), { sample: { 目标: '', 状态: '进行中' }, enums: { 状态: ['进行中', '可交付', '可结算', '失败'] } }, '默认样子、固定选项');
+  const stat = { 关系列表: {}, 任务: { 列表: { 送信: { 目标: '送信', 状态: '进行中' } }, 数: 1 }, 标签: {}, 角色: { 名字: '主角' } };
+  const f = schemaMod.fillEmptyFromSchema(stat, samples);
+  eq([f.filled, Object.keys(f.stat.关系列表), stat.关系列表], [['关系列表'], [schemaMod.SAMPLE_KEY], {}], '只填空着的，有对象的用真的；原变量不动');
+  const c = pickMod.collectionCandidates(f.stat, { filled: f.filled, enums: f.enums });
+  const rel = c.find(x => x.path === '关系列表');
+  eq([rel.checked, rel.fromSchema, rel.count, rel.keys, rel.presence, rel.person, rel.ownerField], [false, true, 0, [], { field: '在场', absentValues: [false] }, true, ''], '空着的关系列表列出来（默认不勾，结构里的组很多）、猜得出在场；像人物，不猜归属');
+  eq(c.map(x => x.path).indexOf('关系列表') > c.map(x => x.path).indexOf('任务.列表'), true, '变量里有对象的排在照结构取的前面');
+  eq(pickMod.collectionCandidates({ 世界: { 后台: { 人物: { 甲: { 名称: '甲' } } } } })[0].checked, false, '路径里有「后台」：默认不勾');
+  ok(/默认样子/.test(rel.note), '勾选里写明字段是照结构取的');
+  eq(c.find(x => x.path === '任务.列表').presence, { field: '状态', absentValues: ['失败'] }, '任务：结构里的选项「失败」当离场值');
+  const cfg = pickMod.buildPickedConfig({ picked: [rel] });
+  eq(cfg.collections[0].matchKey, true, '没有键例：按名字当键');
+  ok(JSON.stringify(ai.describeShape(f.stat)).includes('变量里还空着'), '让模型写：轮廓里标明是结构给的默认样子');
+  eq(ai.validateConfig({ collections: [{ path: '关系列表', presence: { field: '在场', absentValues: [false] }, briefFields: ['种族'] }] }, f.stat).warnings.some(w => w.includes('目前是空的')), false, '核对：字段按默认样子查得到');
+  eq(schemaMod.recordSamples(null).size, 0, '没有结构');
+  eq(schemaMod.recordSamples({ 乱: 1 }).size, 0, '不认识的东西：空的，不报错');
+  eq(schemaMod.fillEmptyFromSchema(stat, null).filled, [], '没有结构：原样');
+  // Zod 4 的写法（酒馆里的）：_zod.def.type。拿假的对象试走法
+  const v4 = (def, extra = {}) => ({ _zod: { def }, ...extra });
+  const item = v4({ type: 'object', shape: { 在场: v4({ type: 'boolean' }) } }, { safeParse: () => ({ success: true, data: { 在场: false } }) });
+  const root4 = v4({ type: 'object', shape: { stat_data: v4({ type: 'object', shape: { 人: v4({ type: 'prefault', innerType: v4({ type: 'record', valueType: item }) }) } }) } });
+  eq([...schemaMod.recordSamples(root4).entries()], [['人', { sample: { 在场: false }, enums: {} }]], 'Zod 4 的 _zod.def 也认（prefault 外壳剥掉）');
+});
 await test('第 15 条：指定摘要字段——列文字列表、像摘要的排前面；记事只有摘要一栏；②存配置时留着；最外层的字段也能收', () => {
   const stat = { 标签: ['x'], 系统: { 近期事件: ['a'], 日志: [], 数: 1 }, 角色: { 甲: { 经历: ['y'] } } };
   eq(pickMod.summaryFieldCandidates(stat).map(x => [x.path, x.likely]), [['系统.近期事件', true], ['系统.日志', true], ['标签', false]], '文字列表才列；对象组里面的不列');

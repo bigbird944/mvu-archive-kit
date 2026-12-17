@@ -10,6 +10,7 @@
 import { buildAdapterMessages, parseAdapterReply, validateConfig, extractJson } from '../core/assistant.mjs';
 import { guessNoteFields } from '../core/cardkit.mjs';
 import { collectionCandidates, buildPickedConfig, summaryFieldCandidates, summaryNotes, summaryFieldOf } from '../core/pick.mjs';
+import { fillEmptyFromSchema } from '../core/schema.mjs';
 import { findSchemaScripts, activeCandidates, buildReworkAsk, parseReworkReply, checkRework } from '../core/rework.mjs';
 
 export const NATIVE_CHOICES = Object.freeze({
@@ -57,6 +58,7 @@ export function applyChoice(config, choice, summaryField) {
  *   el, button, help, toast, confirm(lines): Promise<boolean>,
  *   askModel({ system, prompt }): Promise<string>, modelLabel(): string,
  *   getChoice(cardId): string, setChoice(cardId, choice): void,
+ *   schemaSamples(): Map|null（可选：卡注册的变量结构里每组对象的默认样子，core/schema.mjs recordSamples）,
  *   saveConfig(cardId, config, cardName): { ok, errors },
  * }
  * @returns {{ node, render(v): void }}  v = { cardId, card, native: bool, current: bool, stat, config, entries }
@@ -101,6 +103,12 @@ export function createNativeBlock(deps) {
   const rwOriginal = () => { const list = v && v.card ? findSchemaScripts({ data: v.card.data }) : []; return list[0] || null; };
 
   const show = (title, lines) => result.replaceChildren(el('div', 'mvk-con-h', title), ...lines.map(t => el('div', 'mvk-con-line', `· ${t}`)));
+  // 12-13 第 1 条：新开聊天时表都是空的。卡注册给酒馆助手的变量结构拿得到时，空着的组放一个照结构取的默认样子，给勾选、让模型写、核对用
+  const adaptStat = () => {
+    let samples = null;
+    try { samples = v && v.current && deps.schemaSamples ? deps.schemaSamples() : null; } catch { samples = null; }
+    return fillEmptyFromSchema(v && v.stat ? v.stat : {}, samples);
+  };
   const openEditor = (cfg, title) => {
     editor.value = JSON.stringify(cfg, null, 2);
     editBox.hidden = false;
@@ -109,26 +117,28 @@ export function createNativeBlock(deps) {
   const checkEditor = () => {
     let raw;
     try { raw = JSON.parse(editor.value); } catch (e) { return { ok: false, errors: [`不是合法的 JSON：${e.message}`], warnings: [] }; }
-    return validateConfig(raw, v && v.stat ? v.stat : {});
+    return validateConfig(raw, v && v.stat ? adaptStat().stat : {});
   };
   const askBtn = button('让模型写适配配置', async () => {
     if (!v || busy) return;
     if (!v.stat) { deps.toast('error', '这段聊天里还没有变量：先用这张卡聊一层，让变量出来再写。'); return; }
+    const filledStat = adaptStat();
     const yes = await deps.confirm([
       `让模型（${deps.modelLabel()}）照这张卡的变量结构写一份适配配置？`,
       '只发变量的结构轮廓（键名、类型、很短的文字片段），不发聊天记录。会花这个接口的额度。',
+      ...(filledStat.filled.length ? [`变量里还空着的 ${filledStat.filled.length} 组（${filledStat.filled.slice(0, 4).join('、')}${filledStat.filled.length > 4 ? ' 等' : ''}）照卡的变量结构放了一个对象的默认样子，模型能看到字段。`] : []),
       '回来的结果放进下面的编辑框，你看过、核对过再保存。',
     ]);
     if (!yes) return;
     busy = true; askBtn.textContent = '正在问模型…';
-    const msgs = buildAdapterMessages({ cardName: v.card ? v.card.name : '', statData: v.stat });
+    const msgs = buildAdapterMessages({ cardName: v.card ? v.card.name : '', statData: filledStat.stat });
     let reply = '';
     let error = '';
     try { reply = String(await deps.askModel({ system: msgs[0].content, prompt: msgs[1].content }) || ''); } catch (e) { error = e && e.message ? e.message : String(e); }
     busy = false; askBtn.textContent = '让模型写适配配置';
     const pre = el('pre', 'mvk-con-pre', error ? `（没问成：${error}）` : reply || '（模型什么都没回）');
     if (error) { result.replaceChildren(el('div', 'mvk-con-h', '没问成'), el('div', 'mvk-con-line', error)); return; }
-    const parsed = parseAdapterReply(reply, v.stat);
+    const parsed = parseAdapterReply(reply, filledStat.stat);
     const raw = extractJson(reply);
     if (isObj(raw)) openEditor(applyChoice(raw, deps.getChoice(v.cardId), summaryFieldOf(v.config)));
     result.replaceChildren(el('div', 'mvk-con-h', parsed.ok ? '模型写好了，核对通过（还没保存）' : '模型写的有问题（还没保存）'),
@@ -146,7 +156,8 @@ export function createNativeBlock(deps) {
   const pickBtn = button('勾选要保存的对象', () => {
     if (!v) return;
     if (!v.stat) { deps.toast('error', '这段聊天里还没有变量：先用这张卡聊一层，让变量出来再选。'); return; }
-    const cands = collectionCandidates(v.stat);
+    const filledStat = adaptStat();
+    const cands = collectionCandidates(filledStat.stat, { filled: filledStat.filled, enums: filledStat.enums });
     const had = new Set(v.config && Array.isArray(v.config.collections) ? v.config.collections.map(c => c.path) : []);
     pickChecks = cands.map(c => {
       const label = el('label', 'checkbox_label mvk-con-check');
@@ -155,11 +166,11 @@ export function createNativeBlock(deps) {
       input.checked = had.size ? had.has(c.path) : c.checked;
       input.disabled = c.path.includes('*');
       const guess = [c.nameField ? `名字「${c.nameField}」` : '键就是名字', c.aliasField && `别名「${c.aliasField}」`, c.ownerField && `归属「${c.ownerField}」`, c.presence ? `离场看「${c.presence.field}」` : '没有离场字段'].filter(Boolean).join('，');
-      label.append(input, el('span', '', c.empty ? `${c.path}（现在是空的）` : `${c.path}（${c.count} 个，例：${c.keys.join('、')}）`));
+      label.append(input, el('span', '', c.empty ? `${c.path}（现在是空的）` : c.fromSchema ? `${c.path}（变量里还空着）` : `${c.path}（${c.count} 个，例：${c.keys.join('、')}）`));
       return { c, input, nodes: c.empty ? [label] : [label, el('div', 'mvk-con-note', `猜的：${guess}${c.note ? `。${c.note}` : ''}`)] };
     });
     pickBox.replaceChildren(
-      el('div', 'mvk-con-line', cands.length ? '插件按这段聊天最新的变量，找到这几处像「一组同类对象」的（只是按样子猜的，请自己确认）。勾上要存档的：' : '按变量的样子没找到像「一组同类对象」的路径：请用「手动改适配配置」自己写。'),
+      el('div', 'mvk-con-line', cands.length ? `插件按这段聊天最新的变量${filledStat.filled.length ? '（还空着的组照卡的变量结构取了一个对象的默认样子）' : ''}，找到这几处像「一组同类对象」的（只是按样子猜的，请自己确认）。勾上要存档的：` : '按变量的样子没找到像「一组同类对象」的路径：请用「手动改适配配置」自己写。'),
       ...pickChecks.filter(x => !x.c.empty).flatMap(x => x.nodes),
       ...(pickChecks.some(x => x.c.empty) ? [el('div', 'mvk-con-note', '下面这些现在是空的，看不出放的是什么（开场时角色、物品这类往往还空着）。以后会放一个个人物、物品的就勾上；名字、离场这些字段等有了对象再在 JSON 里补，或者聊几层后再来勾。')] : []),
       ...pickChecks.filter(x => x.c.empty).flatMap(x => x.nodes),

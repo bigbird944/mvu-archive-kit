@@ -241,6 +241,7 @@ const splitWords = s => String(s || '').split(/[,，、\n]/).map(x => x.trim()).
  * @returns {{ update(): void, open(id): boolean, destroy(): void }}
  */
 export function mountDexPage(container, host) {
+  let destroyed = false;
   const state = { selected: null, query: '', picks: new Set(), draft: null, dirty: false, evo: null, issues: [], fix: null, asking: false };
   let data = host.load();
   let list = buildDexList(data);
@@ -407,6 +408,7 @@ export function mountDexPage(container, host) {
 
   /** 改图鉴：经外壳写回，然后按新数据重画；有 error 的话保留表单、列出来 */
   function commit(fn, okText) {
+    if (destroyed) return null;
     const r = host.edit(fn);
     if (!r) { host.notify('error', '没能保存（详情见浏览器控制台）。'); return null; }
     state.issues = Array.isArray(r.issues) ? r.issues : [];
@@ -722,7 +724,7 @@ export function mountDexPage(container, host) {
     if (!f || !f.check) return;
     if (f.target === 'live') {
       const yes = await host.confirm([`把校正写进第 ${f.live.floor} 层的变量？`, `会改「${fc.name}」的 ${f.check.changed.join('、')}。不新建楼层；存档在这一层记一个「校正写入」。`]);
-      if (!yes) return;
+      if (!yes || destroyed) return;
       f.busy = true; drawFix(fc);
       try { await host.commitLive(f.live, [{ collection: fc.collection, key: fc.key }]); } catch (e) { f.busy = false; f.error = `没写进去：${e && e.message ? e.message : e}`; drawFix(fc); return; }
       state.fix = null;
@@ -840,11 +842,18 @@ export function mountDexPage(container, host) {
   return {
     /** 新消息、换聊天以后：按最新数据重画；正在改的表单不打断（只刷新列表） */
     update() {
+      if (destroyed) return;
       data = host.load();
       list = buildDexList(data);
       for (const id of [...state.picks]) if (!find(id)) state.picks.delete(id);
       renderList();
       if (!state.dirty && !state.draft && !state.fix) renderDetail();
+      else if (!detail.querySelector('[data-mvk-refresh]')) {
+        const notice = el('p', 'mvk-con-note', '资料库已刷新，保留了正在编辑的内容。保存前请核对最新记录。');
+        notice.dataset.mvkRefresh = '';
+        notice.setAttribute('role', 'status');
+        detail.prepend(notice);
+      }
     },
     /** 从外面打开某一条：模板编号（dex00001）、具名「集合/编号」或只给编号 */
     open(id) {
@@ -854,6 +863,6 @@ export function mountDexPage(container, host) {
       select(it.id);
       return true;
     },
-    destroy() { container.replaceChildren(); },
+    destroy() { destroyed = true; container.replaceChildren(); },
   };
 }

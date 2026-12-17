@@ -117,9 +117,14 @@ export function createRepairer(host) {
       }
       const fixed = patchText(text, info.start, block);
       const applied = await host.applyVariables(id, fixed);
+      if (applied?.unverified || host.getChatId() !== chatId || host.getChat()[id] !== msg ||
+          msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
+        return finish(id, 'changed', 'warning', '补写后未能核实原楼，未改正文。请核对原聊天变量，勿重复补写。');
+      }
       if (!applied) return finish(id, 'apply-failed', 'error', `第 ${id} 层补写出了更新块，但 MVU 没能更新变量，原文没动。可以重新生成这一层。`);
       await host.writeMessage(id, fixed);
-      return finish(id, 'repaired', 'success', `第 ${id} 层的变量更新块已经补写好，变量和摘要都更新了。`);
+      if (applied.pending) return finish(id,'pending','warning','变量已更新，归档待核对，勿重复补写。');
+      return finish(id, 'repaired', 'success', `第 ${id} 层的变量更新块已补写，本页已更新，保存待核实。`);
     } catch (e) {
       return finish(id, 'error', 'error', `第 ${id} 层补写失败：${e && e.message ? e.message : e}。原文没动的话可以重新生成这一层。`);
     } finally {

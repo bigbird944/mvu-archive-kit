@@ -8,6 +8,7 @@
 
 import { getPath, latestOf, isStub, scanTriggers, makeMatcher, shapeData, formatObjectLine, UID_LIKE } from './core.mjs';
 import { allTemplates } from './dex.mjs';
+import {pageRows, retrievalOptions} from './retrieval.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -23,8 +24,10 @@ const textsOf = v => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.filter(
 
 /** 一个集合的对象的名称和公开名号（别名字段里写的，加上仓库记下的别名） */
 function namesOf(col, data, entry, key) {
-  const name = (entry && entry.name) || (col.nameField && isObj(data) && typeof data[col.nameField] === 'string' && data[col.nameField]) || key;
+  const current = col.nameField && isObj(data) && data[col.nameField];
+  const name = typeof current === 'string' && current.trim() ? current : entry?.name || key;
   const aliases = new Set(entry && Array.isArray(entry.aliases) ? entry.aliases : []);
+  if (entry?.name && entry.name !== name) aliases.add(entry.name);
   for (const f of col.aliasFields || []) for (const a of textsOf(isObj(data) ? data[f] : null)) if (a) aliases.add(a);
   aliases.delete(name);
   return { name, aliases: [...aliases] };
@@ -57,7 +60,7 @@ export function resolve(ctx, id) {
     const items = getPath(ctx.vars, col.path);
     const entry = ctx.store.objects && ctx.store.objects[col.id] && ctx.store.objects[col.id][id];
     const snap = entry ? latestOf(entry) : null;
-    if (isObj(items) && id in items) {
+    if (isObj(items) && Object.hasOwn(items, id)) {
       let data = clone(items[id]);
       const stub = isStub(ctx.store, col, id);
       if (stub && snap && isObj(snap.data) && isObj(data)) data = { ...clone(snap.data), ...data }; // 桩里现有的值优先
@@ -119,7 +122,13 @@ export function ownersOf(ctx, o) {
 /** 下级：归属里写着它（编号或名字）的对象 */
 export function childrenOf(ctx, o) {
   if (!o) return [];
-  return allObjects(ctx).filter(c => c.key !== o.key && isObj(c.data) && textsOf(c.data[ownerFieldOf(ctx, c)]).some(v => v === o.key || v === o.name));
+  const candidates = new Set([o.key, o.name, ...o.aliases]);
+  const resolved = new Map();
+  return allObjects(ctx).filter(c => c.key !== o.key && isObj(c.data) && textsOf(c.data[ownerFieldOf(ctx, c)]).some(v => {
+    if (!candidates.has(v)) return false;
+    if (!resolved.has(v)) resolved.set(v, refTo(ctx, v)?.key);
+    return resolved.get(v) === o.key;
+  }));
 }
 
 /** 内容里写到的其他对象的编号（任何一层、任何字段，形如 char00057 且查得到的） */
@@ -163,6 +172,34 @@ export function chainOf(ctx, o) {
   return out;
 }
 
+/** 沿原有的第一条可解析归属返回结果。标记先前跳过的父项，避免将断链误作根。 */
+function chainInfo(ctx, id, tier) {
+  const result = { status: 'unavailable', items: [], incomplete: false };
+  if (typeof id !== 'string' || !id.trim()) return {...result, status:'invalid', incomplete:true};
+  if (!ctx) return { ...result, incomplete: true };
+  const start = resolve(ctx, id);
+  if (!start) return { ...result, status: 'missing', incomplete: true };
+  const path = chainOf(ctx, start);
+  const visited = new Set(path.map(o => o.key));
+  result.items = path.map(o => view(ctx, o, tier));
+  for (const [index, o] of path.entries()) {
+    const refs = textsOf(o.data?.[ownerFieldOf(ctx, o)]).filter(Boolean);
+    if (o !== path[0]) {
+      // 原接口会跳过无效对象和自引用，继续寻找下一项。
+      if (refs.length && refTo(ctx, refs[0])?.key !== path[index-1].key) result.incomplete = true;
+      continue;
+    }
+    const parent = ownersOf(ctx, o)[0];
+    if (parent) result.status = visited.has(parent.key) ? 'cycle' : 'limit';
+    else if (!refs.length) result.status = 'root';
+    else if (refs.some(v => refTo(ctx, v)?.key === o.key)) result.status = 'cycle';
+    else if (refs.some(v => findByName(ctx, v).length > 1)) result.status = 'ambiguous';
+    else result.status = 'unresolved';
+  }
+  result.incomplete ||= result.status !== 'root';
+  return result;
+}
+
 /**
  * 排成文字，一行一个对象。list 里可以是 view() 给的、resolve() 给的，或者编号；tier 不给就按每个对象自己的档位
  * （编号、resolve 给的没有档位，按完整）
@@ -187,12 +224,14 @@ export function formatList(ctx, list, tier) {
  * @returns {{ items: object[], omitted: { full, brief, anchor }, total: number, semantic: number }}
  *   items 每个 = resolve() 的结果加 tier、layer、via（从哪个对象关联过来的名字）
  */
-export function buildRecall({ store, config, variables, card = null, text, latest = '', semantic = null }) {
+export function buildRecall({ store, config, variables, card = null, text, latest = '', semantic = null, filter = null }) {
   const out = { items: [], omitted: { full: 0, brief: 0, anchor: 0 }, total: 0, semantic: 0 };
   const rc = config.recall;
   if (!text || rc.mode === 'off' || rc.limit === 0) return out;
   const ctx = readContext({ store, config, variables, card });
+  const allowed = o => !!o && (!filter || filter(view(ctx,o,'full')));
   let hits = scanTriggers({ store: ctx.store, config, variables: ctx.vars, text, all: true }).filter(h => h.kind === 'archive');
+  if (filter) hits = hits.filter(h => allowed(resolve(ctx,h.key)));
   if (latest) {
     const inLatest = makeMatcher(latest, config);
     hits = [...hits.filter(h => inLatest(h.matched)), ...hits.filter(h => !inLatest(h.matched))];
@@ -200,7 +239,7 @@ export function buildRecall({ store, config, variables, card = null, text, lates
   // 向量化找回来的：此刻不在变量里、关键词没点到名的存档对象
   const named = new Set(hits.map(h => h.key));
   const semObjs = (Array.isArray(semantic) ? semantic : []).filter(x => x && !named.has(x.key))
-    .map(x => resolve(ctx, x.key)).filter(o => o && o.source === 'archive');
+    .map(x => resolve(ctx, x.key)).filter(o => allowed(o) && o.source === 'archive');
   if (rc.mode === 'index') { // 只给名称和编号：只列点了名的，按旧的条数；向量化的接着补
     out.items = hits.slice(0, rc.limit).map(h => resolve(ctx, h.key)).filter(Boolean).map(o => ({ ...o, tier: 'anchor', layer: 1 }));
     for (const o of semObjs) {
@@ -226,7 +265,7 @@ export function buildRecall({ store, config, variables, card = null, text, lates
       for (const r of relatedOf(ctx, o)) {
         if (seen.has(r.key)) continue;
         seen.add(r.key); // 已经在变量里的、图鉴模板：记下不再看，但不放、不往外走
-        if (r.source === 'archive') next.push({ o: r, via: o.name });
+        if (r.source === 'archive' && allowed(r)) next.push({ o: r, via: o.name });
       }
     }
     layer = next;
@@ -246,13 +285,51 @@ export function buildRecall({ store, config, variables, card = null, text, lates
  * 读取口（挂到 globalThis.MvuArchive 给 EJS、世界书用）。getContext() 每次调用时现取 { store, config, variables, card }，
  * 取不到（没打开聊天、这张卡没有配置）时各个方法返回空的结果，不报错。
  */
-export function createReadApi(getContext) {
+export function createReadApi(getContext, getSnapshotContext = getContext) {
   const ctx = () => { try { const c = getContext(); return c && c.config ? readContext(c) : null; } catch { return null; } };
   return Object.freeze({
+    query(options) {
+      try {
+        const o = retrievalOptions(options);
+        if (!o) return {status:'invalid'};
+        const input = getContext();
+        if (!input) return {status:'not-ready'};
+        if (!input.config) return {status:'unconfigured'};
+        const c = readContext(input);
+        const candidates = o.ids ? [...new Set(o.ids)].map(id => resolve(c,id)).filter(r => r && r.source !== 'dex') : allObjects(c);
+        const rows = candidates.filter(row => o.matches(view(c,row,'full'))).map(row => view(c,row,o.tier));
+        return pageRows(rows,o);
+      } catch { return {status:'error'}; }
+    },
+    /** 只查归档快照，不让实时变量或图鉴冒充存档。 */
+    diagnose(id) {
+      if (typeof id !== 'string' || !id.trim()) return { status: 'invalid' };
+      try {
+        const c = getSnapshotContext();
+        if (!c) return { status: 'not-ready' };
+        if (!c.config) return { status: 'unconfigured' };
+        const objects = c.store?.objects;
+        if (!isObj(objects)) return { status: 'error' };
+        let any = false;
+        for (const col of c.config.collections) {
+          if (col.inbox || !Object.hasOwn(objects, col.id)) continue;
+          const rows = objects[col.id];
+          if (!isObj(rows)) return { status: 'error' };
+          if (Object.hasOwn(rows, id)) {
+            const snap = latestOf(rows[id]);
+            if (!snap || !Number.isInteger(snap.floor) || snap.floor < 0 || snap.data == null) return { status: 'error' };
+            return { status: 'hit', collection: col.id, floor: snap.floor };
+          }
+          any ||= Object.keys(rows).length > 0;
+        }
+        return { status: any ? 'miss' : 'empty' };
+      } catch { return { status: 'error' }; }
+    },
     /** 一个对象现在的样子。tier：'anchor' 锚点 / 'brief' 简要 / 'full' 完整（默认） */
     get(id, tier = 'full') { const c = ctx(); return c ? view(c, resolve(c, id), tier) : null; },
     /** 顺着归属往上的一条链，从最上面排到它自己，每级按 tier（默认简要） */
     chain(id, tier = 'brief') { const c = ctx(); return c ? chainOf(c, resolve(c, id)).map(o => view(c, o, tier)) : []; },
+    chainInfo(id, tier = 'brief') { return chainInfo(ctx(), id, tier); },
     /** 下级（归属里写着它的对象），默认只给锚点 */
     children(id, tier = 'anchor') { const c = ctx(); return c ? childrenOf(c, resolve(c, id)).map(o => view(c, o, tier)) : []; },
     /** 按名称、公开名号查对象（同名的都给），只给锚点 */

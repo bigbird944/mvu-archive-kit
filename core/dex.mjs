@@ -11,7 +11,7 @@
 // 玩家改具名、刷新具名不限次数（驾驶员 12-12 定）；不记改了什么、改了几次，只机械地比「现在的内容和原样的备份哪几个字段不一样」，标出来，能还原。
 // 插件不拿图鉴去改变量：图鉴只放进提示词（§9.28.2 最后一条）。
 
-import { getPath, splitPath, makeMatcher, latestOf, stateAt, stripPrivate, stripHidden } from './core.mjs';
+import { getPath, splitPath, makeMatcher, latestOf, stateAt, stripPrivate, stripHidden, compactEmpty } from './core.mjs';
 import { nodesOf } from './history.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -606,7 +606,7 @@ export function formatDex(picked, config) {
   if ((p.templatesTotal || 0) > templates.length) lines.push(`（模板还有 ${p.templatesTotal - templates.length} 个没放，共 ${p.templatesTotal} 个）`);
   // 具名里「只写不读」的字段不放（第 11 条）；模板的典型值照放，那是给模型照着写新对象的
   const colOf = id => ((config && Array.isArray(config.collections)) ? config.collections : []).find(c => c.id === id || c.path === id) || null;
-  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜${firstLabel(n)}：${JSON.stringify(stripHidden(colOf(n.collection), n.data || {}))}`);
+  for (const n of named) lines.push(`【具名】${n.name}｜集合：${n.collection}${templateLabel(n)}｜${firstLabel(n)}：${JSON.stringify(compactEmpty(stripHidden(colOf(n.collection), n.data || {})))}`);
   if ((p.namedTotal || 0) > named.length) lines.push(`（具名还有 ${p.namedTotal - named.length} 个没放，共 ${p.namedTotal} 个）`);
   lines.push('</图鉴>');
   const text = lines.join('\n');
