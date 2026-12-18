@@ -10,7 +10,8 @@
 // 限制（专门为一个对象准备，量大但不能缺）：大总结、总结、变量变化不限条数；摘要最多 30 条——超过时，已经被总结合并的那一段由总结代替，
 // 先给最后一条总结之后还没合并的，剩下的名额给登场那几层的（最早的）；超过 dex.warnTokens 只提醒，不截断。
 
-import { makeMatcher, latestOf } from './core.mjs';
+import { experiences } from './experience.mjs';
+import { makeMatcher, latestOf, stripHidden } from './core.mjs';
 import { nodesOf, applyPatch, diff } from './history.mjs';
 import { getNamed, estimateTokens } from './dex.mjs';
 import { repairNotes, mergedCount } from './notes.mjs';
@@ -51,15 +52,15 @@ const REASON_WORDS = { absent: '离场', removed: '被删除', renamed: '改名'
 const show = v => (typeof v === 'string' ? v : JSON.stringify(v));
 
 /** 存档节点 → 一句话：「第 12 层：好感 5→8，位置 码头→酒馆」 */
-function changeLines(entry) {
+function changeLines(entry,col) {
   const out = [];
   let data;
   for (const [i, n] of nodesOf(entry).entries()) {
-    const before = data;
+    const before = stripHidden(col,data);
     data = hasFull(n) ? JSON.parse(JSON.stringify(n.full)) : applyPatch(data, n.patch);
     const why = REASON_WORDS[n.reason] || '';
     if (i === 0) { out.push({ floor: n.floor, reason: n.reason, text: `第 ${n.floor} 层：第一次登场${why ? `（${why}）` : ''}` }); continue; }
-    const parts = diff(isObj(before) ? before : {}, isObj(data) ? data : {}).map(op => {
+    const parts = diff(isObj(before) ? before : {}, isObj(data) ? stripHidden(col,data) : {}).map(op => {
       const path = op.p.join('.');
       if (op.d) return `删掉 ${path}`;
       const old = op.p.reduce((v, k) => (v !== null && typeof v === 'object' ? v[k] : undefined), before);
@@ -88,25 +89,31 @@ export function buildEvolution({ store, config, key, collection, limit = EVOLVE_
   const col = config.collections.find(c => c.id === colId) || null;
   const named = getNamed(store, config, colId, key);
   const latest = latestOf(entry);
-  const name = (named && named.name) || entry.name || key;
-  const aliases = Array.from(new Set([...(named ? named.aliases : []), ...list(entry.aliases)])).filter(a => a !== name);
+  const name = col?.hiddenFields?.includes(col.nameField) ? key : (named && named.name) || entry.name || key;
+  const aliases = col?.aliasFields?.some(k=>col.hiddenFields?.includes(k)) ? [] : Array.from(new Set([...(named ? named.aliases : []), ...list(entry.aliases)])).filter(a => a !== name);
   const out = {
     collection: colId, key, name, aliases,
     start: named ? { floor: named.floor, source: named.source, template: named.template, data: named.data, changed: named.changed || [] } : null,
     events: [], digests: [], summaries: [], summariesTotal: 0, summariesCovered: 0,
-    changes: changeLines(entry), latest: latest ? { floor: latest.floor, reason: latest.reason, data: JSON.parse(JSON.stringify(latest.data)) } : null,
+    changes: changeLines(entry,col), latest: latest ? { floor: latest.floor, reason: latest.reason, data: stripHidden(col,latest.data) } : null,
   };
   if (!out.start) { // 没有具名（图鉴关着、对象在图鉴之前就有了）：起点用存档的第一个节点
     const first = nodesOf(entry)[0];
     if (first) out.start = { floor: first.floor, source: 'first', template: '', data: hasFull(first) ? JSON.parse(JSON.stringify(first.full)) : applyPatch(undefined, first.patch) };
   }
 
+  if (out.start) out.start.data = stripHidden(col,out.start.data);
   const nc = config.notes;
   if (!nc) return out;
-  const notes = repairNotes(store);
+  if (nc.experience) out.experiences = experiences({store,config},key);
+  const notes = repairNotes({notes:structuredClone(store.notes)});
   const min = config.recall.minNameLength;
   const words = [name, ...aliases].filter(w => typeof w === 'string' && w.length >= min);
-  const about = s => (s.uids || []).includes(key) || (words.length > 0 && words.some(makeMatcher(String(s.text || ''), config)));
+  const about = s => !s.gone && (s.uids || []).includes(key);
+  const unique = words.filter(w=>!config.collections.some(c=>!c.inbox &&
+    Object.entries(store.objects[c.id]||{}).some(([k,e])=>k!==key && [e.name,...list(e.aliases)].includes(w))));
+  out.candidates = notes.summaries.filter(s=>!s.gone && !s.uids?.length && unique.length &&
+    unique.some(makeMatcher(String(s.text||''),config))).slice(-limit).map(s=>({floor:s.floor,id:s.id,text:s.text}));
   const all = notes.summaries;
   const relevant = all.map((s, i) => [s, i]).filter(([s]) => isObj(s) && about(s));
 
@@ -114,7 +121,7 @@ export function buildEvolution({ store, config, key, collection, limit = EVOLVE_
   for (const [k, e] of Object.entries(store.objects[nc.event] || {})) {
     const snap = latestOf(e);
     if (!snap || !isObj(snap.data)) continue;
-    if ([...list(snap.data.关键对象), ...list(snap.data.关联对象)].includes(key)) out.events.push({ key: k, floor: snap.floor, data: snap.data });
+    if ([...list(snap.data.关键对象), ...list(snap.data.关联对象)].includes(key)) out.events.push({ key: k, floor: snap.floor, data: stripHidden(config.collections.find(c=>c.id===nc.event),snap.data) });
   }
   out.events.sort((a, b) => a.floor - b.floor || a.key.localeCompare(b.key));
 
@@ -127,9 +134,12 @@ export function buildEvolution({ store, config, key, collection, limit = EVOLVE_
     if (at < 0) continue;
     const from = at ? notes.marks[at - 1].count : 0;
     const to = notes.marks[at].count;
-    if (!relevant.some(([, i]) => i >= from && i < to)) continue;
-    out.digests.push({ key: k, floor: snap.floor, data: snap.data });
-    for (let i = from; i < to; i++) covered.add(i);
+    const mark = notes.marks[at];
+    if (mark.key && mark.key!==k) continue;
+    const matches = relevant.filter(([s,i])=>mark.ids ? mark.ids.includes(s.id) : i>=from && i<to);
+    if (!matches.length) continue;
+    out.digests.push({ key: k, floor: snap.floor, data: stripHidden(config.collections.find(c=>c.id===nc.digest),snap.data) });
+    for (const [,i] of matches) covered.add(i);
   }
   out.digests.sort((a, b) => a.floor - b.floor || a.key.localeCompare(b.key));
 
@@ -161,6 +171,17 @@ export function formatEvolution(evos, config) {
   for (const e of items) {
     lines.push(`【${e.name}（${e.key}）】${e.aliases.length ? `又叫：${e.aliases.join('、')}｜` : ''}集合：${e.collection}`);
     if (e.start) lines.push(`起点（第 ${e.start.floor} 层第一次登场${e.start.source === 'edited' ? `，玩家改过${Array.isArray(e.start.changed) && e.start.changed.length ? `：${e.start.changed.join('、')}` : ''}` : ''}）：${JSON.stringify(e.start.data)}`);
+    if (e.experiences) {
+      const {rows,omitted,deleted,unresolved} = e.experiences;
+      lines.push('经历（按确认顺序，时间未知时不推测，不重复结算）：');
+      for (const {floor,key,data:d} of rows) lines.push([
+        '- '+d.名称+'（'+key+'，'+(d.来源||'来源未知')+'，第 '+floor+' 层确认）',d.世界,d.时间,
+        d.起因 && '起因 '+d.起因,d.经过,d.结果,list(d.关联事件).join('、')
+      ].filter(Boolean).join('｜'));
+      if (!rows.length) lines.push('暂无可核对的经历');
+      if (omitted || deleted || unresolved) lines.push('省略 '+omitted+' 条，已删 '+deleted+' 条，无法核对 '+unresolved+' 处');
+    }
+    if (e.candidates?.length) lines.push('旧摘要候选（仅名称相符，未经编号确认）：',...e.candidates.map(sumLine));
     if (e.events.length) {
       lines.push('大总结：');
       for (const v of e.events) {

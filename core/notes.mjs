@@ -1,4 +1,4 @@
-// MVU 变量库管理插件 · 记事四件套（v0.4）
+// MVU 变量库管理插件 · 记事（经历由 experience.mjs 接收）
 // 摘要、总结、大总结、未了结。前三样由插件接管：模型写进变量里的只是「这一轮新写的」，插件每轮收走存进仓库（数量不限，作为兜底的原始记录），
 // 再按规则挑一部分拼成一段文字放进提示词。未了结留在变量里，和普通对象一样靠「活跃」开关离场。
 //
@@ -15,11 +15,11 @@
 //         每队先挑同时涉及更多被提到对象的；贴着编号或文字里写到名字都算涉及）、旧总结（最多 recallDigests 条）、旧大总结（不限）
 //
 // 纯逻辑，不碰酒馆。仓库里多一块 notes = { summaries: [{ id, floor, text, uids, gone? }], marks: [{ floor, count }], offset }；
-// marks 记「第几层写了一条总结，那时已有多少条摘要」，最后一个 mark 的 count 就是已经合并到第几条。回退由 core.rollback 一起做。
+// marks 记已核对的摘要编号、总结编号及合并进度，旧记录仍按 count 读取。回退由 core.rollback 一起做。
 // 摘要按楼层编号：id = f + 写它的那一层在「原来的楼层顺序」里的号（f00042；同一层有两条时第二条是 f00042-2）。
 // 删了中间楼层以后，楼层号会变，编号不变（offset 记着已经往前挪了几层）；那几层的摘要标 gone，编号断开的地方就是删掉的那一段。
 
-import { getPath, repairStore, makeMatcher, latestOf, amendLatest, isAbsent, recordObject, stripNonStory } from './core.mjs';
+import { getPath, stripHidden, repairStore, makeMatcher, latestOf, amendLatest, isAbsent, recordObject, stripNonStory } from './core.mjs';
 import { nextUid } from './uid.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -85,7 +85,7 @@ export function mergedCount(store) {
  * @param touched   这一轮的更新指令动过的对象编号（外壳从指令里取）
  * @returns {{ added: number, digests: number, events: number }}
  */
-export function collectNotes({ store, config, stat, floor, archived = [], touched = [], source = stat }) {
+export function collectNotes({ store, config, stat, floor, archived = [], touched = [], source = stat, delivered = null }) {
   const out = { added: 0, digests: 0, events: 0 };
   const nc = config && config.notes;
   if (!nc || !isObj(stat)) return out;
@@ -107,8 +107,14 @@ export function collectNotes({ store, config, stat, floor, archived = [], touche
     if (a.reason !== 'inbox') continue;
     if (a.collection === nc.digest) {
       out.digests++;
-      notes.marks = notes.marks.filter(m => m.floor !== floor);
-      notes.marks.push({ floor, count: before }); // 这一轮新写的摘要不算在内：模型写总结时还没看到它
+      const start = mergedCount(store);
+      const digest = last(store.objects[nc.digest]?.[a.key]);
+      const batch = notes.summaries.slice(start, Math.min(before,start+nc.mergeMax));
+      if (delivered?.length && str(digest?.data?.内容).trim() && batch.length === delivered.length &&
+          batch.every((s,i)=>s.id===delivered[i].id && s.text===delivered[i].text) &&
+          !notes.marks.some(m=>m.floor===floor)) {
+        notes.marks.push({floor,count:start+batch.length,key:a.key,ids:batch.map(s=>s.id)});
+      }
     } else if (a.collection === nc.event) {
       out.events++;
       const snap = last(store.objects[nc.event] && store.objects[nc.event][a.key]);
@@ -152,15 +158,18 @@ export function insertSummaries({ store, config, stat, floor, touched = [] }) {
 
 /**
  * 给大总结补上插件算的两项（返回新对象）：起止 = [开始的楼层, 了结的楼层]；
- * 关联对象 = 这一段的摘要贴过的编号（关键对象、它自己、它来自的未了结除外），和模型写的合在一起。
+ * 关联对象只从明确指向该事项的摘要取编号（关键对象、它自己、它来自的未了结除外），和模型写的合在一起。
  */
 function fillEvent(store, nc, key, data, start, end) {
   const out = JSON.parse(JSON.stringify(data));
   const from = str(out.来自);
   const keys = new Set(list(out.关键对象));
   const related = new Set();
-  for (const s of store.notes.summaries) if (s.floor >= start && s.floor <= end) for (const u of s.uids || []) if (!keys.has(u) && u !== key && u !== from) related.add(u);
-  out.关联对象 = Array.from(new Set([...list(out.关联对象), ...related]));
+  for (const s of store.notes.summaries) {
+    if (s.gone || s.floor<start || s.floor>end || !s.uids?.includes(from)) continue;
+    for (const u of s.uids) if (!keys.has(u) && u!==key && u!==from) related.add(u);
+  }
+  out.关联对象 = Array.from(new Set([...list(out.关联对象), ...related])).filter(u=>!keys.has(u) && u!==key && u!==from);
   out.起止 = [start, end];
   return out;
 }
@@ -182,8 +191,20 @@ export function trackClosures({ store, config, before, floor }) {
   if (!nc || !Number.isInteger(floor)) return out;
   const notes = repairNotes(store);
   notes.pending = notes.pending.filter(p => isObj(p) && typeof p.open === 'string');
+  if (!(nc.eventAsk > 0)) return out;
+  for (const rule of nc.closures || []) {
+    const c = config.collections.find(c=>c.id===rule.collection);
+    for (const [key,old] of Object.entries(getPath(before,c.path)||{})) {
+      const snap = last(store.objects[c.id]?.[key]);
+      if (snap?.floor!==floor || getPath(old,rule.field)===rule.value || getPath(snap.data,rule.field)!==rule.value ||
+          notes.pending.some(p=>p.open===key) || Object.values(store.objects[nc.event]||{}).some(e=>last(e)?.data?.来自===key)) continue;
+      const p = {open:key,collection:c.id,name:str(snap.data[c.nameField])||key,from:store.seen[c.id]?.[key]??floor,to:floor,tries:0};
+      notes.pending.push(p);
+      out.added.push(p);
+    }
+  }
   const col = config.collections.find(c => c.id === nc.open);
-  if (!col || !col.presence || !(nc.eventAsk > 0)) return out;
+  if (!col || !col.presence) return out;
   const items = getPath(before, col.path);
   if (!isObj(items)) return out;
   const written = new Set(); // 这一层已经写了大总结的未了结
@@ -208,7 +229,7 @@ export function trackClosures({ store, config, before, floor }) {
 /** 编号 → 名字（在仓库里找；找不到就原样返回编号） */
 function namer(store, config) {
   const map = new Map();
-  for (const col of config.collections) for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && entry.name && entry.name !== key) map.set(key, entry.name);
+  for (const col of config.collections) for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && entry.name && entry.name !== key && !col.hiddenFields?.includes(col.nameField)) map.set(key, entry.name);
   return uid => (map.has(uid) ? `${map.get(uid)}（${uid}）` : uid);
 }
 
@@ -253,6 +274,12 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
     }
   }
 
+  const counts = new Map();
+  for (const {names} of mentioned.values()) for (const name of new Set(names)) counts.set(name,(counts.get(name)||0)+1);
+  for (const [key,row] of mentioned) {
+    row.names = row.names.filter(n=>counts.get(n)===1);
+    if (!hit(key) && !matches(row.names)) mentioned.delete(key);
+  }
   const lines = [];
   const all = notes.summaries;
   // 删了中间楼层留下的摘要（gone）：楼层号已经挪到它前面最近一个还在的楼层上，直接写「第 N 层」会和真正的第 N 层混在一起，所以标明
@@ -299,7 +326,7 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
     if (!find) readers.set(s, find = makeMatcher(String(s.text || ''), config));
     return words.some(find);
   };
-  const about = (s, key) => (s.uids || []).includes(key) || says(s, mentioned.get(key).names); // 这条摘要涉及这个对象
+  const about = (s,key) => !s.gone && (s.uids?.length ? s.uids.includes(key) : says(s,mentioned.get(key).names)); // 这条摘要涉及这个对象
   // 常驻对象：一半以上的摘要都涉及它。它哪儿都在，筛不出东西，所以只提到它时不调旧摘要、也不调以它为关键对象的大总结简版
   const residents = new Map();
   const resident = key => {
@@ -352,7 +379,9 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
       const words = [str(d.snap.data.名称), ...list(d.snap.data.关键词)].filter(w => w.length >= min && hit(w));
       const at = notes.marks.findIndex(m => m.floor === d.snap.floor);
       if (!words.length || at < 0) continue;
-      const source = new Set(all.slice(at ? notes.marks[at - 1].count : 0, notes.marks[at].count));
+      const mark = notes.marks[at];
+      if (mark.key && mark.key!==d.key) continue;
+      const source = new Set(mark.ids ? all.filter(x=>mark.ids.includes(x.id)) : all.slice(at ? notes.marks[at - 1].count : 0,mark.count));
       queues.push(team(s => source.has(s) && words.some(makeMatcher(String(s.text), config))));
     }
     // 向量化找回来的摘要单独成一队（按相似度排，最像的先挑），和上面几队轮流分名额
@@ -375,13 +404,15 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
   // 三、该合并了
   const merged = mergedCount(store);
   out.unmerged = all.length - merged;
-  if (nc.mergeAt > 0 && out.unmerged >= nc.mergeAt) {
+  if (nc.mergeAt > 0 && nc.mergeMax > 0 && out.unmerged >= nc.mergeAt) {
     out.merge = true;
-    const from = Math.max(0, all.length - nc.mergeMax);
+    const end = Math.min(all.length,merged+nc.mergeMax);
+    const from = Math.max(0,end-nc.mergeMax);
+    out.batch = all.slice(merged,end).map(({id,text})=>({id,text}));
     const prev = digests[digests.length - 1];
     lines.push(`【本轮请写一条总结】没合并的摘要已经有 ${out.unmerged} 条。把下面标「未合并」的全部并成一条总结；标「已合并」的和「上一条总结」只用来接上前情，不要重复写进去。`);
     if (prev) lines.push(`上一条总结｜${digestLine(prev)}`);
-    all.slice(from).forEach((s, i) => lines.push(`${from + i < merged ? '已合并' : '未合并'}｜${sumLine(s)}`));
+    all.slice(from,end).forEach((s, i) => lines.push(`${from + i < merged ? '已合并' : '未合并'}｜${sumLine(s)}`));
   }
 
   // 大总结不在这里要：插件单独调用一次模型写（buildEventRequest，§9.28.10）
@@ -399,10 +430,12 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
  * 总结：合并的那一批摘要和这一段有重叠的都给。
  * @returns {{ summaries: object[], digests: object[], total: number }}
  */
-function eventMaterials({ store, nc, from, to, digests }) {
+function eventMaterials({ store, nc, from, to, digests, open }) {
   const notes = store.notes;
   const all = notes.summaries;
-  const inRange = all.map((s, i) => [s, i]).filter(([s]) => isObj(s) && s.floor >= from && s.floor <= to);
+  const range = all.map((s,i)=>[s,i]).filter(([s])=>isObj(s) && !s.gone && s.floor>=from && s.floor<=to);
+  const linked = range.filter(([s])=>s.uids?.includes(open));
+  const inRange = linked.length ? linked : range;
   const covered = new Set();
   const usedDigests = [];
   for (const d of digests) {
@@ -410,17 +443,23 @@ function eventMaterials({ store, nc, from, to, digests }) {
     if (at < 0) continue;
     const lo = at ? notes.marks[at - 1].count : 0;
     const hi = notes.marks[at].count;
-    if (!inRange.some(([, i]) => i >= lo && i < hi)) continue;
+    const mark = notes.marks[at];
+    if (mark.key && mark.key!==d.key) continue;
+    const batch = all.map((s,i)=>[s,i]).filter(([s,i])=>mark.ids ? mark.ids.includes(s.id) : i>=lo && i<hi);
+    if (!batch.some(([s])=>inRange.some(([x])=>x===s)) || (linked.length && batch.some(([s])=>!s.uids?.includes(open)))) continue;
     usedDigests.push(d);
-    for (let i = lo; i < hi; i++) covered.add(i);
+    for (const [,i] of batch) covered.add(i);
   }
   let picked = inRange;
   const cap = nc.eventMaterials;
   if (inRange.length > cap) {
     const fresh = inRange.filter(([, i]) => !covered.has(i));
-    picked = fresh.slice(-cap);
+    picked = cap ? fresh.slice(-cap) : [];
   }
-  return { summaries: picked.map(([s]) => s), digests: usedDigests, total: inRange.length };
+  const omitted = inRange.filter(x=>!picked.includes(x));
+  const merged = omitted.filter(([,i])=>covered.has(i)).length;
+  return { summaries:picked.map(([s])=>s), digests:usedDigests, total:inRange.length,
+    merged, missing:omitted.length-merged, background:!linked.length };
 }
 
 // ───────── 单独一轮写大总结（§9.28.10，驾驶员 12-11 定） ─────────
@@ -454,20 +493,22 @@ export function buildEventRequest({ store, config, pending: p, floorText = '' })
   const digests = entriesOf(store, nc.digest);
   const sumLine = s => (s.gone ? `第 ${s.floor} 层附近（楼层已删除）｜${s.text}` : `第 ${s.floor} 层｜${s.text}`);
   const digestLine = d => `${str(d.snap.data.名称) || d.key}｜${str(d.snap.data.时间范围) ? `${d.snap.data.时间范围}：` : ''}${str(d.snap.data.内容)}`;
-  const openCol = config.collections.find(c => c.id === nc.open);
+  const openCol = config.collections.find(c => c.id === (p.collection||nc.open));
   const openSnap = openCol ? last(store.objects[openCol.id] && store.objects[openCol.id][p.open]) : null;
-  const mat = eventMaterials({ store, nc, from: p.from, to: p.to, digests });
+  const mat = eventMaterials({ store, nc, from: p.from, to: p.to, digests, open:p.open });
   // 对象表：这条未了结的关键对象、材料里的摘要贴过的编号，写上名字，模型填关键对象时照着用。
   // 只列角色、物品、任务这类对象；摘要贴的编号里也有这一轮动过的总结、大总结、未了结，那些不是「对象」，不列（12-11 实机）
   const plain = plainKeys(store, config);
-  const ids = new Set(openSnap && isObj(openSnap.data) ? list(openSnap.data.关键对象) : []);
-  for (const s of mat.summaries) for (const u of s.uids || []) ids.add(u);
+  const ids = new Set(openSnap && isObj(openSnap.data) ? list(stripHidden(openCol,openSnap.data).关键对象) : []);
+  if (!mat.background) for (const s of mat.summaries) for (const u of s.uids || []) ids.add(u);
   const table = [...ids].filter(u => plain.has(u)).map(name);
-  const lines = [`【这件事】未了结「${p.name}」（${p.open}）从第 ${p.from} 层开始，在第 ${p.to} 层了结。`];
-  if (openSnap && isObj(openSnap.data)) lines.push('', '【这条未了结最后的样子】', JSON.stringify(openSnap.data));
+  const lines = [`【这件事】${p.collection||"未了结"}「${p.name}」（${p.open}）从第 ${p.from} 层开始，在第 ${p.to} 层了结。`];
+  if (openSnap && isObj(openSnap.data)) lines.push('', '【这条未了结最后的样子】', JSON.stringify(stripHidden(openCol,openSnap.data)));
+  if (mat.background) lines.push('以下仅有同期背景，未核实与此事的关联，不据此认定参与者。');
   if (mat.digests.length) lines.push('', `【材料·总结】（合并过第 ${p.from}–${p.to} 层这一段的）`, ...mat.digests.map(digestLine));
-  if (mat.summaries.length) lines.push('', `【材料·摘要】（第 ${p.from}–${p.to} 层，共 ${mat.total} 条${mat.total > mat.summaries.length ? `，这里放了 ${mat.summaries.length} 条，没放的已经合并进上面的总结` : ''}）`, ...mat.summaries.map(sumLine));
+  if (mat.total) lines.push('', `【材料·摘要】（第 ${p.from}–${p.to} 层，共 ${mat.total} 条${mat.total > mat.summaries.length ? `，这里放了 ${mat.summaries.length} 条，另有 ${mat.merged} 条由总结覆盖，${mat.missing} 条因上限省略，缺失内容不要推测` : ''}）`, ...mat.summaries.map(sumLine));
   const body = stripNonStory(String(floorText || ''));
+  if (body) lines.push('正文可能包含其他事件，只参考与此事直接相关的事实。');
   if (body) lines.push('', '【了结那一层的正文】', body);
   if (table.length) lines.push('', '【对象表】（关键对象只能用这里的编号）', table.join('、'));
   lines.push('', '照模板写这件事的大总结，只输出 JSON。');
@@ -480,6 +521,15 @@ function plainKeys(store, config) {
   const open = config.notes ? config.notes.open : '';
   for (const col of config.collections) if (!col.inbox && col.id !== open) for (const k of Object.keys(store.objects[col.id] || {})) out.add(k);
   return out;
+}
+
+function eventParticipants(store,config,p) {
+  const ids = new Set(list(last(store.objects[p.collection||config.notes.open]?.[p.open])?.data?.关键对象));
+  for (const s of store.notes.summaries) {
+    if (!s.gone && s.floor>=p.from && s.floor<=p.to && s.uids?.includes(p.open)) for (const id of s.uids) ids.add(id);
+  }
+  const plain = plainKeys(store,config);
+  return new Set([...ids].filter(id=>plain.has(id)));
 }
 
 const EVENT_TEXT = ['名称', '时间范围', '起因', '经过', '结果', '影响'];
@@ -517,8 +567,8 @@ export function recordEvent({ store, config, pending: p, data, stat }) {
   if (at < 0) return { ok: false, reason: '这件事已经撤销或写过了' };
   const key = nextUid({ config, stat, store, collection: nc.event });
   if (!key) return { ok: false, reason: `「${nc.event}」没有自动编号` };
-  const known = plainKeys(store, config);
-  const clean = { ...data, 关键对象: list(data.关键对象).filter(u => known.has(u)), 来自: p.open };
+  const known = eventParticipants(store,config,p);
+  const clean = { ...data, 关联对象:list(data.关联对象).filter(u=>known.has(u)), 关键对象: list(data.关键对象).filter(u => known.has(u)), 来自: p.open };
   if (!recordObject(store, config, nc.event, key, fillEvent(store, nc, key, clean, p.from, p.to), p.to)) return { ok: false, reason: `没有「${nc.event}」这个集合` };
   notes.pending.splice(at, 1);
   return { ok: true, key, name: clean.名称 };

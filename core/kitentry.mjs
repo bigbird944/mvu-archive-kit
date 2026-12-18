@@ -55,7 +55,8 @@ const PLUGIN_GROUPS = {
     方式: ['mode', { 放存档内容: 'full', 只放名称和编号: 'index', 不放: 'off' }], 扫描层数: ['scanDepth'], 区分大小写: ['caseSensitive', 'bool'],
   } },
   记事: { at: 'notes', keys: {
-    位置: ['path'], 摘要栏: ['summary'], 总结栏: ['digest'], 大总结栏: ['event'], 未了结栏: ['open'],
+    位置: ['path'], 摘要栏: ['summary'], 总结栏: ['digest'], 大总结栏: ['event'], 未了结栏: ['open'], 经历栏: ['experience'],
+    事件集合: ['eventCollections'], 收尾条件: ['closures'], 经历字段: ['changes'],
     跳过最近: ['skipRecent'], 再放摘要: ['showSummaries'], 合并条数: ['mergeAt'], 合并材料上限: ['mergeMax'],
     固定总结: ['showDigests'], 固定大总结: ['showEvents'], 调出摘要: ['recallSummaries'], 调出总结: ['recallDigests'],
     未了结提醒: ['openWarn'], 大总结重试: ['eventAsk'], 大总结材料: ['eventMaterials'],

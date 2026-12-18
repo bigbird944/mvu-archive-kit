@@ -24,6 +24,7 @@ import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
 import { buildRecall, createReadApi, readContext, view } from '../core/read.mjs';
 import { pageRows, retrievalOptions } from '../core/retrieval.mjs';
+import { experiences, collectExperiences } from '../core/experience.mjs';
 import { traceObject } from '../core/trace.mjs';
 import { onDemandPass, onDemandCols, formatRemind } from '../core/ondemand.mjs';
 import { findDupes, listDupes, dupeCount, resolveDupe } from '../core/dupes.mjs';
@@ -159,6 +160,12 @@ export function swapDexBlock(messages, text) {
 export function createRuntime(host) {
   let store = null;
   let prompted = false;
+  // 只有实际请求里仍有完整记事段，才允许本次总结推进覆盖范围。
+  let proposal = null, delivered = null;
+  function offerBatch(notes,block) {
+    proposal = notes.batch && block.includes(notes.text) ? notes : null;
+    delivered = host.context ? null : proposal?.batch;
+  }
   let touched = []; // 这一轮的更新指令动过的对象编号（给摘要贴标签用）
   let renames = []; // 这一轮用 move 换了键的对象（第 28 条：UP 改名就是 move）
   let readBack = []; // 这一轮「指令解析完」时整份读回的对象：更新结束时不再迟到补齐（不然同一轮删掉的栏会被补回来）
@@ -207,7 +214,7 @@ export function createRuntime(host) {
       return null;
     }
   };
-  const clearPrompt = () => { if (prompted) { prompted = false; host.setPrompt(''); } };
+  const clearPrompt = () => { proposal = delivered = null; if (prompted) { prompted = false; host.setPrompt(''); } };
   const dropPendingDelete = () => {
     if (deleteTimer !== null) clearTimer(deleteTimer);
     deleteTimer = null;
@@ -306,6 +313,7 @@ export function createRuntime(host) {
     }
     last.recalled = last.retrieval?.shown ?? items.length;
     if (block) { prompted = true; host.setPrompt(block); } else clearPrompt();
+    offerBatch(notes,block);
     return { recalled: last.recalled, text: block, notes, dex, evo, retrieval:last.retrieval };
   };
 
@@ -342,6 +350,37 @@ export function createRuntime(host) {
     }
   };
 
+  function inboxAt(s,config,floor) {
+    const rows = [];
+    const nc = config.notes;
+    if (!nc) return rows;
+    for (const collection of [nc.digest,nc.event,nc.experience].filter(Boolean)) {
+      if (!config.collections.some(c=>c.inbox && c.id===collection)) continue;
+      for (const [key,entry] of Object.entries(s.objects[collection]||{})) {
+        const snap = core.latestOf(entry);
+        if (snap?.floor===floor) rows.push({collection,key,data:structuredClone(snap.data)});
+      }
+    }
+    return rows;
+  }
+  function restoreInbox(s,config,floor,copy) {
+    const nc = config.notes;
+    if (!nc || !copy?.inbox?.length) return false;
+    const notes = repairNotes(s);
+    let changed = false;
+    for (const {collection,key,data} of copy.inbox) {
+      if (![nc.digest,nc.event,nc.experience].includes(collection) || !config.collections.some(c=>c.id===collection && c.inbox) ||
+          !isObj(data) || typeof key!=='string' || key in Object.prototype || s.objects[collection]?.[key]) continue;
+      if (data._reply && data._reply!==host.getFloorSig(floor)) continue;
+      core.recordObject(s,config,collection,key,data,floor);
+      changed = true;
+      const mark = copy.mark;
+      if (collection===nc.digest && mark?.key===key && Array.isArray(mark.ids) &&
+          same(notes.summaries.slice(mark.count-mark.ids.length,mark.count).map(x=>x.id),mark.ids))
+        notes.marks.push({...mark,floor});
+    }
+    return changed;
+  }
   function savedNotes(receipt) {
     const items = receipt?.summaries;
     if (receipt?.version !== 1 || !Array.isArray(items) || !items.length ||
@@ -359,11 +398,15 @@ export function createRuntime(host) {
   }
 
   function restoreNotes(s, target) {
-    const items = savedNotes(target.receipt());
-    if (!items) return false;
+    const copy = target.receipt();
+    if (copy?.pending != null) return false;
+    const items = savedNotes(copy);
     const floor = target.floor;
+    const restored = restoreInbox(s,host.getConfig(),floor,copy);
+    if (restored) s.floorSigs[floor] = host.getFloorSig(floor);
+    if (!items) return restored;
     const notes = repairNotes(s);
-    if (notes.summaries.some(n => (!n.gone && n.floor === floor) || items.some(x => x.id === n.id))) return false;
+    if (notes.summaries.some(n => (!n.gone && n.floor === floor) || items.some(x => x.id === n.id))) return restored;
     notes.summaries.push(...structuredClone(items).map(item => ({...item, floor})));
     s.floorSigs[floor] = host.getFloorSig(floor);
     return true;
@@ -379,26 +422,44 @@ export function createRuntime(host) {
     if (receipt?.version !== 1 || receipt.pending == null) return null;
     const previous = origin.read();
     const box = core.getPath(previous, nc.path), current = core.getPath(stat, nc.path);
-    const texts = box?.[nc.summary];
-    if (!Array.isArray(texts) || !texts.length || !Array.isArray(receipt.touched) ||
+    const texts = box?.[nc.summary] ?? [];
+    const waiting = [nc.experience,nc.digest,nc.event].filter(Boolean).flatMap(field=>
+      Object.entries(box?.[field]||{}).map(([key,data])=>({field,key,data})));
+    const input = core.getPath(before,nc.path);
+    if (!Array.isArray(texts) || (!texts.length && !waiting.length) || !Array.isArray(receipt.touched) ||
+        waiting.some(({field,key,data})=>!same(data,input?.[field]?.[key]) || !same(data,current?.[field]?.[key])) ||
         receipt.pending !== stringHash(JSON.stringify(previous)) ||
         receipt.config !== stringHash(JSON.stringify(config)) ||
-        !same(core.getPath(before,nc.path)?.[nc.summary],texts) ||
-        !same(current?.[nc.summary]?.slice(0,texts.length),texts)) {
+        !same(input?.[nc.summary] ?? [],texts) ||
+        !same(current?.[nc.summary]?.slice(0,texts.length) ?? [],texts)) {
       throw Error('上一楼待交摘要的来源无法核对，已保留原文');
     }
     const previousFloor = origin.floor;
     core.syncManual({store:s,config,stat:previous,floor:previousFloor});
     s.floorSigs[previousFloor] = host.getFloorSig(previousFloor);
-    insertSummaries({store:s,config,stat:previous,floor:previousFloor,touched:receipt.touched});
-    current[nc.summary].splice(0,texts.length);
+    const result = {archived:[],evict:[]};
+    collectExperiences({store:s,config,stat:previous,floor:previousFloor,sig:s.floorSigs[previousFloor],result});
+    for (const {field,key,data} of waiting) {
+      if (field===nc.experience || !config.collections.some(c=>c.id===field && c.inbox)) continue;
+      if (s.objects[field]?.[key]) throw Error('上一楼待交编号冲突');
+      core.recordObject(s,config,field,key,data,previousFloor);
+      result.archived.push({collection:field,key,reason:'inbox'});
+      result.evict.push({collection:field,key,path:[nc.path,field].filter(Boolean).join('.')});
+    }
+    const source = structuredClone(previous);
+    core.applyEvictions(previous,result.evict);
+    core.applyEvictions(stat,result.evict);
+    collectNotes({store:s,config,stat:previous,floor:previousFloor,touched:receipt.touched,source,
+      archived:result.archived,delivered:receipt.mergeBatch});
+    if (texts.length) current[nc.summary].splice(0,texts.length);
     const summaries = repairNotes(s).summaries.filter(n => n.floor === previousFloor && !n.gone);
     const batches = Array.isArray(receipt.batches) ? [...receipt.batches] : [];
     if (receipt.batch) batches.push(receipt.batch);
-    return {origin, previous, saved:{version:1,summaries:structuredClone(summaries),batches}};
+    return {origin, previous, saved:{version:1,summaries:structuredClone(summaries),batches,
+      inbox:inboxAt(s,config,previousFloor),mark:s.notes.marks.find(m=>m.floor===previousFloor)}};
   }
 
-  function publish({target, expected, before, rb, rn, touched, variables}) {
+  function publish({target, expected, before, rb, rn, touched, variables, mergeBatch}) {
     const res = guard('存档时出错', () => {
       const config = host.getConfig();
       const stat = structuredClone(expected);
@@ -426,12 +487,15 @@ export function createRuntime(host) {
       if (active.length && (!sig || s.floorSigs[floor] !== sig || !matchesNotes(receipt, active))) {
         throw Error('本楼原摘要与当前回复无法核对，已保留原档');
       }
-      const repeated = active.length && Array.isArray(receipt?.batches) && receipt.batches.includes(batch);
+      const retained = target && sig && s.floorSigs[floor]===sig ? {inbox:inboxAt(s,config,floor),mark:s.notes?.marks?.find(m=>m.floor===floor)} : null;
+      const repeated = (active.length || retained?.inbox.length) && Array.isArray(receipt?.batches) && receipt.batches.includes(batch);
       if (repeated) {
         const box = core.getPath(stat, config.notes.path);
         if (Array.isArray(box?.[config.notes.summary])) box[config.notes.summary] = [];
       }
-      const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb, renames: rn });
+      const res = core.onUpdateEnded({ store: s, config, before: prev, after: stat, floor, isUser, sig, readBack: rb, renames: rn,
+        retain: draft=>restoreInbox(draft,config,floor,retained) });
+      for (const issue of res.invalid || []) host.log('warn','经历 '+issue.key+' 留在投递口，'+issue.error);
       if (prior?.length) repairNotes(s).summaries.push(...prior);
       // 首楼也要有签名，才能识别只保留开场白的分支。
       if (target && floor && host.getFloorSig?.(0)) s.floorSigs[0] ||= host.getFloorSig(0);
@@ -458,7 +522,7 @@ export function createRuntime(host) {
         // 不弹提示（驾驶员 12-12 定：固定入口 + 红点），外壳刷新时亮悬浮球红点、资料库页签和扩展面板写条数
         if (dp.added.length) host.log('info', `第 ${floor} 层同名检查：${dp.added.map(g => `「${g.name}」${g.members.map(m => m.key).join('、')}`).join('；')}，放进资料库「待处理」`);
       }
-      const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched, source:expected });
+      const noted = collectNotes({ store: s, config, stat, floor, archived: res.archived, touched, source:expected, delivered:mergeBatch });
       // 未了结这一层了结了：等这一层处理完，单独调用一次模型写大总结（§9.28.10）
       const closed = trackClosures({ store: s, config, before: prev, floor });
       if (closed.added.length) host.log('info', `第 ${floor} 层：未了结 ${closed.added.map(p => `${p.name}（${p.open}）`).join('、')} 了结了，接下来单独调用一次模型写大总结`);
@@ -469,8 +533,10 @@ export function createRuntime(host) {
         const original = slot.stat_data;
         const summaries = s.notes?.summaries?.filter(n => n.floor === floor && !n.gone) || [];
         const batches = Array.isArray(receipt?.batches) ? [...receipt.batches] : [];
-        if (noted.added) batches.push(batch);
-        const saved = summaries.length ? {version:1, summaries:structuredClone(summaries), batches} : null;
+        const inbox = inboxAt(s,config,floor);
+        if ((noted.added || inbox.length) && !batches.includes(batch)) batches.push(batch);
+        const saved = summaries.length || inbox.length ? {version:1, summaries:structuredClone(summaries), batches,
+          inbox,mark:s.notes?.marks?.find(m=>m.floor===floor)} : null;
         const previousSlot = carry?.origin.slot();
         const previousStat = previousSlot?.stat_data;
         if (carry && !previousSlot) return null;
@@ -512,12 +578,13 @@ export function createRuntime(host) {
 
   function report(kind, job, actual) {
     const nc = host.getConfig()?.notes;
-    const pending = nc && core.getPath(actual, nc.path)?.[nc.summary]?.length || 0;
+    const box = nc && core.getPath(actual,nc.path);
+    const pending = (box?.[nc?.summary]?.length || 0) + Object.keys(box?.[nc?.experience] || {}).length + Object.keys(box?.[nc?.digest] || {}).length;
     // 读取仓库、准备副本或提交失败都可能早于 writeStore。只给已核对的楼层留凭据。
     if (kind === 'failed' && pending && job.target.valid() && same(actual, job.expected)) {
       guard('保留待交摘要来源时出错', () => job.target.remember({
         ...job.target.receipt(), version:1, pending:stringHash(JSON.stringify(actual)),
-        config:stringHash(JSON.stringify(job.config)), touched:job.touched,
+        config:stringHash(JSON.stringify(job.config)), touched:job.touched, mergeBatch:job.mergeBatch,
         before:stringHash(JSON.stringify(job.before)), batch:stringHash(JSON.stringify([job.before,job.expected]))
       }));
     }
@@ -611,7 +678,8 @@ export function createRuntime(host) {
         if (!isObj(stat) || !host.getConfig()) return null;
         const expected = structuredClone(stat);
         delete expected.$internal; // MVU 本轮显示用的临时数据，写回前会移除
-        const job = {expected, before: structuredClone(before?.stat_data || {}), rb, rn, touched:ids};
+        const job = {expected, before: structuredClone(before?.stat_data || {}), rb, rn, touched:ids,mergeBatch:delivered};
+        delivered = null;
         if (!gate) return publish({...job, variables});
         if (!at?.target?.valid() || at.variables !== variables) return null;
         const floor = at.floor;
@@ -627,6 +695,7 @@ export function createRuntime(host) {
     },
 
     cancelUpdate() {
+      delivered = proposal = null;
       gate?.reset();
       interrupted = new WeakMap();
       processing = null;
@@ -679,7 +748,16 @@ export function createRuntime(host) {
           const data = error ? null : parseEventReply(reply);
           const r = data ? recordEvent({ store: s, config, pending: p, data, stat: host.getStat ? host.getStat() : null }) : null;
           if (r && r.ok) {
-            host.writeStore(s);
+            const origin = gate && floorTarget(host.context,p.to);
+            const receipt = origin?.receipt();
+            const undo = origin && origin.remember({...receipt,version:1,inbox:inboxAt(s,config,p.to)});
+            try { host.writeStore(s); }
+            catch (err) {
+              undo?.();
+              delete s.objects[config.notes.event][r.key];
+              s.notes.pending.unshift(p);
+              throw err;
+            }
             done.written.push({ key: r.key, name: r.name, open: p.open });
             host.log('info', `大总结写好了：${r.name}（${r.key}，来自 ${p.open}）`);
             continue;
@@ -746,6 +824,11 @@ export function createRuntime(host) {
      * 这里按「它实际带的最近 n 层」重算一遍 <记事>，换掉请求里原来的那一段；主请求不动。
      * messages = 这次请求的消息数组（会被修改）；n = 额外模型带的聊天层数。没有 <记事>、n 不对、外壳没给可见楼层时什么都不做。
      */
+    confirmPrompt(messages) {
+      const contents = Array.isArray(messages) ? messages.flatMap(m=>Array.isArray(m.content) ?
+        m.content.map(part=>part.text) : [m.content]) : [messages];
+      delivered = proposal && contents.some(x=>typeof x==='string' && x.includes(proposal.text)) ? proposal.batch : null;
+    },
     onExtraRequest(messages, n) {
       return guard('给额外模型重算记事时出错', () => {
         const config = host.getConfig();
@@ -762,6 +845,7 @@ export function createRuntime(host) {
           latest: core.buildScanText(msgs, 1),
         });
         const replaced = swapNotesBlock(messages, notes.text);
+        if (replaced) offerBatch(notes,notes.text);
         if (replaced) host.log('info', `额外模型那次请求：<记事> 按它实际带的最近 ${n} 层重算（第 ${sent[0]}–${sent[sent.length - 1]} 层），换了 ${replaced} 处`);
         // 图鉴：生成前挑的那些 + 这轮回复里写到名字的模板（§9.28.3 模板的第二个时机：额外模型写变量时能照着模板）
         let dexSwapped = 0;
@@ -893,7 +977,7 @@ export function createRuntime(host) {
             if (receipt.before === stringHash(JSON.stringify(prev)) &&
                 receipt.pending === stringHash(JSON.stringify(actual)) && Array.isArray(receipt.touched) &&
                 receipt.config === stringHash(JSON.stringify(config))) {
-              const job = {target, expected:actual, before:prev, rb:[], rn:[], touched:receipt.touched, config};
+              const job = {target, expected:actual, before:prev, rb:[], rn:[], touched:receipt.touched, config,mergeBatch:receipt.mergeBatch};
               gate.wait(job);
               gate.check();
               return aligned;
@@ -902,7 +986,8 @@ export function createRuntime(host) {
             last.commitState = 'unverified';
             return aligned;
           } else if (actual && restoreNotes(s, target)) host.writeStore(s);
-          const count = core.getPath(actual, config.notes.path)?.[config.notes.summary]?.length;
+          const box = core.getPath(actual,config.notes.path);
+          const count = (box?.[config.notes.summary]?.length || 0) + Object.keys(box?.[config.notes.experience]||{}).length;
           if (count) {
             last.commitState = 'unverified';
             last.commit = '变量已更新，仍有摘要待归档（' + count + ' 条），来源待核对。';
@@ -963,6 +1048,13 @@ export function createRuntime(host) {
         if (!config || !isObj(lastStat) || !Number.isInteger(lastFloor)) return null;
         const s = gate ? core.repairStore(host.readStore()) : getStore();
         const summaries = isObj(statN) ? insertSummaries({ store: s, config, stat: statN, floor: r.floor, touched: r.touched }) : 0;
+        if (config.notes?.experience && isObj(statN)) {
+          const result = {archived:[],evict:[]};
+          const sig = host.getFloorSig?.(r.floor) || '';
+          collectExperiences({store:s,config,stat:statN,floor:r.floor,sig,result});
+          if (sig) s.floorSigs[r.floor] = sig;
+          for (const issue of result.invalid || []) host.log('warn','补写经历 '+issue.key+' 失败，'+issue.error);
+        }
         const m = core.syncManual({ store: s, config, stat: lastStat, floor: lastFloor, reason: 'repair' });
         const draft = gate ? repairCardDex(structuredClone(host.readCardDex?.() || {})) : getCard();
         const dx = m.changed.length && dexOnUpdate({ store: s, config, stat: lastStat, floor: lastFloor, card:draft });
@@ -1050,11 +1142,21 @@ export function createRuntime(host) {
         const snapshot = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
         return snapshot ? { store: snapshot, config: host.getConfig() } : null;
       });
-      return Object.freeze({...read, trace(id,edges,limit){
+      function activeSnapshot() {
+        const store = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
+        const sigs = host.getChatSigs?.();
+        if (!store || (sigs && Object.entries(store.floorSigs||{}).some(([f,s])=>s && sigs[f]!==s))) return null;
+        return {store,config:host.getConfig(),variables:host.getStat()||{},card:host.readCardDex?.()||{}};
+      }
+      return Object.freeze({...read, experiences(id,options) {
         try {
-          const store = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
-          if (!store) return {status:'unavailable'};
-          return traceObject({store,config:host.getConfig(),variables:host.getStat()||{},card:host.readCardDex?.()||{}},id,edges,limit);
+          const snapshot = activeSnapshot();
+          return snapshot ? experiences(snapshot,id,options) : {status:'unavailable'};
+        } catch {return {status:'error'};}
+      }, trace(id,edges,limit){
+        try {
+          const snapshot = activeSnapshot();
+          return snapshot ? traceObject(snapshot,id,edges,limit) : {status:'unavailable'};
         } catch { return {status:'error'}; }
       }});
     },

@@ -75,6 +75,11 @@ function check(input, target) {
         if (!value.gone) for (const ref of value.uids) refs.push([id,ref]);
         continue;
       }
+      if (section===config.notes?.experience) {
+        if (value._reply && chat.slice(0,floor+1).filter(m=>messageSig(m)===value._reply).length!==1)
+          errors.push('经历来源楼无法唯一核对 '+id);
+        for (const ref of [value.对象,...(value.关联对象||[]),...(value.关联事件||[]),value.更正].filter(Boolean)) refs.push([id,ref]);
+      }
       register(id,section);
       const entry = store.objects[section]?.[id], old = latestOf(entry);
       const live = getPath(variables,col.path)?.[id];
@@ -95,7 +100,9 @@ function check(input, target) {
   if (!add.length && !summaries.length && !report.unchanged && floor !== 0) return stop('非首楼备份没有可核对的记录');
   const copy = structuredClone(store);
   for (const {section,id,value} of add) {
-    if (!recordObject(copy,config,section,id,structuredClone(value),floor,'restore')) return stop('无法恢复 '+id);
+    const at = section===config.notes?.experience && value._reply ? chat.findIndex(m=>messageSig(m)===value._reply) : floor;
+    if (section===config.notes?.experience && value._reply) (copy.floorSigs ||= {})[at] = value._reply;
+    if (!recordObject(copy,config,section,id,structuredClone(value),at,'restore')) return stop('无法恢复 '+id);
   }
   if (summaries.length) {
     const notes = copy.notes ||= {};

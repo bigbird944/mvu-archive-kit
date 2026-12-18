@@ -2,6 +2,7 @@
 // 纯逻辑：不碰 SillyTavern、不碰网络、不调用模型。外壳负责监听事件、读写变量、保存仓库。
 // 规格见 插件规格书.md。所有函数处理的 before / after / variables 都是 stat_data 本身。
 
+import { collectExperiences } from './experience.mjs';
 import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry, remapEntry, same } from './history.mjs';
 export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
@@ -290,6 +291,29 @@ export function normalizeConfig(raw) {
     dex: normalizeDex(raw.dex, errors, collections),
     onDemand: normalizeOnDemand(raw.onDemand, errors),
   };
+  const nc = config.notes;
+  if (nc && raw.notes.experience === false) {
+    config.collections = collections.filter(c=>!(c.inbox && c.path===[nc.path,'经历'].filter(Boolean).join('.')));
+  }
+  if (nc && raw.notes.experience != null && raw.notes.experience !== false) {
+    const id = raw.notes.experience;
+    const col = collections.find(c => c.id === id);
+    if (!col?.inbox || !col.uid?.prefix || col.path !== [nc.path,id].filter(Boolean).join('.') ||
+        [nc.open,nc.digest,nc.summary,nc.event].includes(id) ||
+        collections.some(c => c !== col && [c.uid?.prefix,...Object.values(c.uid?.by?.map || {})].includes(col.uid.prefix))) {
+      errors.push('notes.experience 需要独立的同名投递口和未占用的编号前缀');
+    } else nc.experience = id;
+  }
+  if (nc) for (const option of ['closures','changes','eventCollections']) {
+    const rules = raw.notes[option];
+    if (rules == null) continue;
+    if (!Array.isArray(rules) || !rules.every(r => {
+      const id = option === 'eventCollections' ? r : r?.collection;
+      return collections.some(c => !c.inbox && c.id === id) && (option === 'eventCollections' ||
+        (typeof r.field === 'string' && r.field.trim() && (option !== 'closures' || Object.hasOwn(r,'value'))));
+    })) errors.push('无效的记事配置 notes.' + option);
+    else nc[option] = clone(rules);
+  }
   return { config: errors.length ? null : config, errors };
 }
 
@@ -586,6 +610,15 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   rollback(store, maxSurv + 1); // 末尾被删的照旧撤销
   const survMap = new Map(surv);
   const goneSet = new Set(middle);
+  // 被删的经历不能挪到幸存的上一楼，否则会误认来源。
+  const exp = config?.notes?.experience || (Object.values(store.objects.经历||{}).some(e=>latestOf(e)?.data?._reply) ? '经历' : null);
+  if (exp) for (const [key,entry] of Object.entries(store.objects[exp] || {})) {
+    const snap = latestOf(entry);
+    if (!snap || !goneSet.has(snap.floor)) continue;
+    ((store.notes ||= {}).deletedExperiences ||= []).push({owner:snap.data.对象,world:snap.data.世界 || ''});
+    delete store.objects[exp][key];
+    for (const b of store.backups) if (b.data?.[exp]) delete b.data[exp][key];
+  }
   const map = x => {
     if (survMap.has(x)) return survMap.get(x);
     let base = null;
@@ -742,17 +775,19 @@ function collectOwned(config, lookup, rootKey, stillHere = () => false) {
  *                 旧键不记「被删除」，记「改名」（entry.renamedTo = 新键），以后不再按旧名字调回
  * @returns {{ archived: object[], evict: object[], merge: object[], backedUp: boolean, mirrored: number }}
  */
-export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '', readBack = [], renames = [] }) {
+export function onUpdateEnded({ store, config, before, after, floor, isUser = false, sig = '', readBack = [], renames = [], retain = null }) {
   const retained = new Set(Array.isArray(config.retainOnAbsence) ? config.retainOnAbsence : []);
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
   const readSet = new Set((Array.isArray(readBack) ? readBack : []).filter(r => r && r.collection && r.key).map(r => `${r.collection}\u0000${r.key}`));
   repairStore(store);
   rollback(store, floor);
+  retain?.(store);
   if (typeof sig === 'string' && sig) store.floorSigs[floor] = sig;
   const result = { archived: [], evict: [], merge: [], backedUp: false, mirrored: 0 };
   const evicted = new Set();
 
   for (const col of config.collections) {
+    if (col.id === config.notes?.experience) continue;
     const b = getPath(before, col.path);
     const a = getPath(after, col.path);
     const bItems = isObj(b) ? b : {};
@@ -863,6 +898,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     if (!Object.keys(tracking).length) delete store.tracking[col.id];
   }
 
+  collectExperiences({store,config,stat:after,before,floor,sig,result});
   result.backedUp = periodicBackup(store, config, floor);
   if (result.merge.length) {
     addLog(store, floor, 'info', `迟到读回 ${result.merge.length} 个对象：` +

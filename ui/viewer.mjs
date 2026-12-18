@@ -3,6 +3,8 @@
 // 所有数据都用 textContent 写进页面，不拼 HTML（存档内容来自模型输出，不能当代码执行）。
 // v0.4 新增：跳转（点对象名字或编号直接打开对应条目）、弹窗（窄屏下条目以弹层打开；另可整页用弹窗打开）。
 
+import { experiences } from '../core/experience.mjs';
+import { buildEvolution, formatEvolution } from '../core/evolve.mjs';
 import {
   buildViewModel, filterItems, getSnapshot, getDexEntry, getBackupData, describeValue, REASON_LABELS,
 } from './viewer-data.mjs';
@@ -246,6 +248,50 @@ export function mountViewer(container, opts = {}) {
     h.append(el('p', 'mvk-detail-meta', parts.join(' · ')));
     if (item.active === true) h.append(el('p', 'mvk-note', `当前变量里也有这个编号。下方显示第 ${floor} 层的存档，可能与当前值不同。`));
     detailPane.append(h);
+    const column = data.config?.collections?.find(c=>c.id===item.collection);
+    if (column && !column.inbox && data.config.notes?.experience) {
+      const history = el('details','mvk-sub');
+      const panel = el('div','mvk-history');
+      history.append(el('summary','','经历与演变史'),panel);
+      history.addEventListener('toggle',()=>{
+        if (!history.open || panel.children.length) return;
+        const time = el('input','mvk-search'), event = el('input','mvk-search');
+        time.placeholder = '发生时间（可填部分文字）';
+        event.placeholder = '关联事件编号';
+        for (const input of [time,event]) input.setAttribute('aria-label',input.placeholder);
+        const results = el('div'), more = el('button','mvk-floor','更早的经历');
+        more.type = 'button';
+        let offset = 0;
+        function show(reset) {
+          if (reset) { offset=0; results.replaceChildren(); }
+          const page = experiences(data,item.key,{limit:20,offset,time:time.value.trim()||undefined,event:event.value.trim()||undefined});
+          if (reset) results.append(el('p','mvk-note',page.matched ?
+            '共 '+page.matched+' 条，按确认楼倒序，展开查看详情。' : '没有符合条件的可核对经历。'));
+          if (reset && (page.deleted || page.unresolved)) results.append(el('p','mvk-note',
+            '已删 '+page.deleted+' 条，无法核对 '+page.unresolved+' 处。'));
+          for (const row of page.rows.slice().reverse()) {
+            const d=row.data, line=el('details','mvk-sub');
+            line.append(el('summary','',[d.时间 || '时间未知',d.名称,'第 '+row.floor+' 层确认'].join(' · ')),
+              renderNode(describeValue(d),0,ctx));
+            results.append(line);
+          }
+          offset += page.rows.length;
+          more.hidden = !(offset<page.matched);
+        }
+        for (const input of [time,event]) input.addEventListener('input',()=>show(true));
+        more.addEventListener('click',()=>show(false));
+        const full = el('details','mvk-sub');
+        full.append(el('summary','','查看演变史'));
+        full.addEventListener('toggle',()=>{
+          if (!full.open || full.children.length>1) return;
+          const evo = buildEvolution({...data,key:item.key,collection:item.collection});
+          full.append(el('pre','mvk-dex-evo',formatEvolution(evo,data.config).text));
+        });
+        panel.append(time,event,results,more,full);
+        show(true);
+      });
+      detailPane.append(history);
+    }
     const chips = el('div', 'mvk-floors');
     chips.setAttribute('role', 'group');
     chips.setAttribute('aria-label', '选择哪一层的存档');

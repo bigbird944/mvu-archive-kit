@@ -78,6 +78,10 @@
 .mvk-v-empty { color: var(--mvk-dim); }
 .mvk-v-num { font-variant-numeric: tabular-nums; }
 .mvk-sub { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--mvk-line); }
+.mvk-history { padding: 6px 0; overflow-wrap: anywhere; }
+.mvk-history .mvk-search { box-sizing: border-box; margin-right: 6px; }
+.mvk-history summary { cursor: pointer; padding: 5px 0; }
+.mvk-history .mvk-dex-evo { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9em; }
 .mvk-sub-title { cursor: pointer; padding: 3px 0; color: var(--mvk-dim); font-weight: 600; }
 .mvk-list { margin: 0; padding-left: 1.4em; }
 .mvk-tags { display: flex; flex-wrap: wrap; gap: 4px; }

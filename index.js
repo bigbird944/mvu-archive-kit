@@ -511,7 +511,7 @@ const repairer = createRepairer({
     const cfg = archiveConfig();
     const nc = cfg && cfg.notes;
     const start = structuredClone(vars.stat_data);
-    if (nc) { const box = getPath(start, nc.path); if (box && typeof box === 'object' && Array.isArray(box[nc.summary])) box[nc.summary] = []; }
+    if (nc) { const box = getPath(start, nc.path); if (box && typeof box === 'object' && Array.isArray(box[nc.summary])) box[nc.summary] = []; if (nc.experience && box?.[nc.experience]) box[nc.experience] = {}; }
     const anchor = statAt(chat, id) ? id : plan.from;
     const floors = [anchor, ...plan.steps];
     const steps = plan.steps.map((k, i) => ({ floor: k, prev: statAt(chat, floors[i]), cur: statAt(chat, k) }));
@@ -2592,9 +2592,13 @@ function start() {
   });
   // 额外模型那次请求：<记事> 按它实际带的最近几层重算（已知问题 6）。MVU 在额外模型分析期间会把酒馆全局变量 extra_analysis 设成 true
   on(t.CHAT_COMPLETION_PROMPT_READY, data => {
-    if (!data || data.dryRun || !Array.isArray(data.chat) || !isExtraAnalysis()) return;
-    const n = extraModelHistory();
+    if (!data || data.dryRun || !Array.isArray(data.chat)) return;
+    const n = isExtraAnalysis() && extraModelHistory();
     if (n) runtime.onExtraRequest(data.chat, n);
+    runtime.confirmPrompt(data.chat);
+  });
+  on(t.GENERATE_AFTER_DATA, (data,dryRun) => {
+    if (!dryRun && typeof data?.prompt==='string') runtime.confirmPrompt(data.prompt);
   });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.USER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();

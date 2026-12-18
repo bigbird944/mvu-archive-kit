@@ -2663,8 +2663,8 @@ await test('记事四件套：未了结留在变量里靠开关离场；大总�
     { type: 'insert', args: ['["记事"]["大总结"]', '"新#1"', JSON.stringify(ev)], reason: 'json_patch' }, push('账本到手')];
   round(c4, s => { s.记事.未了结.open00001.活跃 = false; s.记事.大总结[JSON.parse(c4[1].args[1])] = JSON.parse(c4[1].args[2]); s.记事.摘要.push(said); });
   const saved = core.getArchived(h.saved, '大总结', 'evt00001').data;
-  eq([Object.keys(h.stat.记事.大总结), saved.起止, saved.关联对象], [[], [2, 8], ['char00001']], '大总结收走存档；起点取自那条未了结出现的楼层；关联对象是这段时间别的被动过的对象，关键对象和事件自己不重复算');
-  eq([core.getTimeline(h.saved, '大总结', 'evt00001').length, core.stateAt(h.saved.objects.大总结.evt00001).data.关联对象], [1, ['char00001']], '插件补的字段写进了轨迹上的节点，不只是改了最新一份');
+  eq([Object.keys(h.stat.记事.大总结), saved.起止, saved.关联对象], [[], [2, 8], []], '大总结收走存档；起点取自那条未了结出现的楼层；同期动过对象不构成关联');
+  eq([core.getTimeline(h.saved, '大总结', 'evt00001').length, core.stateAt(h.saved.objects.大总结.evt00001).data.关联对象], [1, []], '插件补的字段写进了轨迹上的节点，不只是改了最新一份');
   ok('open00001' in h.stat.记事.未了结, '了结的未了结这一轮还看得到');
   h.send(++floor);
   eq([Object.keys(h.stat.记事.未了结), core.getArchived(h.saved, '未了结', 'open00001').reason], [[], 'absent'], '玩家发出下一条消息：它被移出变量，存档里留着');
@@ -2675,7 +2675,7 @@ await test('记事四件套：未了结留在变量里靠开关离场；大总�
   ok(!g.text.includes('经过：') && !g.text.includes('关联对象'), '简版里没有经过和关联对象');
   h.messages = ['还记得那桩账本案吗？'];
   g = h.rt.onGenerate();
-  ok(g.text.includes('又叫：账本案') && g.text.includes('经过：主角跟踪灰衣人') && g.text.includes('关联对象：艾莉娅（char00001）'), '提到事件的别称：放出全文');
+  ok(g.text.includes('又叫：账本案') && g.text.includes('经过：主角跟踪灰衣人') && !g.text.includes('关联对象：艾莉娅（char00001）'), '提到事件的别称：放出全文');
 
   // 固定只放最新 5 条；更早的按需：提到名字放全文，只提到关键对象放简版
   for (let i = 2; i <= 7; i++) {
@@ -2692,7 +2692,7 @@ await test('记事四件套：未了结留在变量里靠开关离场；大总�
   ok(!g.text.includes('主角跟踪灰衣人到仓库'), '相关的摘要还在最近 10 条以内（聊天记录里看得到）：不重复调出');
   h.config = { ...config, notes: { ...config.notes, skipRecent: 1, showSummaries: 0 } };
   g = h.rt.onGenerate();
-  ok(g.notes.recalled.summaries === 2 && g.text.includes('主角跟踪灰衣人到仓库') && g.text.includes('第 2 层｜艾莉娅提到账本在灰衣人手里') && !g.text.includes('艾莉娅帮主角引开守卫'), '摘要已经排到固定部分之前时：调出和这个对象有关的——贴着它编号的那条、文字里写到它名字的那条；无关的不调');
+  ok(g.notes.recalled.summaries === 1 && g.text.includes('主角跟踪灰衣人到仓库') && !g.text.includes('第 2 层｜艾莉娅提到账本在灰衣人手里') && !g.text.includes('艾莉娅帮主角引开守卫'), '摘要已经排到固定部分之前时：调出和这个对象有关的——只取贴着它编号的那条，其他编号优先于文字匹配');
   h.config = config;
   h.messages = ['说起仓库夺账那一晚。'];
   ok(h.rt.onGenerate().text.includes('经过：主角跟踪灰衣人'), '提到旧事的名字：调出全文');
@@ -2833,7 +2833,7 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   const sums = h.saved.notes.summaries;
   const tags = uid => sums.filter(s => s.uids.includes(uid)).map(s => s.floor);
   eq([sums.length, tags('char00002'), tags('char00003'), tags('open00001'), tags('char00001').length, h.saved.notes.marks, core.getArchived(h.saved, '角色', 'char00002').reason],
-    [45, [2, 6, 8], [4, 16, 18], [2, 10, 12], 41, [{ floor: 42, count: 20 }], 'absent'],
+    [45, [2, 6, 8], [4, 16, 18], [2, 10, 12], 41, [{ floor: 42, count: 20, key:"sum00001", ids:sums.slice(0,20).map(s=>s.id) }], 'absent'],
     '45 条摘要：贴着灰衣人编号的 3 条（他早就离场存档）、老周 3 条、那条未了结 3 条；常驻的艾莉娅贴在 41 条上；总结由前 20 条合并');
   eq(sums.find(s => s.floor === 40).uids, ['char00001'], '第 40 层那条写到了灰衣人，但这一轮没动他的变量，编号只贴了艾莉娅');
   const old = t => (/【和眼下有关的旧记录】\n([\s\S]*?)(?:\n【|\n<\/记事>)/.exec(t || '') || ['', ''])[1].split('\n').filter(l => /^第 \d+ 层｜/.test(l));
@@ -2843,12 +2843,12 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   // 常驻对象不单独成队
   eq(ask(['艾莉娅今天心情不错。']), [], '只提到常驻的艾莉娅：不额外调旧摘要（原来每轮固定带出她最新的 10 条）');
   // 配角的摘要不再被挤掉；同时贴着更多被提到编号的先挑
-  eq(ask(['艾莉娅忽然问起当年码头上那个灰衣人。']), ['第 2 层｜灰衣人在码头对了一句暗语：潮落三更', '第 6 层｜艾莉娅在巷口撞见灰衣人', '第 8 层｜灰衣人离开码头，不知去向', '第 40 层｜艾莉娅说那个灰衣人左手少一根指头'],
-    '同时提到艾莉娅和灰衣人：灰衣人的都调出来（按楼层从早到晚放），连只在文字里写到他的第 40 层那条也在；艾莉娅自己的那几十条不进来');
-  eq(ask(['艾莉娅忽然问起当年码头上那个灰衣人。'], 2), ['第 6 层｜艾莉娅在巷口撞见灰衣人', '第 40 层｜艾莉娅说那个灰衣人左手少一根指头'], '名额只有 2 个：先挑同时涉及两个人的那两条，第 8 层那条比第 6 层新也排在后面');
+  eq(ask(['艾莉娅忽然问起当年码头上那个灰衣人。']), ['第 2 层｜灰衣人在码头对了一句暗语：潮落三更', '第 6 层｜艾莉娅在巷口撞见灰衣人', '第 8 层｜灰衣人离开码头，不知去向'],
+    '同时提到艾莉娅和灰衣人：灰衣人的都调出来（按楼层从早到晚放），第 40 层只贴了其他编号，不认领；艾莉娅自己的那几十条不进来');
+  eq(ask(['艾莉娅忽然问起当年码头上那个灰衣人。'], 2), ['第 6 层｜艾莉娅在巷口撞见灰衣人', '第 8 层｜灰衣人离开码头，不知去向'], '名额只有 2 个：不因正文提及串档');
   // 几个对象轮流挑，谁先挑
-  eq(ask(['老周说起那个灰衣人。'], 2), ['第 18 层｜老周第9轮来送信', '第 40 层｜艾莉娅说那个灰衣人左手少一根指头'], '两个对象两个名额：一人一条，各拿自己最新的');
-  eq(ask(['老周说起那个灰衣人。'], 1), ['第 40 层｜艾莉娅说那个灰衣人左手少一根指头'], '同在最后一条消息里：已经存档的灰衣人先挑');
+  eq(ask(['老周说起那个灰衣人。'], 2), ['第 8 层｜灰衣人离开码头，不知去向', '第 18 层｜老周第9轮来送信'], '两个对象两个名额：一人一条，各拿自己最新的');
+  eq(ask(['老周说起那个灰衣人。'], 1), ['第 8 层｜灰衣人离开码头，不知去向'], '同在最后一条消息里：已经存档的灰衣人先挑');
   eq(ask(['那个灰衣人后来怎样了？', '老周笑了笑，没有回答。'], 1), ['第 18 层｜老周第9轮来送信'], '最后一条消息里提到的老周先挑（灰衣人是前一条消息提到的）');
   // 提到大总结的名字：这件事一步步推进的那几轮
   eq(ask(['还记得码头账本案吗？']), ['第 2 层｜灰衣人在码头对了一句暗语：潮落三更', '第 10 层｜账房先生说封皮被人换过', '第 12 层｜账本在灯塔下找到'],
@@ -2870,11 +2870,11 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   // 演变史（§9.28.4）：用这段聊天拼灰衣人、艾莉娅的经历
   const ev2 = evolve.buildEvolution({ store: h.saved, config, key: 'char00002' });
   eq([ev2.collection, ev2.name, ev2.summaries.map(s => s.floor), ev2.events.map(e => e.key), ev2.digests.length, ev2.latest.reason],
-    ['角色', '灰衣人', [2, 6, 8, 40], ['evt00001'], 1, 'absent'],
-    '灰衣人：贴着编号的 3 条 + 文字里写到他的第 40 层；他在码头账本案的关联对象里；那条总结合并的摘要里有他；最新存档是离场');
+    ['角色', '灰衣人', [2, 6, 8], ['evt00001'], 1, 'absent'],
+    '灰衣人：贴着编号的 3 条，排除第 40 层；他在码头账本案的关联对象里；那条总结合并的摘要里有他；最新存档是离场');
   ok(ev2.changes.some(c => /位置 .+→别处/.test(c.text)) && ev2.changes[ev2.changes.length - 1].text.includes('离场'), '变量变化每个节点一句话：「位置 甲→乙」，最后一条是离场');
   const ev2s = evolve.buildEvolution({ store: h.saved, config, key: 'char00002', limit: 2 });
-  eq([ev2s.summaries.map(s => s.floor), ev2s.summariesTotal, ev2s.summariesCovered], [[2, 6], 4, 2], '超过上限：都已被总结合并，名额给登场那几层（最早的），没放的记着已由总结代替');
+  eq([ev2s.summaries.map(s => s.floor), ev2s.summariesTotal, ev2s.summariesCovered], [[2, 6], 3, 1], '超过上限：都已被总结合并，名额给登场那几层（最早的），没放的记着已由总结代替');
   const ev1 = evolve.buildEvolution({ store: h.saved, config, key: 'char00001' });
   const sumFloors = ev1.summaries.map(s => s.floor);
   eq([ev1.summaries.length, sumFloors[sumFloors.length - 1], ev1.summariesTotal > 30], [30, 90, true], '常驻的艾莉娅超过 30 条：放满 30 条，没合并的（最新到第 90 层）全在');
@@ -2885,7 +2885,7 @@ await test('记事：旧摘要按来源轮流挑——对象、大总结、总�
   h.user = true;
   h.messages = ['老周笑了笑。', '【演变史：char00002 灰衣人】他后来去了哪？'];
   const withEvo = h.rt.onGenerate().text;
-  ok(withEvo.includes('<演变史>') && withEvo.includes('【灰衣人（char00002）】') && withEvo.includes('第 40 层｜艾莉娅说那个灰衣人左手少一根指头') && withEvo.indexOf('<演变史>') > withEvo.indexOf('</记事>'),
+  ok(withEvo.includes('<演变史>') && withEvo.includes('【灰衣人（char00002）】') && !withEvo.split('<演变史>')[1].includes('第 40 层｜艾莉娅说那个灰衣人左手少一根指头') && withEvo.indexOf('<演变史>') > withEvo.indexOf('</记事>'),
     '玩家刚发的消息里有触发词：这一轮放进 <演变史>，接在记事后面');
   h.messages = ['【演变史：char00002 灰衣人】他后来去了哪？', '模型的回复。'];
   h.user = false;
@@ -2959,7 +2959,7 @@ await test('记事：大总结单独一轮——未了结了结后插件单独�
   const a = asks[0];
   ok(a.system.includes('只输出一个 JSON 对象') && a.system.includes('不要写楼层号') && a.system.includes('"关键对象"') && !a.system.includes('"来自"'), '请求的要求：只回 JSON；时间范围写剧情时间、不写楼层；来自不让模型写');
   ok(a.prompt.includes('【这件事】未了结「账本的下落」（open00001）从第 2 层开始，在第 6 层了结。') && a.prompt.includes('在灯塔下找到')
-    && /【材料·摘要】（第 2–6 层，共 3 条）\n第 2 层｜灰衣人带走了账本\n第 4 层｜艾莉娅在码头打听灰衣人\n第 6 层｜账本在灯塔下找到了/.test(a.prompt), '材料：这件事、未了结最后的样子、这一段的全部摘要');
+    && /【材料·摘要】（第 2–6 层，共 2 条）\n第 2 层｜灰衣人带走了账本\n第 6 层｜账本在灯塔下找到了/.test(a.prompt), '材料：这件事、未了结最后的样子、只给明确关联的摘要');
   ok(a.prompt.includes('【了结那一层的正文】\n账本在灯塔下找到了。') && !a.prompt.includes('UpdateVariable'), '带上了结那一层的正文，去掉变量更新块');
   ok(a.prompt.includes('【对象表】') && a.prompt.includes('艾莉娅（char00001）'), '对象表：编号带名字');
   const snap = core.getTimeline(h.saved, '大总结', 'evt00001');
@@ -4029,7 +4029,7 @@ await test('必装：按版块拼出结构、初始变量、面板；每个版�
   ok(built.components.scripts[0].content.includes('await (async () =>') && !/^import /m.test(built.components.scripts[0].content), '结构适配器换成按镜像加载');
   // 同一个版块在几套预设里一字不差：现在只有必装用；记事一段和旧三套一字不差
   const block = text => /\/\/ @记事:begin[\s\S]*?\/\/ @记事:end/.exec(text.replace(/\r/g, ''))[0];
-  eq(parts.initVar.记事, JSON.parse(oldPreset('仅记录').initVar).记事, '记事的初始变量一样');
+  eq(parts.initVar.记事, {...JSON.parse(oldPreset('仅记录').initVar).记事, 经历:{}}, '原四项不变，新增空经历');
   let bad = '';
   try { mvu.buildMvuComponents('必装', { ...files, sections: files.sections.map(s => (s.id === '基础' ? { ...s, kit: '角色:\n  名字字段: 名称\n' } : s)) }, { parseYaml: kitParse }); } catch (e) { bad = e.message; }
   ok(bad.includes('作者参数有问题') && bad.includes('名字字段'), `作者参数写错就不装：${bad}`);
@@ -4044,8 +4044,8 @@ await test('必装：作者参数（[mvu_kit]）解析出的配置——编号�
   const c = core.normalizeConfig(built.adapterConfig);
   eq(c.errors, [], '配置检查通过');
   const cols = Object.fromEntries(c.config.collections.map(x => [x.id, x]));
-  eq(Object.keys(cols), ['总结', '大总结', '未了结', '世界', '世界法则', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词'], '集合');
-  eq(Object.fromEntries(Object.entries(cols).map(([k, x]) => [k, x.uid.prefix])), { 总结: 'sum', 大总结: 'evt', 未了结: 'open', 世界: 'world', 世界法则: 'law', 角色: 'char', 技能: 'skill', 物品: 'item', 事项: 'task', 地点: 'loc', 势力: 'fac', 据点: 'base', 群组: 'grp', 载具: 'veh', 特定名词: 'term' }, '编号前缀照 §9.25.9');
+  eq(Object.keys(cols), ['总结', '大总结', '未了结', '经历', '世界', '世界法则', '角色', '技能', '物品', '事项', '地点', '势力', '据点', '群组', '载具', '特定名词'], '集合');
+  eq(Object.fromEntries(Object.entries(cols).map(([k, x]) => [k, x.uid.prefix])), { 总结: 'sum', 大总结: 'evt', 未了结: 'open', 经历: 'exp', 世界: 'world', 世界法则: 'law', 角色: 'char', 技能: 'skill', 物品: 'item', 事项: 'task', 地点: 'loc', 势力: 'fac', 据点: 'base', 群组: 'grp', 载具: 'veh', 特定名词: 'term' }, '编号前缀照 §9.25.9');
   eq(cols.地点.uid.by, { field: '层级', map: { 洲际: 'cont', 疆域: 'terr', 省际: 'prov', 城市: 'city', 乡镇: 'town', 城区: 'area', 街道: 'street', 场所: 'loc', 位置: 'zone' } }, '地点按层级换前缀');
   eq(Object.entries(cols).filter(([, x]) => x.ownerField).map(([k]) => k), ['技能', '物品', '载具'], '跟着持有者走的只有技能、物品、载具（角色、地点的归属只用来读关系）');
   eq(Object.entries(cols).filter(([, x]) => x.presence).map(([k]) => k), ['未了结', '角色', '技能', '物品', '事项', '载具'], '常驻型才有活跃开关；按需型、引用型这一版留在变量里');
@@ -4072,7 +4072,7 @@ await test('必装：结构真跑一遍；结构签名、规则里的模板都�
   // 签名 ↔ 结构
   const keysOf = name => {
     if (name === '当前场景' || name === '主角') return Object.keys(S.parse({})[name]);
-    if (['总结', '大总结', '未了结'].includes(name)) return Object.keys(S.parse({ 记事: { [name]: { k: {} } } }).记事[name].k);
+    if (['总结', '大总结', '未了结', '经历'].includes(name)) return Object.keys(S.parse({ 记事: { [name]: { k: {} } } }).记事[name].k);
     return Object.keys(S.parse({ [name]: { x00001: {} } })[name].x00001);
   };
   for (const s of files.sections.filter(x => x.id !== '通用规则')) {
@@ -4108,7 +4108,7 @@ await test('必装：装到副本上——卡里不另存适配配置，世界�
   eq(kits.map(e => [e.comment, e.disable]), [['[mvu_kit][存档插件]核心', true], ['[mvu_kit][存档插件]基础字段', true]], '两条作者参数条目，关着');
   const src = await kitMod.kitEntriesOf(card, async n => t.worlds[n] || null);
   const got = kitMod.parseKitEntries({ entries: src.entries, parse: kitParse, variables: JSON.parse(entries.find(e => e.comment === '[InitVar][存档插件]初始变量').content) });
-  eq([src.source, got.found, got.errors, got.warnings, got.config.collections.length], ['world', 2, [], [], 15], '插件从副本世界书读回作者参数：没有错、没有提醒');
+  eq([src.source, got.found, got.errors, got.warnings, got.config.collections.length], ['world', 2, [], [], 16], '插件从副本世界书读回作者参数：没有错、没有提醒');
   const p = set.createProfiles();
   set.recordAuthorEntry(p, r.target, card, { config: got.config, hash: got.hash, world: r.worldName, source: 'world', names: got.names });
   const prof = set.resolveProfile(p, r.target, card);
@@ -4893,7 +4893,7 @@ await test('第 28 条：UP 附加的条目——作者参数读得通，规则�
   ok(rules.includes('【记事】') && !rules.includes('{{记事规则}}'), '记事规则填进去了');
   ok(!/"op":\s*"insert"/.test(rules) && !/(^|[^a-zA-Z])insert \//.test(rules) && /"op": "add"/.test(rules), 'UP 用 JSONPatch：新建写 add，不写 insert');
   ok(!JSON.stringify(base.entries).includes('registerMvuSchema'), '不带注册结构的脚本（不然 UP 升级会停用它自己的结构）');
-  eq(JSON.parse(base.entries[0].content), { 记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: {} } }, '初始变量只有记事');
+  eq(JSON.parse(base.entries[0].content), { 记事: { 摘要: [], 总结: {}, 大总结: {}, 未了结: {}, 经历: {} } }, '初始变量只有记事');
   const full = upmod.buildUpAddon(await upFiles({ extras: true, withRules: true }), { extras: true, withRules: true, parseYaml: kitParse });
   eq(Object.keys(full.initVar), ['记事', '技能', '状态效果', '地点', '势力'], '扩展加了四类');
   eq(full.entries.filter(e => e.comment.startsWith('[mvu_plot]')).map(e => e.comment), upmod.UP_PLAY.map(upmod.upPlayName), '通用规则四条');
@@ -5156,7 +5156,7 @@ await test('第 14 条：合并适配配置——原生卡的集合 + 记事；�
   const merged = rwMod.mergeReworkConfig(native0, kit.config, ['角色']);
   const n = core.normalizeConfig(merged);
   eq(n.errors, [], '合并后的配置通过检查');
-  eq(n.config.collections.map(c => c.path), ['角色', '物品', '记事.总结', '记事.大总结', '记事.未了结'], '原生卡的集合在前，记事三栏在后');
+  eq(n.config.collections.map(c => c.path), ['角色', '物品', '记事.总结', '记事.大总结', '记事.未了结','记事.经历'], '原生卡的集合在前，记事四栏在后');
   eq([n.config.collections[0].presence.field, n.config.sweep, n.config.notes.path], ['活跃', 'user', '记事'], '角色按活跃离场、玩家发消息时移出；记事装上了');
   let err = '';
   try { rwMod.mergeReworkConfig(null, kit.config); } catch (e) { err = e.message; }

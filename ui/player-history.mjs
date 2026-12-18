@@ -16,7 +16,15 @@ export function browseHistory(store,{floor,allow,project,format,valid:check=()=>
       const at=n=>{
         if(!valid()||!floors.includes(n))return null;
         const snap=stateAt(entry,n);
-        return snap?.data&&project(table,id,structuredClone(snap.data))||null;
+        if (!snap?.data) return null;
+        const raw = structuredClone(snap.data);
+        if (table==='经历') {
+          if (!permitted.has(raw.对象) || (raw._reply && store.floorSigs?.[snap.floor]!==raw._reply)) return null;
+          delete raw._reply;
+          for (const key of ['关联对象','关联事件']) if (Array.isArray(raw[key])) raw[key]=raw[key].filter(ref=>permitted.has(ref));
+          if (!permitted.has(raw.更正)) delete raw.更正;
+        }
+        return project(table,id,raw)||null;
       };
       const data=at(floors[0]);if(!data)continue;
       const first=store.named?.[table]?.[id];
@@ -48,7 +56,8 @@ export function sourcesAt(rows,cur,current){
     if(floor==null||r===cur)return [];
     const record=r.at(floor);
     if(!record)return [];
-    const linked=has(data.来源引用,r.id)||r.table==='事件'&&has(record.涉及,cur.id)||
+    const linked=has(data.来源引用,r.id)||has(data.关联事件,r.id)||
+      r.table==='经历'&&record.对象===cur.id||r.table==='事件'&&has(record.涉及,cur.id)||
       r.table==='关系'&&[record.主体,record.客体].includes(cur.id);
     return linked?[{id:r.id,table:r.table,floor,record}]:[];
   });

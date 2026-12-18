@@ -1,3 +1,4 @@
+import {experiences} from './experience.mjs';
 import {readContext,resolve,view} from './read.mjs';
 import {getPath,latestOf} from './core.mjs';
 
@@ -26,7 +27,8 @@ function noteTrail(store, config, rows, limit) {
       result.unresolved++;
       continue;
     }
-    const ids = selected.filter(x => x.index >= lo && x.index < hi).map(x => x.id);
+    if (marks[i].key && marks[i].key!==key) continue;
+    const ids = selected.filter(x => marks[i].ids ? marks[i].ids.includes(x.id) : x.index >= lo && x.index < hi).map(x => x.id);
     if (ids.length) result.digests.push({key,floor:snap.floor,summaries:ids});
   }
   for (const [key,entry] of Object.entries(store.objects?.[nc.event] || {})) {
@@ -97,8 +99,19 @@ export function traceObject(snapshot,id,edges,limit=24){
   const omitted=links.size-rows.length, missing=refs.size-resolved.length;
   const omittedSources=Math.max(0,sources.length-limit), revoked=resolved.length-sources.length;
   if (edges.notes === true) extras.notes=noteTrail(ctx.store,ctx.config,rows,limit);
-  const truncated=!!(omitted || omittedSources || extras.notes?.omitted);
+  if (edges.experiences && ctx.config.notes?.experience) {
+    const options = typeof edges.experiences==='object' ? edges.experiences : {};
+    const history = experiences(snapshot,id,{...options,limit,...(edges.world && target.data?.[edges.world] ? {world:home} : {})});
+    if (history.status==='invalid') return {status:'invalid'};
+    extras.experiences = history;
+    if (edges.notes && history.status==='hit') {
+      const via = new Set(history.rows.flatMap(x=>x.data.关联事件||[]));
+      for (const row of rows) via.add(row.key);
+      extras.notes = noteTrail(ctx.store,ctx.config,[...via].map(key=>({key})),limit);
+    }
+  }
+  const truncated=!!(extras.experiences?.omitted || omitted || omittedSources || extras.notes?.omitted);
   return structuredClone({status:'hit',target,rows,...extras,sources:sources.slice(-limit),omitted,missing,omittedSources,
-    revoked,truncated,incomplete:!!(truncated || missing || extras.notes?.deleted || extras.notes?.unresolved),
+    revoked,truncated,incomplete:!!(truncated || extras.experiences?.deleted || extras.experiences?.unresolved || missing || extras.notes?.deleted || extras.notes?.unresolved),
     window:{limit,matched:links.size,returned:rows.length}});
 }
