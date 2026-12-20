@@ -61,6 +61,14 @@ export function buildViewModel(input) {
   const order = [...cols.map(c => c.id), ...Object.keys(objects).filter(id => !labelOf.has(id))];
 
   const groups = [];
+  // 主角只有一份资料。给经历提供入口，不伪造角色存档或楼层快照。
+  if (input?.player && config?.notes?.experience) {
+    const key = input.player.编号;
+    groups.push({id:'主角',label:'主角',known:true,items:[{
+      id:'主角\u0000'+key, collection:'主角', key, name:text(input.player.名称)||'主角',
+      aliases:['主角'], player:true, floor:null, snapshots:[], reason:'player',
+    }]});
+  }
   for (const id of order) {
     const entries = objects[id];
     if (!isObj(entries)) continue;

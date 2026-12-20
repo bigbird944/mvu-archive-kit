@@ -4,6 +4,8 @@
 // 卡片结构依据：ST-UniPhone 提交 54bf570 的注入代码（data.character_book.entries、
 // data.extensions.regex_scripts、data.extensions.tavern_helper.scripts）。未在真实酒馆验证。
 
+import { withoutPresetSummary } from './mvupreset.mjs';
+
 export const KIT_VERSION = '0.9.0';
 export const META_KEY = 'mvk_archive';      // 写在 card.data.extensions 下的安装记录
 export const ID_PREFIX = 'mvk-';            // 本插件加进卡里的脚本、正则的编号前缀
@@ -90,7 +92,7 @@ export function inspectCard(card, { statData, extraEntries } = {}) {
   return {
     name: str(card && card.data && card.data.name) || str(card && card.name),
     hasMvu,
-    installed: isObj(meta) && meta.installed === true ? { version: str(meta.version), injectedAt: str(meta.injectedAt), summaryMode: str(meta.summaryMode), mvuPreset: str(meta.mvuPreset) } : null,
+    installed: isObj(meta) && meta.installed === true ? { version: str(meta.version), injectedAt: str(meta.injectedAt), summaryMode: str(meta.summaryMode), mvuPreset: str(meta.mvuPreset), ...(meta.upFull === true ? { upFull: true } : {}) } : null,
     summary: {
       found: findings.some(f => f.confidence === 'high'),
       maybe: findings.some(f => f.confidence === 'low'),
@@ -262,6 +264,7 @@ export function planInjection(card, { components = {}, summaryMode = '', inspect
   };
   out.data.extensions ||= {};
   const ext = out.data.extensions;
+  if (mvuPreset && summaryMode === 'keep-original') components = withoutPresetSummary(components);
   const wanted = list => (Array.isArray(list) ? list : []).filter(c => isObj(c) && !(summaryMode === 'keep-original' && c.role === 'summary'));
   const strip = c => { const { role, ...rest } = clone(c); return rest; };
 

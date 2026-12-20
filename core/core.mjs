@@ -8,6 +8,16 @@ export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 
 export const CORE_VERSION = '0.9.0';
+export const PLAYER_ID = 'char00000';
+
+// 只识别自带结构显式声明的主角。旧卡和自定义集合已有的零号不能被冒领。
+export function presetPlayer(stat, config, store) {
+  const player = stat?.主角;
+  if (player?.编号 !== PLAYER_ID || !config?.collections?.some(c => c.id === '角色' && c.uid?.prefix === 'char')) return null;
+  if (config.collections.some(c => Object.hasOwn(getPath(stat, c.path) || {}, PLAYER_ID)
+    || Object.hasOwn(store?.objects?.[c.id] || {}, PLAYER_ID))) return null;
+  return player;
+}
 
 export const DEFAULTS = Object.freeze({
   checkpointEvery: 20, // 存档轨迹：只记改动的节点攒满几个就存一份整份（重算时最多往后叠这么多步）

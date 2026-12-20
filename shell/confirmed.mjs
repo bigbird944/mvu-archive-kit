@@ -67,8 +67,25 @@ export function floorTarget(context, index) {
     identity = key;
     return true;
   }
-  const key = () => JSON.stringify([avatar, swipe, identity, stringHash(String(row.mes).replace(/\n\n<StatusPlaceHolderImpl\/>$/, ''))]);
-  const receipt = () => valid() && identity != null ? row.mvk_archive_notes?.[key()] : null;
+  // 删除前一候选会改变槽位。只有候选自己的标识与当前回复吻合且唯一时才跨槽查找。
+  const stable = () => Array.isArray(row.swipe_info) && replyId(row.swipe_info[swipe]) === identity &&
+    !row.swipe_info.some((info,i) => i !== swipe && replyId(info) === identity);
+  const textHash = () => stringHash(String(row.mes).replace(/\n\n<StatusPlaceHolderImpl\/>$/, ''));
+  const key = () => JSON.stringify([avatar, stable() ? null : swipe, identity, textHash()]);
+  function receipt() {
+    if (!valid() || identity == null) return null;
+    const all = row.mvk_archive_notes;
+    if (!all || all[key()] || !stable()) return all?.[key()] ?? null;
+    // 兼容以前带槽位的键。多个旧副本都匹配时不猜。
+    const hash = textHash(), matches = [];
+    for (const [k,value] of Object.entries(all)) {
+      let tuple;
+      try { tuple = JSON.parse(k); } catch { continue; }
+      if (Array.isArray(tuple) && tuple.length === 4 && tuple[0] === avatar && Number.isInteger(tuple[1]) &&
+          tuple[2] === identity && tuple[3] === hash) matches.push(value);
+    }
+    return matches.length === 1 ? matches[0] : null;
+  }
   function remember(value) {
     if (!valid() || identity == null) throw Error('缺少可核对的回复标识');
     const all = row.mvk_archive_notes;

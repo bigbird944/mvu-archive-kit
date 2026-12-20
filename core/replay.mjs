@@ -44,9 +44,13 @@ export function applyChange(target, prev, cur) {
  * @param steps  [{ floor, prev, cur }]：之后每一层原来的变量和它前一层原来的变量（按楼层从小到大）
  * @returns 叠完的变量（最后一层的新变量）
  */
-export function replayStats(start, steps) {
+export function replayStats(start, steps, review) {
   let out = clone(start);
-  for (const s of Array.isArray(steps) ? steps : []) out = applyChange(out, s.prev, s.cur);
+  for (const s of Array.isArray(steps) ? steps : []) {
+    const before = review && clone(out);
+    out = applyChange(out, s.prev, s.cur);
+    if (review) review(s.floor, before, out);
+  }
   return out;
 }
 

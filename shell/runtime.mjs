@@ -16,7 +16,8 @@
 
 import {stringHash} from '../core/vector.mjs';
 import {floorTarget, commitGate, policy} from './confirmed.mjs';
-import {same} from '../core/history.mjs';
+import {same,stateAt} from '../core/history.mjs';
+import {replayStats} from '../core/replay.mjs';
 import * as core from '../core/core.mjs';
 import { assignUids, commandTarget, checkReferences } from '../core/uid.mjs';
 import { repairNotes, collectNotes, insertSummaries, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
@@ -189,7 +190,7 @@ export function createRuntime(host) {
   const saveCard = () => { if (card && typeof host.writeCardDex === 'function') host.writeCardDex(card); };
   const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
   const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
-  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, retrieval: null, error: '' });
+  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, retrieval: null, error: '', rejected: false });
   const last = blank();
 
   const getStore = () => {
@@ -576,6 +577,36 @@ export function createRuntime(host) {
     return res;
   }
 
+  function reviewAt(reviewId, floor, before, expected, historical=false, writes=[]) {
+    const stored={};
+    const source=host.readSnapshotStore?host.readSnapshotStore():host.readStore();
+    const sigs=host.getChatSigs?.();
+    if(!source||sigs&&Object.entries(source.floorSigs??{}).some(([k,s])=>Number(k)<=floor&&s&&sigs[k]!==s))
+      throw Error('当前分支存档尚未对齐');
+    for(const col of host.getConfig().collections){
+      if(col.inbox)continue;
+      for(const [key,entry] of Object.entries(source.objects?.[col.id]??{})){
+        const last=historical?stateAt(entry,floor):core.latestOf(entry);
+        if(last&&last.floor<=floor&&['absent','overflow','ondemand'].includes(last.reason))
+          (stored[col.id]??={})[key]=structuredClone(last.data);
+      }
+    }
+    // 只在本轮确实有经历投递时预检，在副本上跑同一套归档判断。
+    const config=host.getConfig(), box=config.collections.find(c=>c.id===config.notes?.experience);
+    const archiveReady=[];
+    if(box&&Object.keys(core.getPath(expected,box.path)??{}).length){
+      const result={archived:[],evict:[]},sig=String(host.getFloorSig?.(floor)||'');
+      collectExperiences({store:structuredClone(source),config,stat:structuredClone(expected),before,floor,sig,result});
+      // 酒馆会对同一条回复再次解析。只复认同楼同一回复且通过内容比对的原记录。
+      const added=new Set(result.archived.map(x=>x.key));
+      for(const {key} of result.evict){
+        const old=core.latestOf(source.objects?.[box.id]?.[key]);
+        if(added.has(key)||sig&&old?.floor===floor&&old.data._reply===sig)archiveReady.push(key);
+      }
+    }
+    host.reviewUpdate({id:reviewId,floor,before:structuredClone(before),after:structuredClone(expected),stored,archiveReady,writes,historical});
+  }
+
   function report(kind, job, actual) {
     const nc = host.getConfig()?.notes;
     const box = nc && core.getPath(actual,nc.path);
@@ -605,6 +636,8 @@ export function createRuntime(host) {
      */
     onCommandParsed(variables, commands, text) {
       gate?.check();
+      // 新一轮解析开始时清掉上一轮审核拒绝的标记，避免补写外壳误认旧拒绝。
+      last.rejected = false;
       flushDeleted();
       if (gate && processing?.target) {
         interrupted.set(processing.variables, {at:processing, readBack, renames, touched});
@@ -628,6 +661,19 @@ export function createRuntime(host) {
         const source = gate ? core.repairStore(host.readStore()) : getStore();
         // 先把临时键换成编号，再找要读回的（换完的新编号在变量和仓库里都没有，不会被误当成读回）
         const ids = assignUids({ config, stat, store: source, commands, floor: processing ? processing.floor : undefined });
+        // 自动编号后、引用裁剪和 MVU 逐项校验前，给本次审核保留原意。不能只比对最后幸存的字段。
+        if (processing && host.reviewId?.() && Array.isArray(commands)) {
+          processing.writes = commands.flatMap(c => {
+            const path = commandPaths([c])[0];
+            if (!path) return [];
+            const raw = c.args?.at(-1) ?? c.value;
+            let value = raw;
+            if (typeof raw === 'string') {
+              try { value = JSON.parse(raw); } catch { /* MVU 也允许未加引号的文字 */ }
+            }
+            return [{type:c.type ?? c.op, path, value:structuredClone(value)}];
+          });
+        }
         last.assigned = ids.assigned.length;
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
@@ -669,7 +715,6 @@ export function createRuntime(host) {
           processing = null;
           readBack = []; renames = []; touched = [];
         }
-        if (at && at.replay) return { skipped: true, replay: true, floor: at.floor };
         if (at && at.old) {
           guard('清空投递口时出错', () => clearInbox(isObj(variables) ? variables.stat_data : null));
           return { skipped: true, floor: at.floor };
@@ -679,7 +724,24 @@ export function createRuntime(host) {
         const expected = structuredClone(stat);
         delete expected.$internal; // MVU 本轮显示用的临时数据，写回前会移除
         const job = {expected, before: structuredClone(before?.stat_data || {}), rb, rn, touched:ids,mergeBatch:delivered};
-        delivered = null;
+        if (!at?.replay) delivered = null;
+        const reviewId=host.reviewId?.();
+        if(typeof reviewId==='string'&&reviewId&&(at?.replay||!gate||at?.target?.valid())){
+          try{
+            reviewAt(reviewId,at?.floor??host.getFloor(),job.before,expected,at?.replay,at?.writes);
+            if(at?.replay)replay.checked={before:job.before,expected};
+          }catch(error){
+            for(const k of Object.keys(stat))delete stat[k];
+            Object.assign(stat,structuredClone(job.before));
+            last.rejected = true;
+            last.commitState = 'rejected';
+            last.commit = '审核拒绝，变量未写入。';
+            if(at?.replay)replay.error=error;
+            else host.reviewFailed?.(error.message,at?.floor??host.getFloor());
+            return {rejected:true};
+          }
+        }
+        if (at?.replay) return { skipped: true, replay: true, floor: at.floor };
         if (!gate) return publish({...job, variables});
         if (!at?.target?.valid() || at.variables !== variables) return null;
         const floor = at.floor;
@@ -702,6 +764,7 @@ export function createRuntime(host) {
       readBack = []; renames = []; touched = [];
       last.commitState = '';
       last.commit = '';
+      last.rejected = false;
     },
     checkUpdate() { return gate?.check(); },
     // 卡端已回读的独立确认楼。不能再跑一次同楼回退，回退会删除已经收过的摘要。
@@ -735,11 +798,11 @@ export function createRuntime(host) {
       try {
         for (;;) {
           const config = host.getConfig();
-          if (!config || !config.notes || !(config.notes.eventAsk > 0)) break;
+          if (!config || !config.notes || config.summary?.mode === 'keep-original' || !(config.notes.eventAsk > 0)) break;
           const s = getStore();
           const p = nextPendingEvent(s);
           if (!p) break;
-          const ask = buildEventRequest({ store: s, config, pending: p, floorText: host.getStoryText?.(p.to) ?? host.getFloorText?.(p.to) ?? '' });
+          const ask = buildEventRequest({ store: s, config, pending: p, stat: host.getStat?.(), floorText: host.getStoryText?.(p.to) ?? host.getFloorText?.(p.to) ?? '' });
           host.log('info', `单独写大总结：${p.name}（${p.open}，第 ${p.from}–${p.to} 层）`);
           let reply = '';
           let error = '';
@@ -1037,11 +1100,22 @@ export function createRuntime(host) {
      * 中途失败调 endReplay() 不带参数，只退出重演模式。
      */
     beginReplay(floor) { replay = Number.isInteger(floor) ? { floor, touched: [] } : null; },
+    // 补写和后续每一层都在副本上按原楼核对。任何一层拒绝，调用方不可写回末楼。
+    replayChecked(floor, before, statN, start, steps) {
+      if (replay?.floor !== floor) throw Error('补写目标已切换');
+      if (replay.error) throw replay.error;
+      const id=host.reviewId?.();
+      if (typeof id!=='string'||!id) return replayStats(start,steps);
+      // 兼容没有发出更新结束事件的解析器，核对最终实际返回的变量。
+      if (!same(replay.checked?.before,before)||!same(replay.checked?.expected,statN))
+        reviewAt(id,floor,before,statN,true);
+      return replayStats(start,steps,(n,prev,cur)=>reviewAt(id,n,prev,cur,true));
+    },
     endReplay(args) {
       const r = replay;
       replay = null;
       processing = null;
-      if (!r || !args) return null;
+      if (!r || r.error || !args) return null;
       return guard('记补写重演时出错', () => {
         const config = host.getConfig();
         const { statN, lastFloor, lastStat } = args;
@@ -1148,7 +1222,24 @@ export function createRuntime(host) {
         if (!store || (sigs && Object.entries(store.floorSigs||{}).some(([f,s])=>s && sigs[f]!==s))) return null;
         return {store,config:host.getConfig(),variables:host.getStat()||{},card:host.readCardDex?.()||{}};
       }
-      return Object.freeze({...read, experiences(id,options) {
+      // 只给出当前分支可补读的编号，正文仍由 browse 按调用方视角裁剪。
+      return Object.freeze({...read, offstage({collections,floor}={}) {
+        try {
+          if(!Array.isArray(collections)||!Number.isInteger(floor)||floor<0)return {status:'invalid'};
+          const snap=activeSnapshot();
+          if(!snap?.config)return {status:'unavailable'};
+          const rows=[];
+          for(const col of snap.config.collections){
+            if(col.inbox||!collections.includes(col.id))continue;
+            for(const [id,entry] of Object.entries(snap.store.objects?.[col.id]||{})){
+              const last=core.latestOf(entry);
+              if(last&&last.floor<=floor&&['absent','overflow','ondemand'].includes(last.reason))
+                rows.push({id,collection:col.id,floor:last.floor});
+            }
+          }
+          return {status:'ok',rows};
+        }catch{return {status:'error'};}
+      }, experiences(id,options) {
         try {
           const snapshot = activeSnapshot();
           return snapshot ? experiences(snapshot,id,options) : {status:'unavailable'};

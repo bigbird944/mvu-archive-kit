@@ -2614,6 +2614,7 @@ await test('记事四件套：摘要、总结、大总结写完即收走，存�
   ok(g.text.startsWith('<记事>') && g.text.includes('别相信穿灰衣的人') && !g.text.includes('第10轮的事'), '放的是较早的那几条，原话照样带着');
   round('第20轮的事');
   g = h.rt.onGenerate();
+  ok(g.text.includes('【本轮请写一条总结】') && g.text.includes('仅在更新变量时') && g.text.includes('不要在正文输出'), '合并提示只要求更新变量，正文不额外写总结');
   eq([g.notes.merge, g.notes.unmerged, (g.text.match(/未合并｜/g) || []).length, (g.text.match(/已合并｜/g) || []).length], [true, 20, 20, 0], '满 20 条：提示词里要求写总结，并把 20 条都标成未合并交给模型');
 
   // 模型这一轮写了总结（同时照常写一条摘要）
@@ -3051,6 +3052,7 @@ await test('记事：单独写大总结的几个零件——读回复、发编�
   store.notes.pending = [p2];
   notesMod.recordEvent({ store, config, pending: p2, data: { 名称: '账本案', 关键对象: ['char00001', 'sum00001', 'open00002'] } });
   eq(core.getArchived(store, '大总结', 'evt00001').data.关键对象, ['char00001'], '关键对象也只留普通对象');
+  eq(core.getArchived(store, '大总结', 'evt00001').data.关联对象, [], '同轮写入的总结和另一条未了结不能被自动补回关联对象');
 });
 
 await test('自动存档：回复里写了变量更新、变量却没变时认得出来（更新块格式坏了，MVU 没执行）', () => {
@@ -4094,6 +4096,20 @@ await test('必装：结构真跑一遍；结构签名、规则里的模板都�
   eq([v.物品.item00001.活跃, v.物品.item00001.归属, v.物品.item00002.状况, v.物品.item00002.活跃], [false, ['主角'], '完好', true], '物品：数量归零当离场（活跃变 false，不删）；状况写歪回到完好');
   eq([v.地点.loc00001.层级, v.群组.grp00001.人数], ['场所', 30], '地点层级写歪回到场所；人数写成文字也收');
   ok(S.parse({ 角色: { c: { 外貌: '长'.repeat(400), 状态: '短'.repeat(100) } } }).角色.c.外貌.length === 300, '描述类最多 300 字');
+});
+
+await test('全面向手机联动：只改副本，重装关闭后撤掉专属字段和规则', async () => {
+  const t = fakeTavern({ cards: { '白.png': plainCard() } });
+  const io = { ...t.io, readFile: async p => readFileSync(plugin(p), 'utf8'), parseYaml: kitParse };
+  const first = await cardio.installPreset(io, { avatar:'白.png', presetId:'全面向', upFull:true });
+  ok(first.target !== '白.png' && !kit.inspectCard(t.cards['白.png']).installed, '原卡不变');
+  ok(kit.inspectCard(t.cards[first.target]).installed.upFull, '副本记录手机联动');
+  const entries = () => Object.values(t.worlds[first.worldName].entries);
+  const rules = () => entries().filter(e => e.comment.includes('手机联动'));
+  const init = () => JSON.parse(entries().find(e => e.comment.startsWith('[InitVar]')).content);
+  ok(rules().length === 1 && !rules()[0].disable && init().手机补充, '同时生成手机规则和字段');
+  await cardio.installPreset(io, { avatar:first.target, presetId:'全面向', upFull:false });
+  ok(!kit.inspectCard(t.cards[first.target]).installed.upFull && !rules().length && !init().手机补充, '关闭时配套撤掉');
 });
 
 await test('必装：装到副本上——卡里不另存适配配置，世界书里有关着的 [mvu_kit] 条目，插件读得回来', async () => {
@@ -5336,16 +5352,16 @@ await test('第 13 条：补写中间楼层（外壳）——列出写坏的楼�
       config: core.normalizeConfig({ collections: [] }).config,
       chat: [{ mes: '开场' }, { is_user: true, mes: '甲' }, { mes: BROKEN, swipe_id: 0 }, { is_user: true, mes: '乙' }, { mes: '好。\n' + UPD, swipe_id: 0 }],
       chatId: 'c1', mode: '随AI输出', mvu: true, reply: '好的\n' + UPD, notes: [], gens: [], written: [], replays: [],
-      plan: { ok: true, from: 0, steps: [4], prevStat: { 地点: '码头' } }, replayResult: { ok: true, last: 4, summaries: 1 }, retry: { ok: true },
+      plan: { ok: true, from: 0, steps: [4], prevStat: { 地点: '码头' } }, replayResult: { ok: true, last: 4, summaries: 1 }, retry: { ok: true }, applyResult: true,
     };
     Object.assign(s, over);
     s.r = repairShell.createRepairer({
       getConfig: () => s.config, getChat: () => s.chat, getChatId: () => s.chatId, hasMvu: () => s.mvu, updateMode: () => s.mode,
       async generate(p, opts) { s.gens.push([p, opts]); if (s.during) await s.during(); return s.reply; },
-      async applyVariables() { return true; },
+      async applyVariables() { return s.applyResult; },
       async writeMessage(id, text) { s.written.push([id, text]); s.chat[id].mes = text; },
       planReplay: () => s.plan,
-      async replayFrom(id, text, plan) { s.replays.push([id, text, plan]); return s.replayResult; },
+      async replayFrom(id, text, plan) { s.replays.push([id, text, plan]); const result = s.replayResult; if (s.afterReplay) s.afterReplay(); return result; },
       async retryExtra() { s.retried = (s.retried || 0) + 1; return s.retry; },
       notify: (level, m) => s.notes.push(level + ':' + m), log() {},
     });
@@ -5382,6 +5398,17 @@ await test('第 13 条：补写中间楼层（外壳）——列出写坏的楼�
   s = make({ mode: '额外模型解析' });
   eq([(await s.r.repairFloor(2)).result, s.gens.length], ['extra-model', 0], '额外模型的卡：中间楼层不补');
   eq((await s.r.repairFloor(1)).result, 'not-reply', '用户消息：不补');
+
+  // 审核拒绝时变量已经回退，补写外壳不能把修好的正文写回并误报成功。
+  s = make({ applyResult: { rejected: true, reason: '余额不足' } });
+  s.chat[4].mes = BROKEN;
+  r = await s.r.check({ manual: true });
+  eq([r.result, s.written.length], ['review-rejected', 0], '审核拒绝：不写正文，返回明确拒绝状态');
+
+  // 中间楼重演返回后聊天身份发生变化时，不能再写旧楼层正文。
+  s = make({ afterReplay: () => { s.chatId = 'c2'; } });
+  r = await s.r.repairFloor(2);
+  eq([r.result, s.written.length], ['changed', 0], '重演后换聊天：不写旧楼层正文');
 
   // 最后一层交给 check；额外模型的卡点 MVU 的按钮重试
   s = make({ mode: '额外模型解析' });

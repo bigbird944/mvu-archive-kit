@@ -53,7 +53,7 @@ const 附属 = 可选(z.object({
   射程: 可选(limitedStr(短字上限)),
   伤害类型: 可选(limitedStr(短字上限)),
   防御加成: 可选数表(numMap()),        // 和战斗者的「防御」同一写法
-  载量: 可选(z.object({ 当前: safeNum(0), 上限: safeNum(0), 单位: limitedStr(短字上限) }).prefault({})), // 弹药、能源：发、次、小时
+  载量: 可选(z.object({ 当前: safeNum(0), 上限: safeNum(0), 单位: limitedStr(短字上限) }).prefault({}).transform(限制计量)), // 弹药、能源：发、次、小时
   可充能: 可选(safeBool(false)),
   兼容弹药: 可选(limitedStr(短字上限)),
   效果: 可选(tags()),              // 效果编号

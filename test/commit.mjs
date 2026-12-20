@@ -83,6 +83,49 @@ function helperFixture(){
   m.variables.push({stat_data:initial()});
   return h;
 }
+test('删除候选 A 后 B 的摘要按自身编号恢复，新旧副本均可重开',()=>{
+  for(const legacy of [false,true]){
+    const h=helperFixture(),m=h.c.chat[1];
+    h.write(h.parse());h.drain();
+    m.swipe_id=1;m.extra={};h.rt.onSwiped(1);
+    const v=h.parse();m.variables[1]=v;h.drain();
+    const id=replyId(m),notes=structuredClone(h.saved.notes.summaries);
+    assert.equal(notes.length,1);
+    if(legacy){
+      const all=m.mvk_archive_notes,key=Object.keys(all).find(k=>JSON.parse(k)[2]===id);
+      const tuple=JSON.parse(key);tuple[1]=1;
+      all[JSON.stringify(tuple)]=all[key];delete all[key];
+    }
+    m.swipe_id=0;m.extra=structuredClone(m.swipe_info[0].extra);h.rt.onSwiped(1);
+    m.swipes.shift();m.swipe_info.shift();m.variables.shift();
+    m.extra=structuredClone(m.swipe_info[0].extra);assert.equal(replyId(m),id);
+    h.rt.onSwiped(1);h.rt.syncManual({swipedFloor:1});h.reopen();
+    assert.deepEqual(h.saved.notes.summaries,notes);
+  }
+});
+test('补写原楼拒绝扣费后不写回，也不能继续叠加',()=>{
+  const h=fixture(),before={stat_data:initial()},vars=structuredClone(before);
+  const calls=[];
+  h.host.reviewId=()=>'test';h.host.reviewUpdate=p=>{calls.push(p.floor);throw Error('未确认');};
+  h.rt.beginReplay(1);h.rt.onCommandParsed(vars,[],'买书');vars.stat_data.人.p1.分=0;
+  assert.equal(h.rt.onUpdateEnded(vars,before).rejected,true);
+  assert.deepEqual(vars,before);assert.deepEqual(calls,[1]);
+  assert.throws(()=>h.rt.replayChecked(1,before.stat_data,vars.stat_data,vars.stat_data,[]),/未确认/);
+  assert.equal(h.rt.endReplay(),null);assert.equal(h.writes,0);
+});
+test('补写后逐层核对原楼与余额，拒绝负余额，合法结果照常重演',()=>{
+  const h=fixture(),start={分:2},calls=[];
+  h.host.reviewId=()=>'test';h.host.reviewUpdate=p=>{
+    calls.push([p.floor,p.before.分,p.after.分]);
+    if(p.after.分<0)throw Error('余额不足');
+  };
+  h.rt.beginReplay(1);
+  const reapply=n=>h.rt.replayChecked(1,{分:7},start,start,[{floor:2,prev:{分:7},cur:{分:n}}]);
+  assert.throws(()=>reapply(1),/余额不足/);
+  assert.deepEqual(calls,[[1,7,2],[2,2,-4]]);
+  assert.deepEqual(start,{分:2});assert.equal(h.writes,0);
+  assert.deepEqual(reapply(6),{分:1});h.rt.endReplay();
+});
 test('T02 酒馆助手无时间回复只在真实写回后分配标识，重开保留来源',()=>{
   const h=helperFixture(),m=h.c.chat[1],v=h.parse();
   assert.equal(replyId(m),null);assert.deepEqual(m.extra,{custom:1});
@@ -276,4 +319,37 @@ test('T02 确认楼先到或后到，重开再通知均不重收',()=>{
     h.rt.committedFloor();h.drain();h.reopen();h.rt.committedFloor();
     assert.equal(h.writes,1);assert.equal(h.saved.notes.summaries.length,1);
   }
+});
+test('卡审核取得写入前的报价，丢单时回退摘要，不污染下一次解析',()=>{
+  const h=fixture(), seen=[],failed=[];
+  h.host.reviewId=()=> 'chaos-0170';
+  h.host.reviewUpdate=({writes,historical})=>{
+    seen.push({writes,historical});
+    if(writes.some(w=>w.path[1]==='报价'))throw Error('报价未完整写入');
+  };
+  h.host.reviewFailed=(reason,floor)=>failed.push({reason,floor});
+  const vars={stat_data:h.stat()},before=structuredClone(vars),bad={金额:1,编号:'Q1'};
+  const commands=[{type:'insert',args:['["金手指"]','"报价"',JSON.stringify(bad)]}];
+  h.rt.onCommandParsed(vars,commands,'买书');
+  commands.splice(0);
+  vars.stat_data.记事.摘要.push('已报价');
+  assert.equal(h.rt.onUpdateEnded(vars,before).rejected,true);
+  h.write(vars);h.drain();
+  assert.deepEqual(seen,[{writes:[{type:'insert',path:['金手指','报价'],value:bad}],historical:false}]);
+  assert.deepEqual(failed,[{reason:'报价未完整写入',floor:1}]);
+  assert.deepEqual(h.stat(),before.stat_data);
+  assert.equal(h.writes,0);
+  h.write(h.parse());h.drain();
+  assert.equal(seen.length,2);
+  assert.equal(seen[1].writes.some(w=>w.path[1]==='报价'),false);
+  assert.equal(h.saved.notes.summaries.length,1);
+  assert.equal(h.saved.notes.summaries[0].text,'买书');
+});
+test('没有声明核对标识的卡仍按原方式存档',()=>{
+  const h=fixture();
+  let calls=0;
+  h.host.reviewUpdate=()=>calls++;
+  h.write(h.parse());h.drain();
+  assert.equal(calls,0);
+  assert.equal(h.saved.notes.summaries.length,1);
 });

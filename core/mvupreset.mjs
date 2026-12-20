@@ -90,7 +90,7 @@ export const MVU_PRESETS = Object.freeze({
   // 第 23 条：新结构的第一类「必装」= 核心（核心记事 + 每个对象都带的几栏）+ 基础字段（§9.25.7、§9.25.9）
   必装: Object.freeze({
     label: '必装（测试中）',
-    note: '新结构的第一类：核心记事（摘要、总结、大总结、未了结）+ 基础字段（当前场景、世界、世界法则、主角、角色、技能、物品、事项、地点、势力、据点、群组、载具、特定名词）。每个对象都有编号、名称、公开名号、归属；地点按层级分编号前缀（城市 city、场所 loc……），上下级、持有物由插件按「归属」整理。作者参数写在副本世界书的 [mvu_kit] 条目里。还在测试中：地点、势力这类按需型和世界、法则这类引用型这一版先照常留在变量里，聊久了变量会偏大。',
+    note: '核心记事含摘要、总结、大总结、未了结、经历。停用插件摘要时保留未了结和经历。基础字段包括场景、世界、法则、主角、角色、技能、物品、事项、地点、势力、据点、群组、载具、特定名词。主角固定为 char00000。地点、势力、据点、群组按需调入。',
     sections: Object.freeze(['核心', '基础']),
     optionalSections: Object.freeze(['通用规则']),
     files: Object.freeze({
@@ -153,7 +153,8 @@ export function listMvuPresets() {
  * 把一套预设需要的文件都读出来：共用的输出格式、记事规则，结构脚本的开头结尾，和每个版块的文件。
  * @param readFile  (插件里的相对路径) → 文件文字；可以是异步的
  */
-export async function readPresetFiles(presetId, readFile) {
+export async function readPresetFiles(presetId, readFile, { upFull = false } = {}) {
+  if (upFull && presetId !== '全面向') throw new Error('UP 联动只适用于全面向预设');
   const preset = MVU_PRESETS[presetId];
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   const out = {};
@@ -164,7 +165,7 @@ export async function readPresetFiles(presetId, readFile) {
     out.head = await readFile(`${SECTION_DIR}/_开头.js`);
     out.tail = await readFile(`${SECTION_DIR}/_结尾.js`);
     out.sections = [];
-    for (const id of sectionsInUse(preset, true)) {
+    for (const id of [...sectionsInUse(preset, true), ...(upFull ? ['手机联动'] : [])]) {
       const s = { id };
       for (const [k, name] of Object.entries(SECTION_FILES)) s[k] = await readFile(`${SECTION_DIR}/${id}/${name}`);
       const play = SECTIONS[id] && SECTIONS[id].play;
@@ -181,21 +182,63 @@ export async function readPresetFiles(presetId, readFile) {
 /** 版块条目的名字（规则、作者参数），一个版块一条 */
 export const sectionRulesName = id => `[mvu_update][存档插件]变量更新规则·${(SECTIONS[id] || { label: id }).label}`;
 export const sectionKitName = id => `[mvu_kit][存档插件]${(SECTIONS[id] || { label: id }).label}`;
+
+// 只在安装副本中裁掉插件的三项摘要，保留同一版块里的未了结和经历。
+function omitSummaryBlock(text) {
+  const block = /^[ \t]*(?:#|\/\/) @摘要:begin\r?\n[\s\S]*?^[ \t]*(?:#|\/\/) @摘要:end\r?\n/gm;
+  if (!block.test(text)) throw new Error('核心预设缺少摘要边界，请核对预设版本。');
+  return text.replace(block, '');
+}
+
+function kitWithoutSummary(text) {
+  return omitSummaryBlock(text)
+    .replace(/^  记事: .*$/m, '  记事: { 位置: 记事, 经历栏: 经历, 事件集合: [事项], 合并条数: 0, 大总结重试: 0, 未了结提醒: 12 }')
+    .replace('  存档: {', '  存档: { 原卡摘要: 停用本插件的,');
+}
+
+export function withoutPresetSummary(components) {
+  const core = components.entries?.find(e => e.comment === sectionRulesName('核心'));
+  if (!core) return components;
+  const initEntry = components.entries.find(e => e.comment === '[InitVar][存档插件]初始变量');
+  const init = JSON.parse(initEntry.content);
+  if (!Object.hasOwn(init.记事,'摘要')) return components;
+  const entries = components.entries.map(e => {
+    if (e === core) {
+      const content = e.content.replace(/^(摘要：|总结（|大总结（|- 摘要追加了).*$/gm, '')
+        .replace(/【记事】[\s\S]*?(?=- 未了结（)/, '【记事】只写已经发生的事实。经历收进存档后会清空，未了结留到有结果。\n')
+        .replace('或已归档的大总结（evt）', '').replace('（task）、未了结', '（task）或未了结')
+        .replace('事件或大总结', '事件');
+      if (/\/记事\/(摘要|总结)|摘要追加了|摘要：list|本轮请写一条总结/.test(content) || !content.includes('【经历'))
+        throw new Error('无法独立停用摘要，请核对核心记事规则。');
+      return {...e,content};
+    }
+    if (e.comment === sectionKitName('核心')) return {...e,content:kitWithoutSummary(e.content)};
+    if (e === initEntry) {
+      for (const field of ['摘要','总结','大总结']) delete init.记事[field];
+      return {...e,content:JSON.stringify(init,null,2)};
+    }
+    return e;
+  });
+  const scripts = components.scripts.map(s => s.id === 'mvk-mvu-schema' ? {...s,content:omitSummaryBlock(s.content)} : s);
+  return {...components,entries,scripts};
+}
 export const playRuleName = (section, id) => `[mvu_plot][存档插件]${(SECTIONS[section] || { label: section }).label}·${id}`;
 
 /**
  * 把版块拼起来：结构脚本、初始变量、面板、每个版块的规则和作者参数。
  * @returns {{ schema, initVar, panel, rules: [{ id, text }], kits: [{ id, text }] }}
  */
-export function assembleSections(presetId, files, { withRules = true } = {}) {
+export function assembleSections(presetId, files, { withRules = true, summaryMode = '' } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset || !preset.sections) throw new Error(`预设「${presetId}」不是按版块组装的`);
   const all = Array.isArray(files.sections) ? files.sections : [];
   const ids = all.map(s => s && s.id);
-  const want = sectionsInUse(preset, true);
+  const phone = presetId === '全面向' && ids.at(-1) === '手机联动';
+  const want = [...sectionsInUse(preset, true), ...(phone ? ['手机联动'] : [])];
   // 读文件时可选版块也读了；测试或旧调用只给必有的几个也行（这时不带可选版块）
   if (JSON.stringify(ids) !== JSON.stringify(want) && JSON.stringify(ids) !== JSON.stringify(preset.sections)) throw new Error(`预设「${presetId}」的版块文件不全：要 ${want.join('、')}，拿到 ${ids.join('、') || '没有'}`);
   const use = new Set(sectionsInUse(preset, withRules));
+  if (phone) use.add('手机联动');
   const list = all.filter(s => use.has(s.id));
   for (const k of ['head', 'tail']) if (typeof files[k] !== 'string' || !files[k].trim()) throw new Error(`预设「${presetId}」缺少结构脚本的${k === 'head' ? '开头' : '结尾'}`);
   const parseJson = (s, what) => {
@@ -240,6 +283,10 @@ export function assembleSections(presetId, files, { withRules = true } = {}) {
   const ordered = {};
   for (const [k, v] of Object.entries(initVar)) if (k !== '记事') ordered[k] = v;
   if ('记事' in initVar) ordered.记事 = initVar.记事;
+  if (summaryMode === 'keep-original') {
+    const box = back.find(x => x.path === '记事');
+    if (box) Object.assign(box,{fields:['经历'],note:'经历收进存档后会清空，未了结留到有结果。'});
+  }
   const nl = t => String(t).replace(/\r\n/g, '\n').trimEnd();
   return {
     schema: [files.head, ...list.map(s => s.schema), files.tail].map(nl).join('\n\n') + '\n',
@@ -325,7 +372,7 @@ export function runtimeScriptContent() {
  * @param parseYaml YAML 解析函数，有就先解析作者参数核对一遍（写错了不装）
  * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object|null, authorEntries: boolean, panelLayout: object|null, notes: string[], hasRules: boolean }}
  */
-export function buildMvuComponents(presetId, files, { withRules = true, parseYaml = null } = {}) {
+export function buildMvuComponents(presetId, files, { withRules = true, parseYaml = null, summaryMode = '' } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   if (preset.pending) throw new Error(`预设「${presetId}」暂时不能装：${preset.pending}`);
@@ -336,18 +383,13 @@ export function buildMvuComponents(presetId, files, { withRules = true, parseYam
     return v;
   };
   const fillRecord = text => (text.includes(RECORD_MARK) ? text.split(RECORD_MARK).join(need('recordRules', '记事规则（摘要、总结、大总结）').trim()) : text);
-  const parts = assembleSections(presetId, files, { withRules });
+  const parts = assembleSections(presetId, files, { withRules, summaryMode });
   const schema = parts.schema.replace(UNPINNED_ZOD, PINNED.mvuZod)
     .replace(ZOD_IMPORT, () => `const { registerMvuSchema } = ${importWithFallback(PINNED.mvuZod, 'MVU 结构适配器')};`);
   if (!/registerMvuSchema\s*\(/.test(schema)) throw new Error(`预设「${presetId}」的变量结构里没有 registerMvuSchema`);
   const init = parts.initVar;
   // 作者参数写成 [mvu_kit] 条目（§9.29），卡里不另存适配配置；有 YAML 解析器时先解析一遍，写错了不装
   let adapter = null;
-  if (typeof parseYaml === 'function') {
-    const r = parseKitEntries({ entries: parts.kits.map(k => ({ comment: sectionKitName(k.id), content: k.text, disable: true })), parse: parseYaml, variables: init });
-    if (r.errors.length || r.warnings.length || !r.config) throw new Error(`预设「${presetId}」的作者参数有问题：${[...r.errors, ...r.warnings].join('；')}`);
-    adapter = r.config;
-  }
 
   // 每套预设都要有输出格式：没有它，模型不知道变量更新该写成什么样，MVU 就读不到任何更新
   const outputFormat = need('outputFormat', '变量输出格式').trim();
@@ -394,6 +436,16 @@ export function buildMvuComponents(presetId, files, { withRules = true, parseYam
   ];
 
   const mark = list => list.map(c => ({ ...c, role: 'mvu' }));
+  const full = { scripts: mark(scripts), regexes: mark(regexes), entries: mark(entries) };
+  const components = summaryMode === 'keep-original' ? withoutPresetSummary(full) : full;
+  if (typeof parseYaml === 'function') {
+    const kits = components.entries.filter(e => e.comment.startsWith('[mvu_kit]'))
+      .map(({comment,content,enabled}) => ({comment,content,disable:!enabled}));
+    const r = parseKitEntries({ entries: kits, parse: parseYaml,
+      variables: JSON.parse(components.entries.find(e => e.comment.startsWith('[InitVar]')).content) });
+    if (r.errors.length || r.warnings.length || !r.config) throw new Error(`预设「${presetId}」的作者参数有问题：${[...r.errors, ...r.warnings].join('；')}`);
+    adapter = r.config;
+  }
   const notes = [
     '注入后要开一个新聊天，第一条消息才会带上初始变量；已有的聊天没有变量。',
     'MVU 是从网上（jsDelivr）加载的，第一次打开需要联网。',
@@ -401,7 +453,7 @@ export function buildMvuComponents(presetId, files, { withRules = true, parseYam
   ];
   if (hasRules) notes.push(`附带了通用规则（${parts.play.map(p => p.id).join('、')}），世界书里一条一个「${playRuleName('通用规则', '…')}」，发给写正文的模型；骰子用酒馆的 {{roll:1d20}} 宏，每次生成前自动换成随机数。不想要哪条，在世界书里停用那一条。`);
   return {
-    components: { scripts: mark(scripts), regexes: mark(regexes), entries: mark(entries) },
+    components,
     adapterConfig: adapter,
     // 作者参数写在 [mvu_kit] 条目里：卡里不另存适配配置，adapterConfig 只是解析出来核对、备份图鉴模板用
     authorEntries: true,

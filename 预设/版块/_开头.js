@@ -7,6 +7,7 @@ import { registerMvuSchema } from 'https://testingcf.jsdelivr.net/gh/StageDog/ta
 
 const 描述上限 = 300;   // 描述类字段最多字数，超出截断
 const 短字上限 = 80;    // 一句话的字段（状态、现状、身份……）最多字数
+const 主角编号 = 'char00000';
 
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -39,7 +40,11 @@ const tags = () => listOf(safeStr('')).transform(l => Array.from(new Set(l.filte
 const textMap = (def = {}) => z.preprocess(v => (isPlainObject(v) ? v : def), z.record(z.string(), limitedStr(短字上限))).prefault(def);
 // 「名字 → 数值」的小表（属性、防御）；「名字 → 当前、上限」的小表（资源）。战斗、通用规则两个版块共用
 const numMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), safeNum(0))).prefault({});
-const meter = () => z.object({ 当前: safeNum(0), 上限: safeNum(0) }).prefault({});
+const 限制计量 = value => {
+  const 上限 = Math.max(0, value.上限);
+  return { ...value, 上限, 当前: clamp(value.当前, 0, 上限) };
+};
+const meter = () => z.object({ 当前: safeNum(0), 上限: safeNum(0) }).prefault({}).transform(限制计量);
 const meterMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), meter())).prefault({});
 const 熟练度值 = ['新手', '学徒', '高手', '专家', '大师'];
 // 可以空着的字段：没写就不出现在变量里（战斗版块的字段大多这样，空着的不占篇幅）。

@@ -1,5 +1,5 @@
 // 经历只认明确的对象键。用快照所在楼作确认楼，时间原样保留。
-import {getPath, latestOf, recordObject, stripHidden} from './core.mjs';
+import {getPath, latestOf, recordObject, stripHidden, PLAYER_ID, presetPlayer} from './core.mjs';
 import {nextUid} from './uid.mjs';
 import {same} from './history.mjs';
 
@@ -10,6 +10,10 @@ const eventIds = (nc, config) => new Set([nc.open,nc.event,config.summaryLinks?.
 
 function resolveKey(store, config, stat, key, floor) {
   if (!text(key) || /^新#/.test(key) || key in Object.prototype) return null;
+  if (key === PLAYER_ID && stat?.主角?.编号 === PLAYER_ID) {
+    const data = presetPlayer(stat,config,store);
+    return data ? {col:{id:'主角'},data} : null;
+  }
   const hits = [];
   for (const col of config.collections) {
     const raw = getPath(stat,col.path)?.[key];
@@ -116,9 +120,10 @@ export function experiences({store,config,variables={},floor=Infinity}, id, opti
     const s = latestOf(entry);
     if (!s || s.floor>floor || s.data?.对象!==id) continue;
     const d = stripHidden(col,s.data);
-    if (!d.对象 || !d.名称 || (home && home!==s.data.世界) || (world && world!==d.世界)) continue;
+    if (!d.对象 || !d.名称) continue;
     if (s.data._reply && store.floorSigs?.[s.floor] !== s.data._reply) { unresolved++; continue; }
     if (s.data.更正) superseded.add(s.data.更正);
+    if ((home && home!==s.data.世界) || (world && world!==d.世界)) continue;
     for (const field of ['关联事件','关联对象']) if (Array.isArray(d[field])) {
       d[field] = d[field].filter(ref=>{
         const x = resolveKey(store,config,variables,ref,floor);

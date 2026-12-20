@@ -8,6 +8,7 @@ import { registerMvuSchema } from 'https://testingcf.jsdelivr.net/gh/StageDog/ta
 
 const 描述上限 = 300;   // 描述类字段最多字数，超出截断
 const 短字上限 = 80;    // 一句话的字段（状态、现状、身份……）最多字数
+const 主角编号 = 'char00000';
 
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -40,7 +41,11 @@ const tags = () => listOf(safeStr('')).transform(l => Array.from(new Set(l.filte
 const textMap = (def = {}) => z.preprocess(v => (isPlainObject(v) ? v : def), z.record(z.string(), limitedStr(短字上限))).prefault(def);
 // 「名字 → 数值」的小表（属性、防御）；「名字 → 当前、上限」的小表（资源）。战斗、通用规则两个版块共用
 const numMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), safeNum(0))).prefault({});
-const meter = () => z.object({ 当前: safeNum(0), 上限: safeNum(0) }).prefault({});
+const 限制计量 = value => {
+  const 上限 = Math.max(0, value.上限);
+  return { ...value, 上限, 当前: clamp(value.当前, 0, 上限) };
+};
+const meter = () => z.object({ 当前: safeNum(0), 上限: safeNum(0) }).prefault({}).transform(限制计量);
 const meterMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), meter())).prefault({});
 const 熟练度值 = ['新手', '学徒', '高手', '专家', '大师'];
 // 可以空着的字段：没写就不出现在变量里（战斗版块的字段大多这样，空着的不占篇幅）。
@@ -94,7 +99,7 @@ const 活跃字段 = {
   活跃: safeBool(true),          // 离场、结束、用完时写 false，不要删除；插件把它移出变量（存档里一直有）
 };
 
-// @记事:begin —— 这一段在「仅记录」「简易」「重型」三套结构里一字不差（test/run.mjs 会核对）
+// @记事:begin —— 四套自带预设和原生附加共用的记事定义
 // 摘要、总结、大总结、经历四栏只是投递口：模型写进来，插件收进存档后清空，再把该看的部分放进提示词。未了结留在变量里。
 const 记事字 = (max, def = '') => z.preprocess(v => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : def)), z.string())
   .transform(s => (s.length > max ? s.slice(0, max) : s)).prefault(def);
@@ -102,6 +107,7 @@ const 记事表 = () => z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 
   .transform(l => Array.from(new Set(l.filter(Boolean)))).prefault([]);
 const 记事栏 = item => z.preprocess(v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}), z.record(z.string(), item)).prefault({});
 const 记事开关 = z.preprocess(v => (v === false || v === 'false' || v === '否' ? false : true), z.boolean()).prefault(true);
+// @摘要:begin
 const 总结 = z.object({
   名称: 记事字(60),               // 这一段的标题；键是编号
   时间范围: 记事字(60),
@@ -120,6 +126,7 @@ const 大总结 = z.object({
   结果: 记事字(200),
   影响: 记事字(200),
 }).prefault({});
+// @摘要:end
 const 未了结 = z.object({
   名称: 记事字(40),
   起因: 记事字(100),
@@ -129,9 +136,11 @@ const 未了结 = z.object({
   活跃: 记事开关,                 // 有了结果改成 false；插件存档后移出
 }).prefault({});
 const 记事 = z.object({
+  // @摘要:begin
   摘要: z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])), z.array(记事字(200))).transform(l => l.filter(Boolean)).prefault([]),
   总结: 记事栏(总结),
   大总结: 记事栏(大总结),
+  // @摘要:end
   未了结: 记事栏(未了结),
   经历: 记事栏(z.object({
     对象: 记事字(100), 来源: 记事字(10), 名称: 记事字(80), 世界: 记事字(100), 时间: 记事字(120),
@@ -143,12 +152,8 @@ const 记事 = z.object({
 
 结构.记事 = 记事;
 
-// ── 版块「基础字段」（规格书 §9.25.9）：任何世界观都能用的方向性字段，方向全、深度浅 ──
-// 每类对象都带核心字段（名称、公开名号、归属），常驻型另带「活跃」，角色另带「私人称呼」。
-// 「实时」= 每轮可能变的字段；对象离场存档时记的是最后一次看到的样子。
-// 三种对象（§9.25.8）：常驻型（角色、技能、物品、事项、载具）靠「活跃」离场；按需型（地点、势力、据点、群组）由插件按剧情放进、移出变量
-// （§9.25.16，作者参数「按需: 是」）；引用型（世界、世界法则、特定名词）这一版先照常留在变量里，等收进图鉴做好后再切换。
-// 这里只登记块和字段（定义块），_结尾 统一拼成结构；后面的版块（如战斗）可以用「加字段」往这些块上加。
+// 基础版块只保存所有预设都会用到的场景、对象和资料。
+// 这里不放战斗、生活或成长字段，扩展版块只通过「加字段」补充它们。
 const 状况值 = ['完好', '磨损', '受损', '损坏'];
 
 定义块('当前场景', 'object', {
@@ -173,6 +178,7 @@ const 状况值 = ['完好', '磨损', '受损', '损坏'];
 });
 
 定义块('主角', 'object', {
+  编号: safeStr('char00000').transform(() => 'char00000'),
   ...核心字段,
   身份: limitedStr(短字上限),
   状态: limitedStr(短字上限),     // 实时：此刻的身体与处境
@@ -189,7 +195,7 @@ const 状况值 = ['完好', '磨损', '受损', '损坏'];
   性格: limitedStr(描述上限),
   状态: limitedStr(短字上限),     // 实时
   所在地: safeStr(''),           // 实时：地点编号
-  装扮: textMap({ 整体: '' }),     // 实时：部位 → 描述；必装默认只有「整体」
+  装扮: textMap({ 整体: "" }),     // 生活版块会扩展为七个部位
 });
 
 定义块('技能', 'record', {
@@ -272,9 +278,14 @@ const 状况值 = ['完好', '磨损', '受损', '损坏'];
 // 登记过的块拼成结构（按登记的先后）；可选字段去掉以后键还在（值是 undefined），先删掉，变量里看不到空栏
 const 去掉空栏 = o => { for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k]; return o; };
 for (const [名, b] of Object.entries(块)) {
-  let o = z.object(b.字段).prefault({}).transform(去掉空栏);
+  const 字段 = Object.hasOwn(b.字段, '编号')
+    ? { 编号: b.字段.编号, ...Object.fromEntries(Object.entries(b.字段).filter(([k]) => k !== '编号')) }
+    : b.字段;
+  let o = z.object(字段).prefault({}).transform(去掉空栏);
   for (const f of b.收尾) o = o.transform(f);
   结构[名] = b.种类 === 'record' ? recordOf(o) : o;
+  if (名 === '角色') 结构[名] = 结构[名].refine(
+    entries => !Object.hasOwn(entries, 'char00000'), 'char00000 是主角的固定编号，请在主角下更新，普通角色从 char00001 起。');
 }
 // 记事放在最后（面板、变量列表里先看当前场景和对象）
 const { 记事: 记事块, ...其他块 } = 结构;

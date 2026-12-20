@@ -224,3 +224,10 @@
 .mvk-console .mvk-con-fields .mvk-con-warn { font-weight: 600; color: var(--SmartThemeQuoteColor, #e18a24); margin: 4px 0 8px; }
 .mvk-console .mvk-con-fields .mvk-con-list .mvk-con-pick { display: grid; grid-template-columns: minmax(4.5em, 10em) minmax(0, 1fr); align-items: center; gap: 8px; }
 .mvk-console .mvk-con-fields .mvk-con-list .mvk-con-pick > span { overflow: hidden; text-overflow: ellipsis; }
+/* 全面向的手机查阅页。颜色继承 UP 当前主题。 */
+#is-phone-root .mvk-phone-fields { overflow-y: auto; flex: 1; min-height: 0; padding: 12px 16px 36px; line-height: 1.55; overflow-wrap: anywhere; }
+#is-phone-root .mvk-phone-fields h3 { margin: 12px 0 6px; font-size: 14px; }
+#is-phone-root .mvk-phone-fields details { padding: 7px 10px; margin: 6px 0; border-left: 3px solid var(--mvk-accent); background: color-mix(in srgb, var(--mvk-accent) 7%, transparent); border-radius: 6px; }
+#is-phone-root .mvk-phone-fields summary { font-weight: 600; cursor: pointer; }
+#is-phone-root .mvk-phone-fields p { padding: 4px 0; font-size: 13px; white-space: pre-wrap; }
+#is-phone-root .mvk-phone-fields strong { opacity: .78; }

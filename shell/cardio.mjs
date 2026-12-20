@@ -222,16 +222,20 @@ export async function previewInstall(io, { avatar, presetId }) {
  * @returns {{ target, targetName, duplicatedFrom, worldName, preset, changes, notes, panelLayout, backup }}
  *          backup 是副本改动前的备份（要不要存成文件由界面决定）
  */
-export async function installPreset(io, { avatar, presetId, withRules = true, summaryMode = '', now = '' } = {}) {
+export async function installPreset(io, { avatar, presetId, withRules = true, upFull = false, summaryMode = '', now = '' } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   const pre = await previewInstall(io, { avatar, presetId });
   if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
   if (pre.needSummaryMode && !summaryMode) throw new Error('原卡自带摘要/总结功能，需要先选择处理方式（停用原卡的 / 保留原卡的 / 两边都保留）');
 
-  const files = await readPresetFiles(presetId, io.readFile);
+  const extensions = pre.card?.data?.extensions;
+  if (upFull && (extensions?.tw_uniphone_suite || extensions?.sotoba_uniphone?.source === 'card' || extensions?.mvk_up_addon)) {
+    throw new Error('这张卡已经带有 UP 套件或专用手机，请保留原有模式，避免重复安装。');
+  }
+  const files = await readPresetFiles(presetId, io.readFile, { upFull });
   // 按版块组装的预设（必装起）：作者参数写成 [mvu_kit] 条目，装之前用酒馆的 YAML 解析核对一遍
-  const built = buildMvuComponents(presetId, files, { withRules, parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
+  const built = buildMvuComponents(presetId, files, { withRules, summaryMode: pre.needSummaryMode ? summaryMode : '', parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
 
   // 到这里为止没有改过任何东西。下面开始写。
   let target = avatar;
@@ -252,6 +256,7 @@ export async function installPreset(io, { avatar, presetId, withRules = true, su
   });
   const after = plan.card;
   const ext = after.data.extensions;
+  if (upFull) ext[META_KEY].upFull = true;
   const worldName = (oldShell && str(oldShell.world)) || worldNameFor(target);
   const versionBefore = oldShell ? (oldShell.versionBefore ?? null) : (typeof card.data.character_version === 'string' ? card.data.character_version : null);
   ext[META_KEY].shell = { world: worldName, previousWorld: pre.world.previousWorld, hadWorldKey: pre.world.hadWorldKey, versionBefore };

@@ -108,7 +108,8 @@ export function renderNode(node, depth, ctx) {
  * @returns {{ update(next): void, open(target): boolean, setTab(id): void, tab(): string, destroy(): void }}
  */
 export function mountViewer(container, opts = {}) {
-  const { tabs: only, showTabs = true, title: titleText = '存档与图鉴', onOutside, ...rest } = opts;
+  const { tabs: only, showTabs = true, title: titleText = '存档与图鉴', onOutside, display, ...rest } = opts;
+  const shown = value => display ? display.clean(value) : value;
   let data = { ...rest };
   const TABS = ALL_TABS.filter(x => !Array.isArray(only) || only.includes(x.id));
   const state = { tab: TABS[0].id, query: '', selected: { archive: null, dex: null, backup: null }, floor: null, history: [] };
@@ -228,8 +229,8 @@ export function mountViewer(container, opts = {}) {
       const sec = el('div', 'mvk-group');
       sec.append(el('h3', 'mvk-group-title', `${g.label} · ${g.items.length}`));
       for (const it of g.items) {
-        sec.append(listButton(it.id, it.listName || it.name,
-          `第 ${it.floor} 层${it.snapshots.length > 1 ? ` · 记了 ${it.snapshots.length} 次` : ''}`,
+        sec.append(listButton(it.id, display ? display.name(it.key) || shown(it.name) : it.listName || it.name,
+          it.player ? '查看主角经历' : `第 ${it.floor} 层${it.snapshots.length > 1 ? ` · 记了 ${it.snapshots.length} 次` : ''}`,
           it.active === true ? '变量中有记录' : ''));
       }
       listPane.append(sec);
@@ -241,18 +242,18 @@ export function mountViewer(container, opts = {}) {
     const snap = getSnapshot(data.store, item.collection, item.key, floor);
     detailPane.append(detailBar());
     const h = el('header', 'mvk-detail-head');
-    h.append(el('h2', 'mvk-detail-name', item.name));
+    h.append(el('h2', 'mvk-detail-name', display?.name(item.key) || shown(item.name)));
     const parts = [vm.archive.groups.find(g => g.id === item.collection).label];
-    if (item.key !== item.name) parts.push(`编号 ${item.key}`);
-    if (item.aliases.length) parts.push(`又名 ${item.aliases.join('、')}`);
+    if (!display && item.key !== item.name) parts.push(`编号 ${item.key}`);
+    if (item.aliases.length) parts.push(`又名 ${shown(item.aliases.join('、'))}`);
     h.append(el('p', 'mvk-detail-meta', parts.join(' · ')));
     if (item.active === true) h.append(el('p', 'mvk-note', `当前变量里也有这个编号。下方显示第 ${floor} 层的存档，可能与当前值不同。`));
     detailPane.append(h);
     const column = data.config?.collections?.find(c=>c.id===item.collection);
-    if (column && !column.inbox && data.config.notes?.experience) {
+    if ((item.player || (column && !column.inbox)) && data.config.notes?.experience) {
       const history = el('details','mvk-sub');
       const panel = el('div','mvk-history');
-      history.append(el('summary','','经历与演变史'),panel);
+      history.append(el('summary','',item.player ? '主角经历' : '经历与演变史'),panel);
       history.addEventListener('toggle',()=>{
         if (!history.open || panel.children.length) return;
         const time = el('input','mvk-search'), event = el('input','mvk-search');
@@ -264,13 +265,14 @@ export function mountViewer(container, opts = {}) {
         let offset = 0;
         function show(reset) {
           if (reset) { offset=0; results.replaceChildren(); }
-          const page = experiences(data,item.key,{limit:20,offset,time:time.value.trim()||undefined,event:event.value.trim()||undefined});
+          const snapshot = data.player ? {...data,variables:{主角:data.player}} : data;
+          const page = experiences(snapshot,item.key,{limit:20,offset,time:time.value.trim()||undefined,event:event.value.trim()||undefined});
           if (reset) results.append(el('p','mvk-note',page.matched ?
             '共 '+page.matched+' 条，按确认楼倒序，展开查看详情。' : '没有符合条件的可核对经历。'));
           if (reset && (page.deleted || page.unresolved)) results.append(el('p','mvk-note',
             '已删 '+page.deleted+' 条，无法核对 '+page.unresolved+' 处。'));
           for (const row of page.rows.slice().reverse()) {
-            const d=row.data, line=el('details','mvk-sub');
+            const d=shown(row.data), line=el('details','mvk-sub');
             line.append(el('summary','',[d.时间 || '时间未知',d.名称,'第 '+row.floor+' 层确认'].join(' · ')),
               renderNode(describeValue(d),0,ctx));
             results.append(line);
@@ -285,13 +287,15 @@ export function mountViewer(container, opts = {}) {
         full.addEventListener('toggle',()=>{
           if (!full.open || full.children.length>1) return;
           const evo = buildEvolution({...data,key:item.key,collection:item.collection});
-          full.append(el('pre','mvk-dex-evo',formatEvolution(evo,data.config).text));
+          full.append(el('pre','mvk-dex-evo',shown(formatEvolution(evo,data.config).text)));
         });
-        panel.append(time,event,results,more,full);
+        panel.append(time,event,results,more);
+        if (!item.player) panel.append(full);
         show(true);
       });
       detailPane.append(history);
     }
+    if (item.player) return;
     const chips = el('div', 'mvk-floors');
     chips.setAttribute('role', 'group');
     chips.setAttribute('aria-label', '选择哪一层的存档');
@@ -308,7 +312,7 @@ export function mountViewer(container, opts = {}) {
     if (pressed && chips.scrollWidth > chips.clientWidth) chips.scrollLeft = Math.max(0, pressed.offsetLeft - chips.offsetLeft - 8);
     if (snap) {
       detailPane.append(el('p', 'mvk-reason', REASON_LABELS[snap.reason] || '存档'));
-      detailPane.append(renderNode(describeValue(snap.data), 0, ctx));
+      detailPane.append(renderNode(describeValue(shown(snap.data)), 0, ctx));
     }
   }
 

@@ -1,0 +1,316 @@
+// MVU 变量库管理插件 · 版块化预设的变量结构（第 23 条起；规格书 §9.25）
+// 用法：插件按预设清单把「_开头 + 各版块的 结构.js + _结尾」拼成一个酒馆助手脚本注入角色卡副本；z 由酒馆助手环境全局提供（Zod 4）。
+// 每个版块往「结构」里加自己的几块；同一个版块在几套预设里是同一份文件（一字不差）。
+// 对象的键是编号（char00003），名字写在「名称」里；新对象由模型先写临时键「新#1」，插件在执行前换成正式编号（core/uid.mjs）。
+// 结构适配器的版本固定在某次提交（与插件规格书 §9.11 记录的版本一致），避免上游更新后行为突然改变。
+import { registerMvuSchema } from 'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource@a796a5da2cc5993182d2ed44ddefac156e11af1c/dist/util/mvu_zod.js';
+
+const 描述上限 = 300;   // 描述类字段最多字数，超出截断
+const 短字上限 = 80;    // 一句话的字段（状态、现状、身份……）最多字数
+const 主角编号 = 'char00000';
+
+const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+const safeNum = (def = 0) => z.preprocess(v => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : def;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v.trim());
+    return Number.isFinite(n) ? n : def;
+  }
+  return def;
+}, z.number()).prefault(def);
+const safeInt = (def = 0, lo = -Infinity) => safeNum(def).transform(n => Math.max(lo, Math.floor(n)));
+const clampNum = (lo, hi, def = 0) => safeNum(def).transform(n => clamp(n, lo, hi));
+const safeStr = (def = '') => z.preprocess(
+  v => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : def)), z.string()).prefault(def);
+const limitedStr = max => safeStr('').transform(s => (s.length > max ? s.slice(0, max) : s));
+const safeBool = (def = false) => z.preprocess(v => {
+  if (typeof v === 'boolean') return v;
+  if (v === 'true' || v === '是') return true;
+  if (v === 'false' || v === '否') return false;
+  return def;
+}, z.boolean()).prefault(def);
+const softEnum = (values, def) => z.preprocess(v => (values.includes(v) ? v : def), z.enum(values)).prefault(def);
+const recordOf = item => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), item)).prefault({});
+const listOf = item => z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])), z.array(item)).prefault([]);
+// 字符串列表：去空、去重；写成一句话的也收成一项
+const tags = () => listOf(safeStr('')).transform(l => Array.from(new Set(l.filter(Boolean))));
+// 「名字 → 一句话」的小表（装扮的部位、势力的关系）
+const textMap = (def = {}) => z.preprocess(v => (isPlainObject(v) ? v : def), z.record(z.string(), limitedStr(短字上限))).prefault(def);
+// 「名字 → 数值」的小表（属性、防御）；「名字 → 当前、上限」的小表（资源）。战斗、通用规则两个版块共用
+const numMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), safeNum(0))).prefault({});
+const 限制计量 = value => {
+  const 上限 = Math.max(0, value.上限);
+  return { ...value, 上限, 当前: clamp(value.当前, 0, 上限) };
+};
+const meter = () => z.object({ 当前: safeNum(0), 上限: safeNum(0) }).prefault({}).transform(限制计量);
+const meterMap = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), meter())).prefault({});
+const 熟练度值 = ['新手', '学徒', '高手', '专家', '大师'];
+// 可以空着的字段：没写就不出现在变量里（战斗版块的字段大多这样，空着的不占篇幅）。
+// 模型写了空的（""、[]、{}、里面全是空、0、false 的小表，如 附属:{}、载量:{当前:0,上限:0}）也当没写，整栏去掉——实机里模型照签名把空栏也写上（第 24 条）。
+// 单独一个 0、false 照留（属性点 0、已装备 false 是有意思的）。
+const 空的 = v => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)
+  || (isPlainObject(v) && Object.values(v).every(x => 空的(x) || x === 0 || x === false));
+// 用「undefined 或 原结构」两选一来接：Zod 3、4.1、4.4 都是空的就去掉（只写 s.optional() 时，4.1 会拿 s 自己的默认值补回来）
+const 可选 = s => z.preprocess(v => (空的(v) ? undefined : v), z.union([z.undefined(), s])).optional();
+// 「名字 → 数值」的小表（属性、防御、生理）：里面的 0 是真数值（防御 0、精力降到 0），不算空——整栏去掉的话，下一轮 delta 找不到路径（12-13 自检）。
+// 只有 {}、""、[] 这类才当没写。
+const 可选数表 = s => z.preprocess(v => (isPlainObject(v) ? (Object.keys(v).length ? v : undefined) : (空的(v) ? undefined : v)), z.union([z.undefined(), s])).optional();
+// 几个版块都会加的字段用同一个定义（§9.25.13：同一个字段在所有版块里是同一种类型）
+const 共用 = {
+  等级: () => 可选(safeInt(1, 0)),        // 唯一的强弱刻度
+  属性: () => 可选数表(numMap()),             // 名字 → 数值
+  熟练度: () => 可选(softEnum(熟练度值, '新手')),
+};
+// 战斗版块的属性、资源常驻带默认值（第 26 条驾驶员定：模型不会主动补，量也不大）；卡里另有叫法时模型整栏 replace 成卡的名字
+const 默认属性 = { 力量: 10, 敏捷: 10, 体质: 10, 精神: 10, 魅力: 10 };
+const 默认资源 = { 生命: { 当前: 100, 上限: 100 }, 能量: { 当前: 50, 上限: 50 } };
+// 写成空的、全是 0 的占位（{}、{生命:{当前:0,上限:0}}）回到默认值；上限不是 0 的照留（生命 0/100 是倒下了，不是占位）
+const 常驻表 = (inner, def) => z.preprocess(v => (isPlainObject(v) && !空的(v) ? v : def), inner).prefault(def);
+
+const 结构 = {};
+// 块登记（第 24 条）：版块先登记「块」和字段，_结尾 统一拼成结构；后面的版块可以往前面版块登记过的块上加字段。
+// 种类：record = 编号 → 对象（角色、物品……）；object = 单个对象（主角、当前场景）。收尾 = 拼好后再跑的整理（如物品数量归零当离场）。
+const 块 = {};
+const 定义块 = (名, 种类, 字段, 收尾) => { 块[名] = { 种类, 字段: { ...字段 }, 收尾: 收尾 ? [收尾] : [] }; };
+const 加字段 = (名, 字段, 收尾) => {
+  if (!块[名]) throw new Error(`变量结构：要加字段的块「${名}」还没有定义（版块的顺序不对？）`);
+  Object.assign(块[名].字段, 字段); // 同名字段：两个版块写的是同一个定义，位置照第一次
+  if (收尾) 块[名].收尾.push(收尾);
+};
+// 只补块上还没有的字段（通用规则的等级、属性、熟练度：装了战斗时用战斗版块的定义，属性带默认值）
+const 补字段 = (名, 字段) => {
+  if (!块[名]) throw new Error(`变量结构：要加字段的块「${名}」还没有定义（版块的顺序不对？）`);
+  for (const [k, v] of Object.entries(字段)) if (!(k in 块[名].字段)) 块[名].字段[k] = v;
+};
+
+// ── 版块「核心」（规格书 §9.25.7）：每个对象都带的几栏 + 核心记事 ──
+// 核心字段：名称、公开名号（代号、称号、外号、曾用名）、归属（直接所属的编号，列表）。
+// 角色另有「私人称呼」（写明谁这么叫）；常驻型（角色、技能、物品、事项、载具）另有「活跃」（只存不读：false = 离场，插件移出变量、存档留着）。
+const 编号表 = () => tags();
+const 核心字段 = {
+  名称: safeStr(''),             // 键是编号，名字写这里；改名只改它，旧名进 公开名号 当曾用名
+  公开名号: tags(),              // 代号、称号、外号、曾用名；插件按它们认出对象
+  归属: 编号表(),                // 直接所属的编号（地点的上级地点、角色所属的势力、物品的持有者），只写 1 级
+};
+const 活跃字段 = {
+  活跃: safeBool(true),          // 离场、结束、用完时写 false，不要删除；插件把它移出变量（存档里一直有）
+};
+
+// @记事:begin —— 四套自带预设和原生附加共用的记事定义
+// 摘要、总结、大总结、经历四栏只是投递口：模型写进来，插件收进存档后清空，再把该看的部分放进提示词。未了结留在变量里。
+const 记事字 = (max, def = '') => z.preprocess(v => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : def)), z.string())
+  .transform(s => (s.length > max ? s.slice(0, max) : s)).prefault(def);
+const 记事表 = () => z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])), z.array(记事字(60)))
+  .transform(l => Array.from(new Set(l.filter(Boolean)))).prefault([]);
+const 记事栏 = item => z.preprocess(v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}), z.record(z.string(), item)).prefault({});
+const 记事开关 = z.preprocess(v => (v === false || v === 'false' || v === '否' ? false : true), z.boolean()).prefault(true);
+// @摘要:begin
+const 总结 = z.object({
+  名称: 记事字(60),               // 这一段的标题；键是编号
+  时间范围: 记事字(60),
+  内容: 记事字(500),              // 走向和变化；规则要求 400 字以内
+  关键词: 记事表(),
+}).prefault({});
+const 大总结 = z.object({
+  名称: 记事字(60),               // 事件的正式名称；键是编号
+  别称: 记事表(),                 // 其他叫法、代称；提到它们时插件放出全文
+  时间范围: 记事字(60),
+  关键对象: 记事表(),             // 这件事特有的对象的编号
+  关联对象: 记事表(),             // 由插件按这段时间的摘要自动填
+  来自: 记事字(40),               // 对应哪一条未了结（编号）
+  起因: 记事字(150),
+  经过: 记事字(450),
+  结果: 记事字(200),
+  影响: 记事字(200),
+}).prefault({});
+// @摘要:end
+const 未了结 = z.object({
+  名称: 记事字(40),
+  起因: 记事字(100),
+  进度: 记事字(100),
+  关键点: 记事字(100),            // 只记已经呈现的客观事实
+  关键对象: 记事表(),
+  活跃: 记事开关,                 // 有了结果改成 false；插件存档后移出
+}).prefault({});
+const 记事 = z.object({
+  // @摘要:begin
+  摘要: z.preprocess(v => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])), z.array(记事字(200))).transform(l => l.filter(Boolean)).prefault([]),
+  总结: 记事栏(总结),
+  大总结: 记事栏(大总结),
+  // @摘要:end
+  未了结: 记事栏(未了结),
+  经历: 记事栏(z.object({
+    对象: 记事字(100), 来源: 记事字(10), 名称: 记事字(80), 世界: 记事字(100), 时间: 记事字(120),
+    起因: 记事字(300), 经过: 记事字(600), 结果: 记事字(300),
+    关联对象: 记事表(), 关联事件: 记事表(), 更正: 记事字(60),
+  }).prefault({})),
+}).prefault({});
+// @记事:end
+
+结构.记事 = 记事;
+
+// 基础版块只保存所有预设都会用到的场景、对象和资料。
+// 这里不放战斗、生活或成长字段，扩展版块只通过「加字段」补充它们。
+const 状况值 = ['完好', '磨损', '受损', '损坏'];
+
+定义块('当前场景', 'object', {
+  当前世界: safeStr(''),         // 世界编号
+  时间: safeStr(''),             // 纪元-年-月-日-周几-节日 时:分，没有的段留空
+  当前地点: safeStr(''),         // 地点编号；主角在哪只看这一栏
+  天气: limitedStr(短字上限),
+  环境: limitedStr(描述上限),
+});
+
+定义块('世界', 'record', {
+  ...核心字段,
+  概要: limitedStr(短字上限),     // 类型或风格
+  适用法则: tags(),              // 世界法则编号
+  内容: limitedStr(描述上限),
+});
+
+定义块('世界法则', 'record', {
+  ...核心字段,
+  概要: limitedStr(短字上限),     // 一句话
+  内容: limitedStr(描述上限),
+});
+
+定义块('主角', 'object', {
+  编号: safeStr('char00000').transform(() => 'char00000'),
+  ...核心字段,
+  身份: limitedStr(短字上限),
+  状态: limitedStr(短字上限),     // 实时：此刻的身体与处境
+});
+
+定义块('角色', 'record', {
+  ...核心字段,
+  私人称呼: tags(),              // 写明谁这么叫，如「小婉（师父叫）」
+  ...活跃字段,
+  身份: limitedStr(短字上限),
+  与主角关系: limitedStr(短字上限),
+  好感: clampNum(-100, 100, 0),
+  外貌: limitedStr(描述上限),
+  性格: limitedStr(描述上限),
+  状态: limitedStr(短字上限),     // 实时
+  所在地: safeStr(''),           // 实时：地点编号
+  装扮: textMap({ 整体: "" }),     // 生活版块会扩展为七个部位
+});
+
+定义块('技能', 'record', {
+  ...核心字段,
+  ...活跃字段,
+  描述: limitedStr(描述上限),
+  定义: safeStr(''),             // 可选：图鉴里的定义编号，有就引用
+});
+
+定义块('物品', 'record', {
+  ...核心字段,
+  ...活跃字段,
+  数量: safeInt(1, 0),
+  描述: limitedStr(描述上限),
+  状况: softEnum(状况值, '完好'),
+  定义: safeStr(''),             // 可选：图鉴里的定义编号，有就引用
+  容量: safeStr(''),             // 当容器用时：能装多少
+  开启: softEnum(['', '未开启', '已开启'], ''), // 当容器用时；破损写进「状况」
+}, it => (it.数量 > 0 ? it : { ...it, 活跃: false })); // 数量归零当离场：存档、移出变量，不直接删
+
+定义块('事项', 'record', {
+  ...核心字段,
+  ...活跃字段,
+  类型: softEnum(['约定', '计划', '委托', '目标', '待办'], '待办'),
+  关键对象: tags(),              // 编号
+  触发时间: safeStr(''),         // 时间点；截止时间也算一种触发
+  阶段: softEnum(['未开始', '进行中', '已完成', '已失败', '已取消'], '进行中'),
+  进度: limitedStr(短字上限),
+  描述: limitedStr(描述上限),
+});
+
+定义块('地点', 'record', {
+  ...核心字段,                   // 归属写直接包含它的地点（或世界）
+  层级: softEnum(['洲际', '疆域', '省际', '城市', '乡镇', '城区', '街道', '场所', '位置'], '场所'), // 插件按它选编号前缀
+  描述: limitedStr(描述上限),
+  关键元素: tags(),              // 几个短语，如「门口石狮」「后院古井」
+  现状: limitedStr(短字上限),     // 实时
+});
+
+定义块('势力', 'record', {
+  ...核心字段,                   // 归属写上级势力
+  类型: limitedStr(短字上限),     // 门派、国家、商会……
+  描述: limitedStr(描述上限),
+  关系: textMap(),               // 对别的势力：势力编号 → 同盟、敌对……一句话
+  现状: limitedStr(短字上限),     // 实时
+});
+
+定义块('据点', 'record', {
+  ...核心字段,                   // 归属写主人
+  类型: limitedStr(短字上限),
+  所在地: safeStr(''),           // 地点编号
+  描述: limitedStr(描述上限),
+  人员: limitedStr(短字上限),     // 一句话：人数、大致构成
+  现状: limitedStr(短字上限),     // 实时
+});
+
+定义块('群组', 'record', {
+  ...核心字段,
+  类型: limitedStr(短字上限),
+  人数: safeInt(0, 0),           // 可以是估计值
+  描述: limitedStr(描述上限),
+  现状: limitedStr(短字上限),     // 实时
+});
+
+定义块('载具', 'record', {
+  ...核心字段,                   // 归属写持有者
+  ...活跃字段,
+  类型: limitedStr(短字上限),
+  描述: limitedStr(描述上限),
+  状况: softEnum(状况值, '完好'), // 实时
+  所在地: safeStr(''),           // 实时：地点编号
+});
+
+定义块('特定名词', 'record', {
+  ...核心字段,                   // 归属写哪个群组或势力在用
+  概要: limitedStr(短字上限),     // 使用场合
+  内容: limitedStr(描述上限),     // 意思
+});
+
+// ── 版块「通用规则」（规格书 §9.25.12）：可选的一块，定「怎么算」（玩法规则在 玩法/ 里，发给写正文的模型），这里只加几个算成长要用的字段 ──
+// 必装、战斗向、生活向都能叠。等级、属性、熟练度和战斗版块用同一个名字：装了战斗时用战斗版块的定义（属性常驻带默认值，第 26 条），这里只补没有的。
+补字段('主角', {
+  等级: 共用.等级(),
+  属性: 共用.属性(),
+});
+补字段('角色', { 等级: 共用.等级() });
+加字段('主角', {
+  经验: 可选(z.object({ 当前: safeInt(0, 0), 升级所需: safeInt(100, 0) }).prefault({})),
+  属性点: 可选(safeInt(0, 0)),     // 还没分配的；怎么分由玩家决定
+});
+补字段('技能', {
+  熟练度: 共用.熟练度(),
+});
+加字段('技能', {
+  经验: 可选(safeInt(0, 0)),       // 用一次加 1，到 15、45、95、175 升熟练度
+});
+加字段('势力', {
+  声望: 可选(clampNum(-100, 100, 0)), // 对主角
+});
+
+// 登记过的块拼成结构（按登记的先后）；可选字段去掉以后键还在（值是 undefined），先删掉，变量里看不到空栏
+const 去掉空栏 = o => { for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k]; return o; };
+for (const [名, b] of Object.entries(块)) {
+  const 字段 = Object.hasOwn(b.字段, '编号')
+    ? { 编号: b.字段.编号, ...Object.fromEntries(Object.entries(b.字段).filter(([k]) => k !== '编号')) }
+    : b.字段;
+  let o = z.object(字段).prefault({}).transform(去掉空栏);
+  for (const f of b.收尾) o = o.transform(f);
+  结构[名] = b.种类 === 'record' ? recordOf(o) : o;
+  if (名 === '角色') 结构[名] = 结构[名].refine(
+    entries => !Object.hasOwn(entries, 'char00000'), 'char00000 是主角的固定编号，请在主角下更新，普通角色从 char00001 起。');
+}
+// 记事放在最后（面板、变量列表里先看当前场景和对象）
+const { 记事: 记事块, ...其他块 } = 结构;
+export const Schema = z.object({ ...其他块, ...(记事块 ? { 记事: 记事块 } : {}) }).prefault({});
+
+$(() => {
+  registerMvuSchema(Schema);
+});

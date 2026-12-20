@@ -6,7 +6,7 @@
 //    前 depthFull 层给完整、再 depthBrief 层给简要、更远只给名称和编号；每档按条数限制，多出来的只记总数，不截断内容。
 // 全部只读：不改变量、不改存档。纯逻辑，不碰酒馆。
 
-import { getPath, latestOf, isStub, scanTriggers, makeMatcher, shapeData, formatObjectLine, UID_LIKE } from './core.mjs';
+import { getPath, latestOf, isStub, scanTriggers, makeMatcher, shapeData, formatObjectLine, UID_LIKE, PLAYER_ID, presetPlayer } from './core.mjs';
 import { allTemplates } from './dex.mjs';
 import {pageRows, retrievalOptions} from './retrieval.mjs';
 
@@ -54,6 +54,14 @@ const templatesOf = ctx => {
 export function resolve(ctx, id) {
   if (typeof id !== 'string' || !id) return null;
   if (ctx.cache.has(id)) return ctx.cache.get(id);
+  if (id === PLAYER_ID && ctx.vars.主角?.编号 === id) {
+    const player = presetPlayer(ctx.vars, ctx.config, ctx.store);
+    if (!player) return null;
+    const hero = { collection: '主角', key: id, name: player.名称 || '主角',
+      aliases: [...new Set(['主角', ...textsOf(player.公开名号)])], source: 'variables', floor: null, data: clone(player) };
+    ctx.cache.set(id, hero);
+    return hero;
+  }
   let found = null;
   for (const col of ctx.config.collections) {
     if (col.inbox) continue; // 总结、大总结这类投递口不算对象
@@ -81,6 +89,10 @@ export function resolve(ctx, id) {
 function allObjects(ctx) {
   if (ctx.all) return ctx.all;
   const out = [];
+  if (ctx.vars.主角?.编号 === PLAYER_ID) {
+    const hero = resolve(ctx, PLAYER_ID);
+    if (hero) out.push(hero);
+  }
   for (const col of ctx.config.collections) {
     if (col.inbox) continue;
     const keys = new Set();

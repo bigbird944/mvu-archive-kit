@@ -331,3 +331,12 @@ test('已明确关联的事件可追到原摘要，同名无编号不触发旧�
   const trail=traceObject(f,'char00001',{events:'事件',fields:['参与者'],notes:true,experiences:true});
   assert.deepEqual(trail.notes.summaries.map(s=>s.id),['f00001']);
 });
+
+test('跨世界更正先淘汰旧版，再按世界筛选',()=>{
+ const f=setup();f.config.collections.push({...f.config.collections[0],id:'世界',path:'世界',uidPrefix:'world'});
+ f.stat.世界={world00001:{名称:'东'},world00002:{名称:'西'}};
+ f.stat.记事.经历={exp00001:{...fact(),世界:'world00001'}};commit(f);
+ f.stat.记事.经历={exp00002:{...fact(),世界:'world00002',更正:'exp00001'}};commit(f,2);
+ assert.equal(experiences(f,'char00001',{world:'world00001'}).rows.length,0);
+ assert.equal(experiences(f,'char00001',{world:'world00002'}).rows[0].key,'exp00002');
+});

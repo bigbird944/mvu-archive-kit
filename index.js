@@ -26,10 +26,10 @@ import { browseHistory, mountHistory } from './ui/player-history.mjs';
 
 import { createAutoUpdater, extensionNameFromUrl } from './core/updater.mjs';
 import { inspectCard, removeInjection, SUMMARY_MODE_LABELS, META_KEY } from './core/cardkit.mjs';
-import { normalizeConfig, stripNonStory, getPath } from './core/core.mjs';
+import { normalizeConfig, stripNonStory, getPath, presetPlayer } from './core/core.mjs';
 import { createVectorService, KEY_STORAGE as VECTOR_KEY, RERANK_KEY_STORAGE } from './shell/vectors.mjs';
 import { normalizeVectorSettings, vectorQueryText, TAVERN_SOURCES, effectiveModel, stringHash } from './core/vector.mjs';
-import { planReplay, replayStats } from './core/replay.mjs';
+import { planReplay } from './core/replay.mjs';
 import * as settings from './core/settings.mjs';
 import { mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
@@ -52,6 +52,8 @@ import { inspectUp } from './core/upaddon.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
 import { renderDupes } from './ui/dupes.mjs';
 import { MVU_PRESETS, readPresetFiles, assembleSections, presetHasRules } from './core/mvupreset.mjs';
+import { fullPhoneApps } from './ui/upfull-apps.mjs';
+import { phoneDisplay, isFullPhone } from './core/upfull.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
 import { createNativeBlock } from './ui/native.mjs';
 import { createFieldLayerBlock } from './ui/fields.mjs';
@@ -336,8 +338,33 @@ cleanups.push(() => chatNames.destroy());
 // 插件自己让 MVU 执行指令（校正的预览）时，MVU 照样发「指令解析完」「变量更新结束」事件；这段时间里自动存档不接这些事件（§9.28.2d）
 let quietParse = 0;
 
+function notifyReview(type,floor){
+  const c=ctx(),row=c.chat[floor];
+  if(row&&floor===c.chat.length-1)globalThis.dispatchEvent(new CustomEvent(type,{
+    detail:{chatId:c.getCurrentChatId(),floor,swipe:row.swipe_id??0}
+  }));
+}
+
 const runtime = createRuntime({
   context: ctx,
+  reviewId(){
+    const c=ctx();
+    return !c.groupId&&c.characters?.[c.characterId]?.data?.extensions?.mvk_review;
+  },
+  reviewUpdate(payload){
+    const chat=ctx().chat;
+    const request=chat.slice(0,payload.floor+1).reverse().find(row=>row.is_user)?.mes??'';
+    let accepted=false,error='';
+    globalThis.dispatchEvent(new CustomEvent('mvk:review-update',{detail:{
+      ...payload,request,accept:ok=>{accepted=ok===true},reject:msg=>{error=String(msg||'核对失败')}
+    }}));
+    if(error||!accepted)throw Error(error||'卡片核对脚本未就绪');
+    if(!payload.historical)notifyReview('mvk:review-passed',payload.floor);
+  },
+  reviewFailed(message,floor){
+    toast('warning','本轮变量已回退，未存档。'+message);
+    notifyReview('mvk:review-failed',floor);
+  },
   getConfig: archiveConfig,
   readStore: () => {
     const meta = ctx().chatMetadata;
@@ -470,15 +497,17 @@ const repairer = createRepairer({
     const TH = globalThis.TavernHelper;
     if (!TH || typeof TH.getScriptTrees !== 'function') return { ok: false, reason: '没有酒馆助手' };
     const name = '重试额外模型解析';
-    const flat = list => (Array.isArray(list) ? list : []).flatMap(x => (x && x.type === 'folder' ? flat(x.scripts) : [x]));
+    const flat = list => (Array.isArray(list) ? list : []).flatMap(x => (x && x.type === 'folder' ? (x.enabled === false ? [] : flat(x.scripts)) : [x]));
     const ids = [];
     for (const type of ['character', 'preset', 'global']) {
       let trees = [];
       try { trees = TH.getScriptTrees({ type }); } catch { continue; }
-      for (const sc of flat(trees)) if (sc && sc.enabled && sc.button && Array.isArray(sc.button.buttons) && sc.button.buttons.some(b => b && b.name === name)) ids.push(String(sc.id));
+      for (const sc of flat(trees)) if (sc && sc.id && sc.enabled && sc.button && Array.isArray(sc.button.buttons) && sc.button.buttons.some(b => b && b.name === name)) ids.push(String(sc.id));
     }
     if (!ids.length) return { ok: false, reason: '开着的脚本里没找到 MVU 的「重试额外模型解析」按钮' };
-    for (const id of ids) await ctx().eventSource.emit(`${id}_${stringHash(name)}`);
+    if (new Set(ids).size !== 1) return { ok: false, reason: '有多个不同脚本提供重试按钮，请仅启用当前的 MVU 脚本' };
+    const id = ids[0];
+    await ctx().eventSource.emit(`${id}_${stringHash(name)}`);
     return { ok: true };
   },
   // 补中间楼层（第 13 条，§9.31）：能不能重演到最后一层；起点（第 N 层之前最近一层带变量的）的变量
@@ -515,7 +544,9 @@ const repairer = createRepairer({
     const anchor = statAt(chat, id) ? id : plan.from;
     const floors = [anchor, ...plan.steps];
     const steps = plan.steps.map((k, i) => ({ floor: k, prev: statAt(chat, floors[i]), cur: statAt(chat, k) }));
-    const lastStat = replayStats(start, steps);
+    let lastStat;
+    try { lastStat = runtime.replayChecked(id, old.stat_data, statN, start, steps); }
+    catch (error) { runtime.endReplay(); return {ok:false,reason:'补写核对未通过，'+error.message}; }
     const target = structuredClone(M.getMvuData({ type: 'message', message_id: lastFloor }));
     if (!target || typeof target !== 'object') { runtime.endReplay(); return { ok: false, reason: `读不到第 ${lastFloor} 层的变量` }; }
     if (!valid() || !same(initial,destination.read())) { runtime.endReplay(); return { ok: false, reason: '重演期间聊天或变量变了' }; }
@@ -532,17 +563,19 @@ const repairer = createRepairer({
     return { ok: true, last: lastFloor, summaries: r ? r.summaries : 0 };
   },
   // 和 MVU 自己处理一条回复时一样：取这一层之前最近一层的变量，解析这一层的文字，写回这一层
-  async applyVariables(id, text) {
+  async applyVariables(id, text, unchanged = () => true) {
     const M = globalThis.Mvu;
     const target = floorTarget(ctx);
     if (!target || target.floor !== id) return false;
-    const initial = target.read();
+    const initial = structuredClone(target.read());
     const prev = latestStatData(ctx().chat.slice(0, id));
     if (!prev) return false;
     const old = M.getMvuData({ type: 'message', message_id: prev.floor });
     if (!old || typeof old !== 'object' || !old.stat_data) return false;
-    const vars = await M.parseMessage(text, old);
-    if (!vars?.stat_data || disposed || !target.valid() || !same(target.read(), initial)) return false;
+    const vars = await M.parseMessage(text, structuredClone(old));
+    const review = runtime.status();
+    if (review?.rejected) return { rejected: true, reason: review.commit || '审核拒绝，变量未写入。' };
+    if (!vars?.stat_data || disposed || !unchanged() || !target.valid() || !same(target.read(), initial)) return false;
     await M.replaceMvuData(vars, { type: 'message', message_id: id });
     if (disposed || !target.valid()) return {unverified:true};
     const result = runtime.checkUpdate();
@@ -684,7 +717,8 @@ async function panelLayout() {
   if (!preset || !MVU_PRESETS[preset]) return null;
   try {
     // 面板由各版块的 面板.json 拼出来
-    return assembleSections(preset, await readPresetFiles(preset, io.readFile)).panel;
+    const { upFull, summaryMode } = state.inspection.installed;
+    return assembleSections(preset, await readPresetFiles(preset, io.readFile, { upFull }), {summaryMode}).panel;
   } catch { return null; }
 }
 
@@ -849,7 +883,10 @@ async function viewerOpts() {
   // 图鉴页签：这段聊天的模板在仓库里；卡作者预置的、这张卡通用的一起列出来（只读）
   const card = runtime.cardDex() || {};
   const presetDex = { ...((config.dex && config.dex.templates) || {}), ...(card.templates || {}) };
-  return { store: readStore(ctx().chatMetadata, {strict:true}), config, presetDex, activeKeys: activeKeysOf(state.stat || {}, config) };
+  const store = readStore(ctx().chatMetadata, {strict:true});
+  const player = presetPlayer(state.stat,config,store);
+  return { store, config, presetDex, activeKeys: activeKeysOf(state.stat || {}, config),
+    player: player ? {编号:player.编号,名称:player.名称} : null };
 }
 
 // 图鉴页签（ui/dexpage.mjs）：资料库里唯一能改东西的一页；改图鉴经 runtime.editDex 写回（仓库在 runtime 手里）
@@ -1186,6 +1223,7 @@ function buildPage() {
   ui.rulesLabel = rules.label;
   ui.rulesToggle = rules.input;
   ui.rulesToggle.checked = true;
+  ui.fullPhone = check('UP 联动（试验）· 加入手机专属变量和规则。需要适配版手机才能接管原生应用，请勿直接自动搭桥。');
   ui.rulesNote = el('div', 'mvk-con-note', notes.mvuRules.note);
   ui.summaryBox = el('div', 'mvk-con-summary');
   ui.summarySelect = el('select', 'text_pole mvk-con-select');
@@ -1213,7 +1251,7 @@ function buildPage() {
   cardRow.append(ui.installBtn, ui.uninstallBtn, ui.backupBtn, ui.restoreBtn);
   ui.result = el('div', 'mvk-con-result');
   ui.result.setAttribute('aria-live', 'polite');
-  presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.summaryBox, ui.backupLabel, cardRow, ui.result,
+  presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.fullPhone.label, ui.summaryBox, ui.backupLabel, cardRow, ui.result,
     help([el('div', 'mvk-con-h2', '选中的这套'), ui.presetNote, ui.rulesNote, el('div', 'mvk-con-h2', '安装会做什么'), notes.mvuPreset.note]));
   const blocked = options.filter(o => o.disabled);
   if (blocked.length) presets.append(help(blocked.map(o => `${o.label}：${o.note}`), `暂时不能装的预设（${blocked.length} 套）`));
@@ -1260,7 +1298,7 @@ function buildPage() {
   const upRow = el('div', 'mvk-con-row');
   upRow.append(ui.up.installBtn, ui.up.uninstallBtn);
   ui.up.node.append(ui.up.why, ui.up.warn, ui.up.extLabel, ui.up.rulesLabel, ui.up.backupLabel, upRow, help([
-    'UniPhone 做的副本自己带 MVU 变量。UP 附加不复制卡、不换世界书，只往 UniPhone 绑的那本世界书里加几条名字带「存档插件」的条目：插件的核心记事（摘要、总结、大总结、未了结）的规则和初始变量，以及告诉插件怎么给 UniPhone 的角色档案、物品、居所、载具存档的作者参数。',
+    'UniPhone 副本已有 MVU 变量。UP 附加保留原卡与世界书绑定，加入摘要、总结、大总结、未了结、经历的规则和初始变量，以及角色档案、物品、居所、载具的存档参数。',
     '角色离场时 UniPhone 写「变量冻结」，插件在你发下一条消息时把这个角色存档，变量里留姓名、冻结信息、身份、关系，UniPhone 的通讯录照样认得；角色回来时资料自动放回。',
     'UniPhone 的「近期事件（记忆）」和插件的摘要、总结是一类东西，建议在 UniPhone 设置里关掉它。不加变量结构脚本，加的几块没有类型校验。装好后要开新聊天。',
     '手机上的「资料库」APP（UniPhone 打开时出现）能看这段聊天的存档和图鉴。',
@@ -1736,6 +1774,11 @@ function renderConsole() {
   ui.presetSelect.disabled = !canInstall;
   const hasRules = presetHasRules(preset);
   ui.rulesLabel.hidden = !canInstall || !hasRules;
+  ui.fullPhone.label.hidden = !canInstall || ui.presetSelect.value !== '全面向';
+  if (ui.fullPhone.avatar !== v.cardId) {
+    ui.fullPhone.avatar = v.cardId;
+    ui.fullPhone.input.checked = !!v.card?.data?.extensions?.mvk_archive?.upFull;
+  }
   ui.rulesNote.hidden = !hasRules;
   ui.backupLabel.hidden = !canInstall;
   ui.presetSelect.hidden = !canInstall;
@@ -1864,14 +1907,17 @@ const doInstall = () => guarded(async () => {
   const summaryMode = pre.needSummaryMode ? ui.summarySelect.value : '';
   if (pre.needSummaryMode && !summaryMode) throw new Error('这张卡自带摘要 / 总结功能，请先在上面选好怎么处理，再点安装。');
   const label = MVU_PRESETS[presetId].label;
+  const upFull = presetId === '全面向' && ui.fullPhone.input.checked;
   const yes = await confirmBox([
     pre.reinstall ? `要在副本${cardTitle(cardName, avatar)}上重装预设「${label}」吗？` : `要给${cardTitle(cardName, avatar)}装上预设「${label}」吗？`,
     pre.reinstall ? '会先去掉上次装的，再装这一套。' : '原卡不会被改动：酒馆会先复制一份，所有改动都只落在副本上。',
+    ...(upFull ? ['会加上手机联动版块。不会安装、升级或改动 UP 手机。'] :
+      pre.card?.data?.extensions?.mvk_archive?.upFull ? ['这次重装将移除手机联动版块。'] : []),
     ...pre.check.warnings,
   ]);
   if (!yes || stopIfDrift(avatar)) return false;
   const now = new Date().toISOString();
-  const r = await installPreset(io, { avatar, presetId, withRules: !!ui.rulesToggle.checked, summaryMode, now });
+  const r = await installPreset(io, { avatar, presetId, withRules: !!ui.rulesToggle.checked, upFull, summaryMode, now });
   const c = ctx();
   const notes = [...r.notes];
   // 卡自带的正则要按卡放行才会生效；副本是新卡，不在名单里
@@ -2440,7 +2486,9 @@ function phoneAppDef() {
             const opts = await viewerOpts();
             if (seq !== phoneSeq || !box.isConnected || playerMode()) return;
             pane.replaceChildren();
-            phoneViewer = mountViewer(pane, { ...opts, tabs: ['archive'], showTabs: false, title: '资料库', onOutside: x => show('dex', x.id) });
+            const current = latestStatData(ctx().chat)?.data;
+            const display = isFullPhone(current) ? phoneDisplay(current) : null;
+            phoneViewer = mountViewer(pane, { ...opts, display, tabs: ['archive'], showTabs: false, title: '资料库', onOutside: x => show('dex', x.id) });
             if (target) phoneViewer.open(target);
           }
         } catch (e) { console.error(LOG, '手机资料库打开失败', e); pane.textContent = `没打开：${e && e.message ? e.message : e}`; }
@@ -2460,20 +2508,43 @@ function phoneAppDef() {
   };
 }
 function registerPhoneApp() {
-  const api = globalThis.__twUniPhoneExt;
-  if (api && typeof api.registerExternalApp === 'function') {
-    const r = api.registerExternalApp(phoneAppDef());
-    if (r && r.ok === false) console.warn(LOG, '手机资料库 APP 没注册上', r.error);
-    else cleanups.push(() => api.unregisterExternalApp?.(PHONE_APP_ID));
-    return;
+  const enabled = () => {
+    if (disposed || playerMode()) return false;
+    const c = ctx();
+    const ext = c?.characters?.[c.characterId]?.data?.extensions;
+    return ext?.mvk_archive?.upFull === true && !ext.tw_uniphone_suite && ext.sotoba_uniphone?.source !== 'card';
+  };
+  const read = () => enabled() ? latestStatData(ctx().chat)?.data : null;
+  for (const app of [phoneAppDef(), ...fullPhoneApps(read, EXTENSION_ID, enabled)]) registerPhoneDefinition(app);
+  if (typeof globalThis.dispatchEvent === 'function') globalThis.dispatchEvent(new CustomEvent('tw-uniphone:discover'));
+}
+function registerPhoneDefinition(app) {
+  // 不同卡可以使用不同的 UP。每个宿主只注册一次，并兼容早期版的启动队列。
+  const phones = new Set();
+  const queue = (globalThis.__twUniPhoneQueue ||= []);
+  let queued = false;
+  function connect(api) {
+    if (!api || typeof api.registerExternalApp !== 'function' || phones.has(api)) return;
+    if (queued && !queue.includes(app) && api === globalThis.__twUniPhoneExt) {
+      queued = false;
+      phones.add(api);
+      return;
+    }
+    const r = api.registerExternalApp(app);
+    if (r?.ok === false) console.warn(LOG, '手机资料库 APP 没注册上', r.error);
+    else phones.add(api);
   }
-  const queue = (globalThis.__twUniPhoneQueue ||= []), app = phoneAppDef();
-  queue.push(app);
+  const onReady = event => connect(event.detail?.api || globalThis.__twUniPhoneExt);
+  globalThis.addEventListener?.('tw-uniphone:ready', onReady);
   cleanups.push(() => {
+    globalThis.removeEventListener?.('tw-uniphone:ready', onReady);
     const i = queue.indexOf(app);
     if (i >= 0) queue.splice(i, 1);
-    else globalThis.__twUniPhoneExt?.unregisterExternalApp?.(PHONE_APP_ID);
+    else if (queued && globalThis.__twUniPhoneExt) phones.add(globalThis.__twUniPhoneExt);
+    for (const phone of phones) phone.unregisterExternalApp?.(app.id);
   });
+  if (globalThis.__twUniPhoneExt?.registerExternalApp) connect(globalThis.__twUniPhoneExt);
+  else { queue.push(app); queued = true; }
 }
 // UniPhone 的 APP 直接改变量时（走 replaceMvuData，不经过 MVU 的更新事件）发 tw-uniphone:vars-changed：照「玩家手动改」补记进存档
 // 仅卡端已经回读过的新楼可投递一次。普通手动编辑继续走 syncManual。
@@ -2495,15 +2566,22 @@ function cancelExternal() {
 function onUpVarsChanged(event) {
   const target = floorTarget(ctx), d = event?.detail;
   if (!target || (d?.chatId && d.chatId !== ctx().getCurrentChatId()) ||
-      (d?.floor != null && d.floor !== target.floor) || (d?.row && d.row !== ctx().chat[target.floor])) return;
+      (d?.floor != null && d.floor !== target.floor) || (d?.row && d.row !== ctx().chat[target.floor]) ||
+      (d?.swipe != null && d.swipe !== (ctx().chat[target.floor]?.swipe_id ?? 0))) return;
   clearTimeout(upSyncTimer);
+  const chatId = ctx().getCurrentChatId(), row = ctx().chat[target.floor], swipe = row.swipe_id ?? 0;
   const sync = () => {
-    if (target.read() && archiveConfig()) {
-      runtime.syncManual();
+    const c = ctx();
+    if (chatId !== c.getCurrentChatId() || row !== c.chat[target.floor] ||
+        (row.swipe_id ?? 0) !== swipe || c.chat.length !== target.floor + 1) return;
+    if (target.read() && archiveConfig()?.mirror) {
+      const result = runtime.syncManual();
       scheduleRefresh();
+      return result;
     }
   };
-  sync();
+  const receipt = sync();
+  if(typeof d?.onArchiveSync === 'function')d.onArchiveSync(receipt?.floor === target.floor && Array.isArray(receipt.changed));
   upSyncTimer = setTimeout(sync, 800);
 }
 

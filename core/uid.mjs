@@ -9,7 +9,7 @@
 // 纯逻辑：只改传进来的指令和变量，不碰酒馆。指令的形状依据 MVU 提交 571f5d6 的打包代码：
 //   每条指令都有 args；补丁格式转成的指令里，路径是 ["a"]["b"] 写法，insert 是 [父路径, 键, 值的 JSON]，set 是 [路径, 值的 JSON]。
 
-import { splitPath, getPath } from './core.mjs';
+import { splitPath, getPath, presetPlayer } from './core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -153,6 +153,8 @@ export function checkReferences({ config, stat, store, commands, created = [] })
   if (!prefixes.size) return out;
   const idRe = new RegExp(`^(?:${[...prefixes].join('|')})\\d{5}$`);
   const known = new Set(created);
+  const player = presetPlayer(stat, config, store);
+  if (player) known.add(player.编号);
   for (const c of cols) { const items = getPath(stat, c.path); if (isObj(items)) Object.keys(items).forEach(k => known.add(k)); }
   for (const objs of Object.values((store && store.objects) || {})) if (isObj(objs)) Object.keys(objs).forEach(k => known.add(k));
   // 这一轮路径上写到的编号（比如 insert 一个带编号键的对象）也算有：它马上就会在变量里

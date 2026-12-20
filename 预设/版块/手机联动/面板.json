@@ -1,0 +1,7 @@
+{
+  "sections": [
+    { "path": "手机补充", "label": "手机专属信息", "kind": "fields" },
+    { "path": "角色", "subFields": ["手机联系"] },
+    { "path": "事项", "subFields": ["系统任务"] }
+  ]
+}

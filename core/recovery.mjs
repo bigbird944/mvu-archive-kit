@@ -1,4 +1,4 @@
-import {getPath, latestOf, recordObject, SUMMARY_BACKUP_KEY, UID_LIKE} from './core.mjs';
+import {getPath, latestOf, recordObject, SUMMARY_BACKUP_KEY, UID_LIKE, presetPlayer, PLAYER_ID} from './core.mjs';
 import {same} from './history.mjs';
 import {stringHash} from './vector.mjs';
 import {messageSig, replyId} from './reply.mjs';
@@ -45,6 +45,10 @@ function check(input, target) {
     if (!same(input.prefix,chat.slice(0,floor+1).map(signature))) return stop('分支、候选或楼层内容不一致');
   }
   const owners = new Map(), refs = [];
+  if (variables.主角?.编号 === PLAYER_ID) {
+    if (!presetPlayer(variables,config,store)) return stop('主角编号 char00000 无法唯一核对');
+    register(PLAYER_ID, '主角');
+  }
   function register(id,col) {
     if (owners.has(id) && owners.get(id) !== col) conflicts.push(id);
     else owners.set(id,col);

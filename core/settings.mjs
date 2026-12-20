@@ -61,7 +61,7 @@ export const SETTING_NOTES = Object.freeze({
     note: '只在检查到原卡有摘要或总结功能时出现，必须选一项才能安装。',
     options: [
       { value: 'replace-original', label: '停用原卡的', note: '原卡里很可能是摘要功能的条目、正则、脚本会被停用，撤回时恢复。存在变量里的摘要关不掉，会另外提示。' },
-      { value: 'keep-original', label: '停用本插件的', note: '原卡照旧，本插件不安装摘要部分。' },
+      { value: 'keep-original', label: '停用本插件的', note: '保留原卡摘要。插件只装未了结和经历，停用摘要、总结和大总结。' },
       { value: 'merge', label: '融合', note: '两边都保留。目前只是并存，还不会自动把原卡的摘要收进存档。' },
     ],
   },

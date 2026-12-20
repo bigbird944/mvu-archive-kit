@@ -71,7 +71,9 @@ export function createRepairer(host) {
     if (!msg || msg.is_user || msg.is_system) return manual ? finish(id, 'not-reply', 'info', '最后一层不是角色的回复，没有可补写的。') : null;
     const text = typeof msg.mes === 'string' ? msg.mes : '';
     const info = inspectUpdate(text, tags);
-    if (!info.broken) {
+    // 额外模型失败时正文可能根本没有更新块。只允许用户主动确认重试，不触发自动补写。
+    const missingExtra = manual && confirm && !info.armed && id > 0 && text.trim() && host.updateMode() === '额外模型解析';
+    if (!info.broken && !missingExtra) {
       if (!manual) return null;
       return finish(id, 'fine', 'info', info.armed ? `第 ${id} 层的变量更新块是完整的，不用补写。` : `第 ${id} 层的回复里没有变量更新块（思维链里的不算）。`);
     }
@@ -81,7 +83,7 @@ export function createRepairer(host) {
     if (!manual && seen.has(key)) return null;
     seen.add(key);
     const lack = lackOf(info.missing);
-    const head = `第 ${id} 层的变量更新块没写完（缺 ${lack}），MVU 没有执行，这一轮的变量和摘要都没更新。`;
+    const head = missingExtra ? `第 ${id} 层没有变量更新块。` : `第 ${id} 层的变量更新块没写完（缺 ${lack}），MVU 没有执行，这一轮的变量和摘要都没更新。`;
     if (!manual && !config.repair.enabled) {
       return finish(id, 'reminded', 'warning', `${head}可以重新生成这一层；或者在控制台打开「自动补写」、点「补写最后一层」，让模型只补写更新块（会多调用一次模型）。`);
     }
@@ -93,6 +95,11 @@ export function createRepairer(host) {
       busy = true;
       try {
         if (confirm && !(await confirm())) return finish(id, 'cancelled', 'info', '');
+        const current = host.getChat();
+        if (host.getChatId() !== chatId || current?.length !== id + 1 || current[id] !== msg ||
+            msg.mes !== text || (msg.swipe_id ?? 0) !== swipe || host.updateMode() !== '额外模型解析') {
+          return finish(id, 'changed', 'warning', '确认期间聊天、回复或解析方式发生变化，未重试。');
+        }
         const r = await host.retryExtra();
         if (!r || !r.ok) return finish(id, 'extra-model', 'warning', `${head}这张卡用额外模型更新变量，插件没能替你触发重试（${r && r.reason ? r.reason : '没找到 MVU 的按钮'}），请在 MVU 的面板里点「重试额外模型解析」。`);
         return finish(id, 'extra-retry', 'info', `${head}这张卡用额外模型更新变量，已经让 MVU 重试额外模型解析（会再调用一次额外模型；结果 MVU 自己会弹出来）。`);
@@ -105,18 +112,40 @@ export function createRepairer(host) {
     if (busy) return manual ? finish(id, 'busy', 'info', '正在补写，请等这一次做完。') : null;
     busy = true;
     try {
+      const mode = host.updateMode();
+      // 等待确认和模型期间，正文相同也可能已经换了候选或改了变量。
+      const history=host.getChat();
+      let start=id-1;
+      while(start>0&&!history[start].variables?.[history[start].swipe_id??0]?.stat_data)start--;
+      start=Math.max(start,0);
+      const baseline = history.slice(start,id+1).map(row=>{
+        const slot=row.swipe_id??0, info=row.swipe_info?.[slot];
+        const state=()=>JSON.stringify([row.mes,row.send_date,row.swipe_id??0,
+          info?.extra?.mvk_archive_id, row.variables?.[slot]]);
+        const original=state();
+        return current=>current===row && row.swipe_info?.[slot]===info && state()===original;
+      });
+      const unchanged=()=>host.getChatId()===chatId && host.getChat()?.length===id+1 &&
+        baseline.every((ok,i)=>ok(host.getChat()[start+i]));
       if (confirm && !(await confirm())) return finish(id, 'cancelled', 'info', '');
+      const current = host.getChat();
+      if (host.getChatId() !== chatId || current?.length !== id + 1 || current[id] !== msg ||
+          msg.mes !== text || (msg.swipe_id ?? 0) !== swipe || !unchanged() || host.updateMode() !== mode || !host.getConfig() || !host.hasMvu())
+        return finish(id, 'changed', 'warning', '确认期间聊天、候选或解析方式发生变化，未发起补写。');
       host.notify('info', `第 ${id} 层的变量更新块没写完（缺 ${lack}），正在让模型补写…`);
       const reply = await host.generate(repairPrompt(info.missing));
       const block = extractBlock(reply, tags);
       if (!block) return finish(id, 'bad-reply', 'error', `第 ${id} 层补写失败：模型没有给出完整的变量更新块，原文没动。可以再点一次「补写最后一层」，或者重新生成这一层。`);
       // 等模型的这段时间里聊天可能变了（换了聊天、删了楼、换了 swipe、又生成了一层、用户改了这一层）：变了就不用
       const now = host.getChat();
-      if (host.getChatId() !== chatId || now.length - 1 !== id || now[id] !== msg || msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
+      if (!unchanged() || host.getChatId() !== chatId || now.length - 1 !== id || now[id] !== msg || host.updateMode() !== mode || msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
         return finish(id, 'changed', 'warning', `第 ${id} 层补写期间聊天变了，这次补写的结果没有用上。`);
       }
       const fixed = patchText(text, info.start, block);
-      const applied = await host.applyVariables(id, fixed);
+      const applied = await host.applyVariables(id, fixed, unchanged);
+      if (applied?.rejected) {
+        return finish(id, 'review-rejected', 'warning', `第 ${id} 层的变量更新被审核拒绝，原文没有改动。${applied.reason || ''}`);
+      }
       if (applied?.unverified || host.getChatId() !== chatId || host.getChat()[id] !== msg ||
           msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
         return finish(id, 'changed', 'warning', '补写后未能核实原楼，未改正文。请核对原聊天变量，勿重复补写。');
@@ -170,16 +199,22 @@ export function createRepairer(host) {
     busy = true;
     try {
       const plan = host.planReplay(id);
-      if (confirm && !(await confirm({ floor: id, missing: info.missing, replay: !!plan.ok, reason: plan.reason || '' }))) return finish(id, 'cancelled', 'info', '');
+      const planKey = JSON.stringify(plan), mode = host.updateMode();
       const chatId = host.getChatId();
       const swipe = msg.swipe_id ?? 0;
       const length = chat.length;
+      if (confirm && !(await confirm({ floor: id, missing: info.missing, replay: !!plan.ok, reason: plan.reason || '' }))) return finish(id, 'cancelled', 'info', '');
+      const current = host.getChat();
+      if (host.getChatId() !== chatId || current?.length !== length || current[id] !== msg ||
+          msg.mes !== text || (msg.swipe_id ?? 0) !== swipe || host.updateMode() !== mode ||
+          !host.getConfig() || !host.hasMvu() || JSON.stringify(host.planReplay(id)) !== planKey)
+        return finish(id, 'changed', 'warning', '确认期间聊天、候选或重演计划发生变化，未发起补写。');
       host.notify('info', `正在让模型补写第 ${id} 层的变量更新块…`);
       const reply = await host.generate(repairPrompt(info.missing, { floor: id, stat: plan.prevStat || {} }), { upTo: id });
       const block = extractBlock(reply, config.repair.thinkTags);
       if (!block) return finish(id, 'bad-reply', 'error', `第 ${id} 层补写失败：模型没有给出完整的变量更新块，原文没动。可以再试一次。`);
       const now = host.getChat();
-      if (host.getChatId() !== chatId || now.length !== length || now[id] !== msg || msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
+      if (host.getChatId() !== chatId || now.length !== length || now[id] !== msg || host.updateMode() !== mode || JSON.stringify(host.planReplay(id)) !== planKey || msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
         return finish(id, 'changed', 'warning', `第 ${id} 层补写期间聊天变了，这次补写的结果没有用上。`);
       }
       const fixed = patchText(text, info.start, block);
@@ -189,6 +224,11 @@ export function createRepairer(host) {
       }
       const r = await host.replayFrom(id, fixed, plan);
       if (!r || !r.ok) return finish(id, 'apply-failed', 'error', `第 ${id} 层补写出了更新块，但没能重演到最后一层（${r && r.reason ? r.reason : 'MVU 没能执行'}），原文和变量都没动。`);
+      const afterReplay = host.getChat();
+      if (host.getChatId() !== chatId || afterReplay.length !== length || afterReplay[id] !== msg ||
+          msg.mes !== text || (msg.swipe_id ?? 0) !== swipe) {
+        return finish(id, 'changed', 'warning', '补写重演后聊天变了，这次补写的正文没有写入。请先核对变量和聊天，再决定是否重试。');
+      }
       try {
         await host.writeMessage(id, fixed);
       } catch (e) {

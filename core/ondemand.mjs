@@ -7,7 +7,7 @@
 // ④ 存在提醒：当前地点的上级、下级，在当前地点的据点，变量里的人和物所属的按需型对象——不在变量里的只列名字和编号，放进 <存档资料>。
 // 纯逻辑：只算出要调回、要移出的，存档由这里记（recordObject），改变量由外壳照 evict / restore 去做。
 
-import { getPath, latestOf, isStub, makeMatcher, recordObject } from './core.mjs';
+import { getPath, latestOf, isStub, makeMatcher, recordObject, presetPlayer } from './core.mjs';
 import { readContext, resolve, chainOf } from './read.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -104,7 +104,12 @@ export function onDemandPass({ store, config, stat, floor, text = '', latest = '
   const addKeep = (c, why) => { if (c && !keep.has(c.key)) { keep.add(c.key); keepWhy.set(c.key, why); } };
   if (here && byKey.has(here.key)) addKeep(byKey.get(here.key), 'here');
   for (const p of od.keepPaths) for (const c of pick(getPath(stat, p))) addKeep(c, 'path');
-  if (od.keepOwner) for (const c of all) if (textsOf(isObj(c.data) ? c.data[ownerField(c)] : null).includes(od.keepOwner)) addKeep(c, 'owner');
+  if (od.keepOwner) {
+    const owners = new Set([od.keepOwner]);
+    const player = presetPlayer(stat, config, store);
+    if (player && od.keepOwner === '主角') owners.add(player.编号);
+    for (const c of all) if (textsOf(isObj(c.data) ? c.data[ownerField(c)] : null).some(v => owners.has(v))) addKeep(c, 'owner');
+  }
 
   // ② 提到的：按名字认，长的名字先认、认到就把它在文字里盖掉（「临江城东码头」里的「临江城」不算提到临江城，单独写的「临江城」照样算）
   const min = config.recall.minNameLength;
