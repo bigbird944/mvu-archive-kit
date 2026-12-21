@@ -145,18 +145,27 @@ const baseRules = presetId => {
       状态效果: { type: recordType([core, '活跃: boolean', '类型: string', '倾向: string', '层数: number', '来源: string', '持续: string', '层数上限?: number', '施加者?: string', '可见性?: string', '需专注?: boolean', '效果?: string[]']), check: '只有状态效果被施加、叠加、消退、到期或可见性明确改变时更新。层数归零时保留记录并把活跃改为 false。' },
       效果: { type: recordType([core, '概要: string', '内容: string', '附加效果: string[]']), check: '只有效果定义本身被剧情明确揭示或改变时更新。' },
       形态: { type: recordType([core, '类型: string', '概要: string', '媒介: string', '消耗: string', '冷却: string', '变化: string', '附带: string[]', '内容: string']), check: '只有形态被获得、启用、失去或定义明确改变时更新。' },
-      特质: { type: recordType([core, '类型: string', '概要: string', '内容: string', '效果?: string[]', '来历: string']), check: '只有特质被获得、失去或剧情明确揭示新效果时更新。' },
     });
   }
 
   if (presetId === '生活向' || presetId === '全面向') {
     const lifePerson = ['装扮: Record<string, string>', '生理?: Record<string, number>', '心情?: string', '心声?: string', '姿态与交互?: string', '自我认知?: string', '喜好?: { 喜欢: string; 讨厌: string; 习惯: string }'];
-    const lifeRoleFields = [core, '私人称呼: string[]', '活跃: boolean', '身份: string', '与主角关系: string', '好感: number', '外貌: string', '性格: string', '状态: string', '所在地: string', '等级?: number', ...lifePerson, '同行状态?: string', '关系?: Record<string, string>', '最后互动摘要?: string'];
-    if (presetId === '全面向') lifeRoleFields.push(
+    const feature = '{ 名称: string; 类别: string; 强度?: string; 说明?: string }[]';
+    const lifeRoleFields = presetId === '全面向' ? [
+      core, '私人称呼: string[]', '活跃: boolean', '存在类型?: string', '种族或类别?: string',
+      '生理性别?: string', '性别认同?: string', '性别表现?: string', '诞生时间?: string', '年龄或存在时长?: string',
+      '出身?: string', '身份: string', '职业?: string', '社会地位?: string',
+      '关系: Record<string, { 称谓?: string; 态度: string[]; 好感?: number; 信任?: number; 依赖?: number; 亲密?: number; 敌意?: number; 恐惧?: number; 立场?: string; 说明?: string; 最近变化?: string }>',
+      '体态?: Record<string, string>', '外貌: string', '妆容?: string',
+      ...['性格特征','观念','偏好','习惯','风格'].map(k => k + '?: ' + feature),
+      '亲密与性?: { 性取向?: string; 亲密取向?: string; 性观念?: string; 两性观念?: string; 贞操观?: string; 性经验概况?: string; 偏好: string[]; 边界: string[]; 禁忌: string[]; 同意原则?: string; 当前亲密状态?: string }',
+      '特异点?: { 名称: string; 类型: string; 描述: string; 影响: string[]; 触发条件?: string; 可见性?: string; 活跃: boolean }[]',
+      '备注?: string', '状态: string', '所在地: string', lifePerson[0], '特质?: string[]', '等级?: number',
       '属性?: Record<string, number>', `资源?: Record<string, ${meterType}>`, '防御?: Record<string, number>',
       '士气?: string', '弱点?: string', '终止条件?: string', '当前形态?: string', '当前载具?: string',
       '立场?: string', '附属?: { 来源技能: string; 到期: string; 维持代价: string; 行动: string; 消失后果: string }',
-    );
+      ...lifePerson.slice(1,-1), '同行状态?: string', '最后互动摘要?: string',
+    ] : [core, '私人称呼: string[]', '活跃: boolean', '身份: string', '与主角关系: string', '好感: number', '外貌: string', '性格: string', '状态: string', '所在地: string', '等级?: number', ...lifePerson, '同行状态?: string', '关系?: Record<string, string>', '最后互动摘要?: string'];
     const lifeRole = recordType(lifeRoleFields);
     Object.assign(rules.变量更新规则, {
       当前场景: {
@@ -165,7 +174,7 @@ const baseRules = presetId => {
         经过天数: { type: 'number', check: '每经过一个午夜增加 1。没有跨过午夜时不增加。' },
         世界现状: { type: '{ 秩序: string; 风气: string; 民意: string }', check: '只有社会秩序、风气或民意在正文发生可确认变化时更新。' },
       },
-      角色: { type: lifeRole, check: '角色基础规则照旧。生活字段只在正文呈现相应身体、情绪、行动、关系或离场变化时更新。' },
+      角色: { type: lifeRole, check: presetId === '全面向' ? '只记已确认的长期差异。分开外貌、体态、妆容与装扮。关系按对象编号单向更新，主角为 char00000，称谓与多项态度并存，六项分值各自可选，范围 -100 到 100。特征按类别和名称定位。亲密资料和特异点按需建立，不从好感推断同意。离场时保留记录并将活跃改为 false。' : '角色基础规则照旧。生活字段只在正文呈现相应身体、情绪、行动、关系或离场变化时更新。' },
       主角: {
         ...rules.变量更新规则.主角,
         装扮: { type: 'Record<string, string>', check: '只在正文明确换穿、脱下或整理装扮时更新。' },
@@ -187,6 +196,25 @@ const baseRules = presetId => {
   }
 
   rules.变量更新规则.记事.大总结 = { type: 'Record<string, { 名称: string; 别称: string[]; 时间范围: string; 关键对象: string[]; 关联对象: string[]; 来自: string; 起因: string; 经过: string; 结果: string; 影响: string }>', check: '只有明确需要归档一个完整事件时才追加大总结。写已经发生的事实和结果，不把计划写成结果。' };
+  if (presetId === '全面向') {
+    const p = rules.变量更新规则.主角;
+    for (const key of ['存在类型','种族或类别','生理性别','性别认同','年龄或存在时长','外貌','妆容','体态','风格']) {
+      const type = key === '体态' ? 'Record<string, string>' : key === '风格' ? '{ 名称: string; 类别: string; 强度?: string; 说明?: string }[]' : 'string';
+      p[key] = {type,check:'按原卡或玩家确认的信息记录，未知、不适用时不写。'};
+    }
+  }
+  const table=rules.变量更新规则;
+  Object.assign(table.主角,{
+    编号:{type:'string',check:'固定 char00000，不修改。'},
+    名称:{type:'string',check:'只使用确认的主角名称。'},
+    公开名号:{type:'string[]',check:'只写公开别称。'},
+    归属:{type:'string[]',check:'记录已确认的直接归属编号。'},
+  });
+  if(presetId!=='必装'){
+    table.主角.特质={type:'string[]',check:'使用特质表中的编号，不重复抄定义。'};
+    if(!table.角色.type.includes('特质?:'))table.角色.type=table.角色.type.replace(/ }>$/,'; 特质?: string[] }>');
+    table.特质={ type: recordType([core, '类型: string', '概要: string', '内容: string', '效果?: string[]', '来历: string']), check: '只有特质被获得、失去或剧情明确揭示新效果时更新。' };
+  }
   return rules;
 };
 

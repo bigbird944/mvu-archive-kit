@@ -262,6 +262,18 @@ export function mountDexPage(container, host) {
   const modelMakeBtn = btn('让模型做成模板', () => startModelDraft());
   const exportBtn = btn('导出成世界书条目', () => doExport());
   tools.append(makeBtn, modelMakeBtn, exportBtn);
+  // 专用图鉴不进入普通列表、关键词召回或世界书导出。
+  if (typeof window !== 'undefined' && window.__mvkPowerDex?.()) {
+    const panel = el('details','mvk-note');
+    panel.append(el('summary','','Ero Power 法则图鉴'));
+    panel.addEventListener('toggle', () => {
+      if (!panel.open) return;
+      const rules = window.__mvkPowerDex?.() || [];
+      panel.replaceChildren(panel.firstChild, el('p','','在手机的 Ero Power 中编辑。只有开启的法则进入当前变量。'));
+      for (const r of rules) panel.append(el('p','',(r.on ? '生效 · ' : '关闭 · ') + r.name + '　' + (r.on ? r.live : r.effect)));
+    });
+    head.append(panel);
+  }
   head.append(title, search, tools);
   const note = el('p', 'mvk-note mvk-dex-state');
   const body = el('div', 'mvk-body');

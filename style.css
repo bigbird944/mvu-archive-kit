@@ -225,9 +225,37 @@
 .mvk-console .mvk-con-fields .mvk-con-list .mvk-con-pick { display: grid; grid-template-columns: minmax(4.5em, 10em) minmax(0, 1fr); align-items: center; gap: 8px; }
 .mvk-console .mvk-con-fields .mvk-con-list .mvk-con-pick > span { overflow: hidden; text-overflow: ellipsis; }
 /* 全面向的手机查阅页。颜色继承 UP 当前主题。 */
-#is-phone-root .mvk-phone-fields { overflow-y: auto; flex: 1; min-height: 0; padding: 12px 16px 36px; line-height: 1.55; overflow-wrap: anywhere; }
-#is-phone-root .mvk-phone-fields h3 { margin: 12px 0 6px; font-size: 14px; }
-#is-phone-root .mvk-phone-fields details { padding: 7px 10px; margin: 6px 0; border-left: 3px solid var(--mvk-accent); background: color-mix(in srgb, var(--mvk-accent) 7%, transparent); border-radius: 6px; }
-#is-phone-root .mvk-phone-fields summary { font-weight: 600; cursor: pointer; }
-#is-phone-root .mvk-phone-fields p { padding: 4px 0; font-size: 13px; white-space: pre-wrap; }
-#is-phone-root .mvk-phone-fields strong { opacity: .78; }
+#is-phone-root .mvk-phone-fields {
+  --mvk-tint: color-mix(in srgb, var(--mvk-accent) 11%, transparent);
+  --mvk-edge: color-mix(in srgb, currentColor 14%, transparent);
+  font-size: calc(14px * var(--ph-font-scale, 1)); line-height: 1.55; overflow-wrap: anywhere;
+  padding: 0 2px 36px; min-width: 0; color: inherit;
+}
+#is-phone-root .mvk-phone-fields [hidden] { display:none }
+#is-phone-root .mvk-phone-fields .mvk-find { display:flex; gap:8px; padding:10px 0; align-items:center }
+#is-phone-root .mvk-phone-fields .mvk-find :is(input,button) {
+  border:1px solid var(--mvk-edge); border-radius:12px; background:transparent; min-height:38px;
+  color:inherit; font:inherit; padding:6px 10px; margin:0; box-sizing:border-box;
+}
+#is-phone-root .mvk-phone-fields .mvk-find input { min-width:0; flex:1 }
+#is-phone-root .mvk-phone-fields .mvk-find button { background:var(--mvk-tint); cursor:pointer; white-space:nowrap }
+#is-phone-root .mvk-phone-fields :is(input,button,summary):focus-visible { outline:2px solid var(--mvk-accent); outline-offset:-2px }
+#is-phone-root .mvk-phone-fields h3 { margin:12px 0 6px; font-size:1em; display:flex; gap:7px; align-items:center; border:0 }
+#is-phone-root .mvk-phone-fields h3::before { content:""; width:4px; height:1em; border-radius:2px; background:var(--mvk-accent) }
+#is-phone-root .mvk-phone-fields em { font-style:normal; font-size:.85em; opacity:.74; white-space:nowrap }
+#is-phone-root .mvk-phone-fields section > details { border:1px solid var(--mvk-edge); border-radius:14px; margin:8px 0; overflow:hidden }
+#is-phone-root .mvk-phone-fields summary { display:flex; gap:8px; align-items:center; padding:10px; font-weight:600; cursor:pointer; list-style:none }
+#is-phone-root .mvk-phone-fields summary::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin:0 4px 3px 0; opacity:.65 }
+#is-phone-root .mvk-phone-fields details[open] > summary::after { transform:rotate(225deg); margin-bottom:-3px }
+#is-phone-root .mvk-phone-fields details[open] > summary { background:var(--mvk-tint) }
+#is-phone-root .mvk-phone-fields summary span { flex:1; min-width:0 }
+#is-phone-root .mvk-phone-fields summary small { display:block; font-weight:400; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; opacity:.74 }
+#is-phone-root .mvk-phone-fields details details { margin-left:6px; border-left:1px solid var(--mvk-edge) }
+#is-phone-root .mvk-phone-fields .mvk-line { display:grid; grid-template-columns:minmax(0,30%) minmax(0,1fr); padding:8px 10px; gap:8px; white-space:pre-wrap }
+#is-phone-root .mvk-phone-fields .mvk-line + .mvk-line { border-top:1px solid var(--mvk-edge) }
+#is-phone-root .mvk-phone-fields .mvk-long { grid-template-columns:1fr; gap:3px }
+#is-phone-root .mvk-phone-fields .mvk-line b { font-weight:500; opacity:.74 }
+#is-phone-root .mvk-phone-fields .mvk-tags { display:flex; flex-wrap:wrap; gap:5px }
+#is-phone-root .mvk-phone-fields .mvk-tags span { background:var(--mvk-tint); padding:1px 7px; border-radius:8px; max-width:100% }
+#is-phone-root .mvk-phone-fields p { text-align:center; padding:32px 8px; opacity:.75 }
+#is-phone-root .mvk-phone-fields details[open] > summary small { display:none }

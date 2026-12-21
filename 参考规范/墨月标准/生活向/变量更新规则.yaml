@@ -73,13 +73,28 @@
     喜好:
       type: "{ 喜欢: string; 讨厌: string; 习惯: string }"
       check: 只有正文明确表现出新的喜欢、讨厌或习惯时更新。
+    编号:
+      type: string
+      check: 固定 char00000，不修改。
+    名称:
+      type: string
+      check: 只使用确认的主角名称。
+    公开名号:
+      type: string[]
+      check: 只写公开别称。
+    归属:
+      type: string[]
+      check: 记录已确认的直接归属编号。
+    特质:
+      type: string[]
+      check: 使用特质表中的编号，不重复抄定义。
   角色:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 私人称呼:
       string[]; 活跃: boolean; 身份: string; 与主角关系: string; 好感: number; 外貌: string;
       性格: string; 状态: string; 所在地: string; 等级?: number; 装扮: Record<string,
       string>; 生理?: Record<string, number>; 心情?: string; 心声?: string; 姿态与交互?:
       string; 自我认知?: string; 喜好?: { 喜欢: string; 讨厌: string; 习惯: string }; 同行状态?:
-      string; 关系?: Record<string, string>; 最后互动摘要?: string }>"
+      string; 关系?: Record<string, string>; 最后互动摘要?: string; 特质?: string[] }>"
     check: 角色基础规则照旧。生活字段只在正文呈现相应身体、情绪、行动、关系或离场变化时更新。
   技能:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 活跃: boolean;
@@ -148,3 +163,7 @@
       渠道: string; 褒贬: string; 来源: string; 内容: string; 可信度: string; 传播范围: string;
       热度: string }>"
     check: 只有主角或在场角色实际听到、看到或传播会影响后续的新闻、传闻和怪谈才建立或更新。可信度需要证据才能改变，热度随正文中的传播或沉寂变化。
+  特质:
+    type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 类型: string;
+      概要: string; 内容: string; 效果?: string[]; 来历: string }>"
+    check: 只有特质被获得、失去或剧情明确揭示新效果时更新。

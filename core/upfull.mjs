@@ -3,7 +3,7 @@ const own = (o, k) => o != null && Object.hasOwn(o, k);
 const object = o => !!o && typeof o === 'object' && !Array.isArray(o);
 const rows = o => Object.entries(o || {}).filter(([, v]) => object(v));
 const forbidden = k => !k || /^(?:__proto__|prototype|constructor|uid|编号)$/i.test(k);
-const uid = /(?:char|world|law|skill|item|task|cont|terr|prov|city|town|area|street|loc|zone|fac|base|grp|veh|term|trait|rumor|buff|eff|form|sum|evt|open|exp)\d{5,}|新#\d+/gi;
+const uid = /(?:char|world|law|skill|item|task|cont|terr|prov|city|town|area|street|loc|zone|fac|base|grp|veh|term|trait|rumor|buff|eff|form|sum|evt|open|exp|dex)\d{5,}|新#\d+/gi;
 const label = s => String(s ?? '').replace(uid, '未命名').trim();
 export const isFullPhone = s => s?.主角?.编号 === 'char00000' && object(s.手机补充)
   && object(s.当前场景) && object(s.角色) && !own(s.角色, 'char00000');
@@ -12,7 +12,7 @@ function namesFor(s) {
   const names = new Map([['char00000', label(s.主角.名称) || '玩家']]);
   for (const [domain, table] of rows(s)) {
     if (['主角','记事','手机补充','当前场景'].includes(domain)) continue;
-    const used = new Set(['user', '玩家']);
+    const used = new Set(['user', '玩家', ...(domain === '角色' ? [names.get('char00000')] : [])]);
     const entries = rows(table).sort(([a], [b]) => a.localeCompare(b));
     const bases = entries.map(([, x]) => label(x.名称).replace(/[./\\\r\n]/g, '·') || '未命名' + domain);
     const count = new Map();
@@ -77,33 +77,78 @@ function splitTime(value) {
   const raw = String(value || '').trim(), match = raw.match(clock);
   return match ? { 日期: raw.slice(0, match.index).trim(), 时间: match[1] + ':' + match[2] } : { 日期: raw, 时间: '' };
 }
+// 旧档可能同时有顶层好感和一句话关系。明确的 0 及已清空的称谓优先。
+function playerRelation(c) {
+  const entry = c.关系?.char00000;
+  const rel = typeof entry === 'string' ? {称谓:entry} : object(entry) ? entry : {};
+  return {
+    称谓: c.与主角关系 || '', 好感: c.好感, ...rel,
+    态度: Array.isArray(rel.态度) ? rel.态度 : [],
+  };
+}
+function firstText(...values) {
+  return values.find(v => typeof v === 'string' && v.trim()) || '';
+}
+
+// 有地点时以实际位置优先。旧档没有世界线索仍可查阅，跨世界任务可归属多个世界。
+function worldScope(s){
+  const current=s.当前场景.当前世界;
+  function trace(ids){
+    const result=new Set(), seen=new Set(), todo=[...ids];
+    while(todo.length){
+      const id=todo.pop();
+      if(!id||seen.has(id))continue;
+      seen.add(id);
+      if(/^world\d{5,}$/.test(id)){result.add(id);continue;}
+      const owner=s.地点?.[id]||s.据点?.[id]||s.势力?.[id]||s.群组?.[id];
+      if(owner)todo.push(owner.所在地,...(owner.归属||[]));
+    }
+    return result;
+  }
+  return x=>{
+    if(!current||!x)return true;
+    let worlds=trace([x.所在地,x.地点]);
+    if(!worlds.size)worlds=trace(x.归属||[]);
+    return !worlds.size||worlds.has(current);
+  };
+}
 
 export function fullPhoneView(s, summaries = []) {
   if (!isFullPhone(s)) throw new Error('当前聊天没有全面向手机联动数据');
   const { clean, name } = phoneDisplay(s);
   const p = s.主角, env = s.当前场景, extra = s.手机补充;
+  const local=worldScope(s);
   const place = name(env.当前地点);
   const 角色档案 = {}, 编队 = {}, 居所 = {}, 载具 = {}, 任务 = {}, 物品 = {};
   const 容器 = { 随身: [], 仓储: Object.create(null), 放置: Object.create(null) };
   for (const [id, c] of rows(s.角色)) {
     if (c.活跃 === false || c.手机联系?.已移除) continue;
     const link = c.手机联系 || {};
+    const here=local(c);
     const frozen = link.变量冻结 === true;
     const currentPlace = name(c.所在地) || (link.在线 ? '线上' : '');
     const lastKnown = link.最后已知位置 || (frozen ? currentPlace : '');
     const key = name(id);
+    const rel = playerRelation(c);
     角色档案[key] = {
-      姓名: key, 身份: c.身份, 好感度: c.好感, 与user的关系: c.与主角关系, 状态: c.状态,
-      外貌描写: c.外貌, 位置: frozen ? '' : currentPlace, 最后已知位置: lastKnown || undefined,
-      当前穿着: c.装扮 ?? {}, 同行状态: frozen ? '' : c.同行状态,
-      性别: link.性别, 年龄: link.年龄, 身高: link.身高, 来历: link.来历,
-      已知: link.已知, 在线: frozen ? false : link.在线,
+      姓名: key, 身份: c.身份, 好感度: Number.isFinite(rel.好感) ? rel.好感 : (extra.角色档案版 === 2 ? undefined : 0),
+      与user的关系: rel.称谓 || rel.态度.join('、'), 状态: c.状态,
+      外貌描写: c.外貌, 体态: c.体态, 妆容: c.妆容,
+      位置: frozen || !here ? '' : currentPlace, 最后已知位置: lastKnown || undefined,
+      当前穿着: c.装扮 ?? {}, 同行状态: frozen || !here ? '' : c.同行状态,
+      生理性别: c.生理性别, 性别认同: c.性别认同, 性别表现: c.性别表现, 诞生时间: c.诞生时间,
+      性别: firstText(c.性别认同, c.生理性别, link.性别), 年龄: firstText(c.年龄或存在时长, link.年龄),
+      身高: firstText(c.体态?.身高, link.身高) || undefined, 种族或类别: c.种族或类别, 存在类型: c.存在类型,
+      来历: firstText(c.出身, link.来历), 职业: c.职业, 社会地位: c.社会地位,
+      性格特征: c.性格特征, 观念: c.观念, 偏好: c.偏好, 习惯: c.习惯, 风格: c.风格,
+      亲密与性: c.亲密与性, 关系: c.关系, 特异点: c.特异点,
+      可联系: frozen || (!here && link.可联系!==true) ? false : link.可联系, 已知: link.已知, 在线: frozen || (!here && link.可联系!==true) ? false : link.在线,
       最后互动摘要: c.最后互动摘要, 自我认知: c.自我认知, 心声: c.心声,
       羁绊标签: link.羁绊标签, 角色类型: link.角色类型,
-      是否在场: frozen ? false : link.是否在场, 备注: link.备注,
+      是否在场: frozen || !here ? false : link.是否在场, 备注: link.备注, 档案备注: c.备注,
       变量冻结: frozen, 冻结原因: link.冻结原因, 冻结时间: link.冻结时间,
     };
-    if (own(extra.编队, id) && !frozen) 编队[key] = extra.编队[id];
+    if (own(extra.编队, id) && here && !frozen) 编队[key] = extra.编队[id];
   }
   for (const [id, key] of itemKeys(s)) {
     const x = s.物品[id], owners = x.归属 || [];
@@ -121,31 +166,34 @@ export function fullPhoneView(s, summaries = []) {
   for (const [id, t] of rows(s.事项)) {
     if (!/^task\d{5,}$/.test(id) || !t.系统任务 || t.活跃 === false) continue;
     const parent = t.系统任务.所属;
+    if (!local(t) || (parent && !local(s.事项[parent]))) continue;
     任务[shortKey(id, 'T')] = { 标题: t.名称, 目标: t.描述, 截止: t.触发时间, ...t.系统任务,
       所属: parent && own(s.事项, parent) ? shortKey(parent, 'T') : undefined };
   }
   for (const [id, x] of rows(s.据点)) {
-    if (x.手机隐藏) continue;
+    if (x.手机隐藏 || !local(x)) continue;
     if (!/^(住宅|住所|居所|公寓|宿舍|家宅|别墅|民宅)$/.test(x.类型)) continue;
     居所[name(id)] = { 居所类型: x.类型, 所在位置: name(x.所在地), 居住状态: x.现状,
       房间: Object.fromEntries(Object.entries(x.房间 || {}).map(([k, v]) => [k, { 备注: v }])) };
   }
   for (const [id, x] of rows(s.载具)) {
-    if (x.活跃 === false || x.手机隐藏) continue;
+    if (x.活跃 === false || x.手机隐藏 || !local(x)) continue;
     const passengers = [['char00000', p], ...rows(s.角色)].filter(([, c]) => c.当前载具 === id && c.活跃 !== false);
     载具[name(id)] = { 载具类型: x.类型, 品牌型号: x.型号, 车牌: x.标识, 所在位置: name(x.所在地),
       维护状态: x.状况, 驾驶者: name(x.驾驶者), 当前乘员: passengers.map(([k]) => name(k)),
       外观: x.外观 ? { 涂装特征: x.外观 } : undefined, 内饰: x.内饰 ? { 风格: x.内饰 } : undefined,
       性能: x.性能, 备注: x.描述, 移动状态:x.移动状态, 购入来源:x.来历 };
   }
-  const 新闻流 = {}, 民间传闻名 = {}, 民间怪谈名 = {}, 世界变化 = {};
+  const 新闻流 = {}, 民间传闻名 = {}, 民间怪谈名 = {}, 世界变化 = {}, 局部变化 = {};
+  const world = s.世界?.[env.当前世界];
   for (const [id, x] of rows(s.传闻)) {
+    if(!local(x))continue;
     if (x.类型 === '新闻') 新闻流[name(id)] = { 标题: x.名称, 内容: x.内容, 倾向: x.褒贬, 状态: x.可信度 };
     else (x.类型 === '怪谈' ? 民间怪谈名 : 民间传闻名)[name(id)] = x.内容;
   }
-  for (const id of s.世界?.[env.当前世界]?.适用法则 || []) {
+  for (const id of world?.适用法则 || []) {
     const law = s.世界法则?.[id];
-    if (object(law) && name(id)) 世界变化[name(id)] = { 规则内容: law.内容, 生效范围: law.生效范围 || name(env.当前世界),
+    if (object(law) && name(id)) (law.局部 ? 局部变化 : 世界变化)[name(id)] = { 规则内容: law.内容, 生效范围: law.生效范围 || name(env.当前世界),
       影响对象: law.影响对象, 执行强度: law.执行强度, 生效期限: law.到期 };
   }
   const 近期事件 = {};
@@ -165,15 +213,16 @@ export function fullPhoneView(s, summaries = []) {
     .filter(([key]) => key !== '资料库' && !key.startsWith('$'))
     .map(([key, value]) => [key, value]));
   const view = {
-    环境: { ...splitTime(env.时间), 当前位置: place, 所在位置: { 具体地点: place }, 天气: env.天气,
+    环境: { ...splitTime(env.时间), 当前位置: place, 所在位置: { 具体地点: place }, 天气: env.天气, 环境状况:{天气:env.天气,环境描述:env.环境},
       温度: env.温度, 经过天数: env.经过天数, 环境描述: env.环境 },
-    user: { 姓名: name('char00000'), 身份: p.身份, 状态: p.状态, 当前穿着: p.装扮,
+    user: { 姓名: name('char00000'), 身份: p.身份, 身份背景:p.身份, 外貌身材:p.外貌, 性别年龄:[firstText(p.性别认同,p.生理性别),p.年龄或存在时长].filter(Boolean).join(' · '),
+      体力:p.生理?.精力,体态:p.体态,妆容:p.妆容,风格:p.风格, 状态: p.状态, 当前穿着: p.装扮,
       现金: extra.现金, 存款: extra.存款, 饱腹值: p.生理?.饱腹, 水分值: p.生理?.水分, 洁净值: p.生理?.清洁 },
     角色档案, 资产库: { 物品, 容器, 流转记录: extra.流转记录 || {} }, 居所, 载具, 编队, 近期事件,
     系统: { 任务, 积分: extra.积分, 货架: extra.货架, 权益: extra.权益, 常驻: extra.常驻 || {} },
-    舆论新闻: { 新闻流, 民间传闻名, 民间怪谈名 },
-    世界演化: { 世界现状: env.世界现状 },
-    规则变化: { 世界变化, 局部变化: {} }, 雷达系统: extra.雷达系统, 配方: extra.配方, ero_power: extra.ero_power,
+    舆论新闻: { 民意值: world?.民意值, 新闻流, 民间传闻名, 民间怪谈名 },
+    世界演化: { ...world?.世界演化, 世界现状: env.世界现状 },
+    规则变化: { 世界变化, 局部变化 }, 雷达系统: extra.雷达系统, 配方: extra.配方, ero_power: extra.ero_power,
     资料库,
   };
   return JSON.parse(JSON.stringify(clean(view)));
@@ -196,7 +245,7 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
   const items = new Map([...itemKeys(s)].map(([id,key]) => [key,id]));
   const changedItems = new Set();
   const cashDelta = path.length === 0 && value?.user
-    ? (value.user.现金 - view.user.现金) + (value.user.存款 - view.user.存款) : 0;
+    ? (value.user.现金 ?? 0) - (view.user.现金 ?? 0) + (value.user.存款 ?? 0) - (view.user.存款 ?? 0) : 0;
   // UP 使用短号，正式编号要跳过已移出当前楼层的存档及本轮刚用过的编号。
   function allocate(prefix, table) {
     const seq = out.手机补充.序号 ??= {};
@@ -216,7 +265,7 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
     const removed = Object.keys(old).filter(k => !own(next,k));
     const created = Object.keys(next).filter(k => !own(old,k));
     for (const key of created) {
-      if (!/^T\d{3,}$/.test(key)) fail();
+      if (tasks.has(key) || !/^T\d{3,}$/.test(key)) fail();
       tasks.set(key, allocate('task', out.事项));
     }
     // 领奖和主动放弃都从 UP 任务栏移除，正式事项按不同结局存档。
@@ -244,6 +293,7 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
       const id = tasks.get(k);
       if (own(old,k) && v.所属 !== old[k].所属) fail();
       const t = out.事项[id] ??= {公开名号:[],归属:[],活跃:true,类型:'委托',关键对象:[],阶段:'进行中',进度:''};
+      if(!own(old,k)&&s.当前场景.当前世界)t.归属=[s.当前场景.当前世界];
       t.名称 = text(v.标题,300);
       t.描述 = text(v.目标 ?? '',300);
       t.触发时间 = text(v.截止 ?? '');
@@ -368,27 +418,54 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
     if (obj.名称 && obj.名称 !== next) obj.公开名号 = [...new Set([...(obj.公开名号 || []), obj.名称])];
     obj.名称 = next;
   }
+  // 未重装的旧卡只认识顶层好感和字符串关系。新卡以手机补充中的版本标识区分，空角色表也能判断。
+  const modern = s.手机补充.角色档案版 === 2;
+  function setRelation(role, field, value) {
+    if (!modern && !object(role.关系?.char00000)) {
+      role[field === '好感' ? '好感' : '与主角关系'] = value;
+      return;
+    }
+    const rel = playerRelation(role);
+    rel[field] = value;
+    if (!rel.称谓) delete rel.称谓;
+    if (!Number.isFinite(rel.好感)) delete rel.好感;
+    (role.关系 ??= {}).char00000 = rel;
+    delete role.好感;
+    delete role.与主角关系;
+  }
   function createContact(key, v) {
     const online = v.在线 === true && v.位置 === '线上' && v.角色类型 === '普通角色';
     const summoned = path.length === 0 && v.角色类型 === '当前互动' && v.姓名 === key && object(v.衣着);
-    if ((!online && !summoned) || !object(v.状态) || !Number.isFinite(v.好感度) || Math.abs(v.好感度)>100) fail();
+    if ((!online && !summoned) || !object(v.状态) || (v.好感度 != null && (!Number.isFinite(v.好感度) || Math.abs(v.好感度)>100))) fail();
     const id = allocate('char', out.角色);
     const contact = {角色类型:v.角色类型, 羁绊标签:false, 备注:text(v.备注 ?? '',300)};
-    for (const k of ['性别','年龄','身高','来历']) if (own(v,k)) contact[k] = text(v[k],k==='来历'?300:80);
+    for (const k of ['性别','年龄','身高','来历']) if (own(v,k) && v[k]) contact[k] = text(v[k],k==='来历'?300:80);
     if (online) Object.assign(contact,{已知:true,在线:true,可联系:true});
+    const attitude = text(v.与user的关系 ?? '', 80);
     const c = out.角色[id] = {名称:text(key), 公开名号:[], 归属:[], 私人称呼:[], 活跃:true,
-      身份:text(v.身份), 与主角关系:text(v.与user的关系), 好感:v.好感度, 状态:text(v.状态.当前状态),
-      所在地:'', 手机联系:contact, 性格:'', 外貌:text(v.外貌描写 ?? '',300), 装扮:{},
-      属性:{力量:10,敏捷:10,体质:10,精神:10,魅力:10},
-      资源:{生命:{当前:100,上限:100},能量:{当前:50,上限:50}}};
+      身份:text(v.身份), 状态:text(v.状态.当前状态), 所在地:'', 手机联系:contact,
+      外貌:text(v.外貌描写 ?? '',300), 装扮:{}};
+    if (modern) {
+      c.关系 = {};
+      if (attitude || Number.isFinite(v.好感度)) c.关系 = {char00000:{...(attitude ? {称谓:attitude} : {}), 态度:[], ...(Number.isFinite(v.好感度) ? {好感:v.好感度} : {})}};
+      if (contact.年龄) c.年龄或存在时长 = contact.年龄;
+      if (contact.来历 && !online) c.出身 = contact.来历;
+      if (contact.身高) c.体态 = {身高:contact.身高};
+      // 手机的“性别”没有区分生理和认同，保留原始标签，不能推断。
+      delete contact.年龄;
+      if (!online) delete contact.来历;
+      delete contact.身高;
+    } else Object.assign(c, {与主角关系:attitude, 好感:v.好感度, 性格:''});
     if (summoned) {
       c.所在地 = v.位置 === view.环境.当前位置 ? s.当前场景.当前地点 : '';
       c.同行状态 = text(v.同行状态);
       c.姿态与交互 = text(v.状态.姿态与交互);
       if (v.心声) c.心声 = text(v.心声,100).slice(0,80);
       if (v.自我认知) c.自我认知 = text(v.自我认知,300);
-      c.生理 = {};
+
       for (const [k,f] of Object.entries({精力:'体力值',饱腹:'饱腹值',水分:'水分值',清洁:'洁净值'})) {
+        if (!own(v.状态,f)) continue;
+        c.生理 ??= {};
         if (amount(v.状态[f]) > 100) fail();
         c.生理[k] = v.状态[f];
       }
@@ -396,6 +473,12 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
         if (forbidden(slot) || /[./\\]/.test(slot)) fail();
         c.装扮[slot] = text(desc);
       }
+    }
+    if (modern && summoned && object(v.全面档案)) {
+      const fields = profileFields(v.全面档案, contacts);
+      if (fields.关系) fields.关系 = {...c.关系,...fields.关系};
+      if (fields.装扮) fields.装扮 = {...fields.装扮,...c.装扮};
+      Object.assign(c,fields);
     }
     const display = phoneDisplay(out);
     if (display.name(id) !== key || [...contacts].some(([n,i])=>display.name(i)!==n)) fail();
@@ -405,6 +488,53 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
     const [root, a, b, c] = keys, size = keys.length;
     if (keys.some(k => forbidden(k) || /[./\\]/.test(k))) fail();
     if (root === '资料库') fail();
+    if (modern && root === '星探建档' && path.length===1 && object(v)) {
+      const source = text(v.source);
+      if (!source) fail();
+      const found = rows(out.角色).find(([,r])=>r.手机联系?.星探来源===source);
+      const fields = profileFields(v.profile,contacts);
+      if (v.growth) {
+        if (!found || found[1].活跃===false || found[1].手机联系.变量冻结 || found[1].手机联系.已移除) return;
+        const role=found[1], before=profileFields(v.before,contacts);
+        for (const [k,x] of Object.entries(fields)) {
+          if (Array.isArray(x)) {
+            const key=r=>JSON.stringify([r.类别??r.类型??'',r.名称]);
+            const merged=new Map((role[k]||[]).map(r=>[key(r),r]));
+            for (const r of x) {
+              const prev=before[k]?.find(t=>key(t)===key(r)), current=merged.get(key(r));
+              if (prev && current && prev.说明!==current.说明) continue;
+              merged.set(key(r),{...current,...r});
+            }
+            role[k]=[...merged.values()];
+          } else if (k==='关系') {
+            for(const [id,rel] of Object.entries(x)){
+              const target=(role.关系??={})[id]??={态度:[]};
+              for(const [field,val] of Object.entries(rel)){
+                if(field==='态度'&&!val.length)continue;
+                if(target[field]==null || equal(target[field],before.关系?.[id]?.[field]) ||
+                    (field==='态度'&&!target.态度.length))target[field]=val;
+              }
+            }
+          } else if (object(x)) {
+            for(const [key,val] of Object.entries(x)){
+              if(Array.isArray(val)&&!val.length)continue;
+              if(role[k]?.[key]==null || equal(role[k][key],before[k]?.[key]))(role[k]??={})[key]=val;
+            }
+          } else if (!role[k] || role[k]===before[k]) role[k]=x;
+        }
+        return;
+      }
+      const key = text(v.name).trim();
+      if (found) throw new Error('该星探档案已加入世界，请在正式档案查看');
+      if (forbidden(key) || key===s.主角.名称 || contacts.has(key) ||
+          rows(out.角色).some(([,r])=>r.名称===key) ||
+          Object.values(store.objects?.角色 || {}).some(r=>r.name===key))
+        throw new Error('已有同名角色，请先在星探设置独立称呼');
+      const id = allocate('char',out.角色);
+      out.角色[id]={名称:key,公开名号:[],私人称呼:[],活跃:true,身份:'',关系:{},外貌:'',状态:'',所在地:'',装扮:{},
+        ...fields,归属:s.当前场景.当前世界?[s.当前场景.当前世界]:[],手机联系:{星探来源:source,角色类型:'普通角色',羁绊标签:false,备注:''}};
+      return;
+    }
     // 仅响应原生应用的单条删除。整表缺项不能解释成用户确认删除。
     if (remove && path.length === 2 && size === 2 && root === '角色档案' && contacts.has(a)) {
       const id = contacts.get(a);
@@ -431,11 +561,11 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
       return;
     }
     if (root === '系统' && size === 1 && object(v)) {
-      if (Object.keys(v).some(k => !own(old,k)) || !equal(v.常驻,old.常驻)) fail();
-      const delta = amount(v.积分) - old.积分;
+      if (Object.keys(v).some(k => k !== '积分' && !own(old,k)) || !equal(v.常驻,old.常驻)) fail();
+      const delta = v.积分 === old.积分 ? 0 : amount(v.积分) - (old.积分 ?? 0);
       if (!equal(old.任务,v.任务)) taskEdit(old.任务,v.任务,delta);
       for (const f of ['货架','权益']) if (!equal(old[f],v[f])) updateTable(f,old[f],v[f]);
-      out.手机补充.积分 = v.积分;
+      if (own(v,"积分")) out.手机补充.积分 = v.积分;
       return;
     }
     if (root === '近期事件' && size === 2 && path.length === 2 && a.length <= 120) {
@@ -459,6 +589,7 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
     if (root === '编队' && size === 2) {
       const id = contacts.get(a);
       if (!id || out.角色[id].活跃 === false) fail();
+      if (v !== undefined && (!view.角色档案[a] || view.角色档案[a].变量冻结 || !worldScope(s)(out.角色[id]))) fail();
       if (v === undefined) delete out.手机补充.编队[id];
       else {
         if (!object(v) || Object.keys(v).some(k => !['位置','分工','加入时间'].includes(k))) fail();
@@ -477,9 +608,17 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
       if (['现金','存款'].includes(a) && Number.isFinite(v)) { out.手机补充[a] = v; return; }
       if (['身份','状态'].includes(a)) { out.主角[a] = text(v); return; }
     }
-    if (root === 'ero_power' && size === 3 && b === '开启' && typeof v === 'boolean' && own(view.ero_power,a)) {
-      out.手机补充.ero_power[a].开启 = v; return;
+    if (size === 2 && ((root === '世界演化' && ['体系信任','道德风气','秩序稳定','社会认知度'].includes(a)) ||
+        (root === '舆论新闻' && a === '民意值'))) {
+      const world = out.世界?.[out.当前场景.当前世界];
+      if (!world || !own(out.世界, out.当前场景.当前世界)) fail();
+      if (a === '社会认知度') text(v);
+      else if (!Number.isFinite(v) || Math.abs(v) > 100) fail();
+      if (root === '世界演化') (world.世界演化 ??= {})[a] = v;
+      else world.民意值 = v;
+      return;
     }
+    if (root === 'ero_power') fail(); // 开关必须由图鉴与当前楼层一起处理
     if ((root === 'user' && size === 3 && a === '当前穿着') ||
         (root === '角色档案' && size === 4 && b === '当前穿着' && contacts.has(a))) {
       const who = root === 'user' ? out.主角 : out.角色[contacts.get(a)];
@@ -492,8 +631,10 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
     }
     if (root === '角色档案' && size === 3 && contacts.has(a)) {
       const role = out.角色[contacts.get(a)];
-      if (b === '好感度' && Number.isFinite(v) && Math.abs(v) <= 100) { role.好感 = v; return; }
-      if (b === '与user的关系') { role.与主角关系 = text(v); return; }
+      if (b === '好感度' && Number.isFinite(v) && Math.abs(v) <= 100) {
+        return setRelation(role, '好感', v);
+      }
+      if (b === '与user的关系') return setRelation(role, '称谓', text(v));
       if ((b === '羁绊标签' && typeof v === 'boolean') || ['角色类型','备注'].includes(b)) {
         role.手机联系 ??= { 角色类型: '', 羁绊标签: false, 备注: '' };
         role.手机联系[b] = b === '羁绊标签' ? v : text(v,b === '备注' ? 300 : 80);
@@ -556,4 +697,61 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
     }
   }
   return out;
+}
+
+// 只接收角色描述。模型不分配编号、余额或活跃状态。关系只解析可唯一定位的显示名。
+export function profileFields(input, contacts) {
+  if (!object(input)) return {};
+  const result = {};
+  const plain = (s,n=80) => typeof s==='string' && !/^(未知|不详|未记录|不适用)$/.test(s.trim())
+    ? s.trim().slice(0,n) : '';
+  const list = a => Array.isArray(a) ? a.slice(0,32) : [];
+  const tags = a => list(a).map(x=>plain(x)).filter(Boolean);
+  function strings(to,from,keys,n=80) {
+    for (const k of keys.split(' ')) if (plain(from[k],n)) to[k]=plain(from[k],n);
+  }
+  strings(result,input,'身份 存在类型 种族或类别 生理性别 性别认同 性别表现 诞生时间 年龄或存在时长 职业 社会地位 妆容');
+  strings(result,input,'出身 外貌 备注',300);
+  for (const k of ['体态','装扮']) {
+    if (!object(input[k])) continue;
+    const entries = Object.entries(input[k]).filter(([key,v])=>!forbidden(key) && !/[./\\]/.test(key) && plain(v));
+    if (entries.length) result[k]=Object.fromEntries(entries.map(([key,v])=>[key,plain(v)]));
+  }
+  for (const k of ['性格特征','观念','偏好','习惯','风格','特异点']) {
+    const entries = [];
+    for (const v of list(input[k])) {
+      const 名称=plain(v?.名称 || v);
+      if (!名称) continue;
+      const entry={名称};
+      if (k==='特异点') {
+        Object.assign(entry,{类型:plain(v.类型),描述:plain(v.描述,300),影响:tags(v.影响),活跃:v.活跃!==false});
+        strings(entry,v,'可见性');
+        strings(entry,v,'触发条件',300);
+      } else {
+        entry.类别=plain(v.类别);
+        strings(entry,v,'强度');
+        strings(entry,v,'说明',300);
+      }
+      entries.push(entry);
+    }
+    if (entries.length) result[k]=entries;
+  }
+  if (object(input.亲密与性)) {
+    const x=input.亲密与性, data={偏好:tags(x.偏好),边界:tags(x.边界),禁忌:tags(x.禁忌)};
+    strings(data,x,'性取向 亲密取向 当前亲密状态');
+    strings(data,x,'性观念 两性观念 贞操观 性经验概况 同意原则',300);
+    if (Object.values(data).some(x=>x.length)) result.亲密与性=data;
+  }
+  for (const [who,rel] of rows(input.关系)) {
+    const id=who==='主角'?'char00000':contacts.get(who);
+    if (!id) continue;
+    const data={态度:tags(rel.态度)};
+    strings(data,rel,'称谓 立场');
+    strings(data,rel,'说明 最近变化',300);
+    for(const k of ['好感','信任','依赖','亲密','敌意','恐惧']) {
+      if(Number.isFinite(rel[k]) && Math.abs(rel[k])<=100) data[k]=rel[k];
+    }
+    if (data.态度.length || Object.keys(data).length>1) (result.关系??={})[id]=data;
+  }
+  return result;
 }

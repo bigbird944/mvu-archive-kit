@@ -78,6 +78,21 @@
     当前载具:
       type: string
       check: 只有主角实际登上、离开或更换载具时更新。
+    编号:
+      type: string
+      check: 固定 char00000，不修改。
+    名称:
+      type: string
+      check: 只使用确认的主角名称。
+    公开名号:
+      type: string[]
+      check: 只写公开别称。
+    归属:
+      type: string[]
+      check: 记录已确认的直接归属编号。
+    特质:
+      type: string[]
+      check: 使用特质表中的编号，不重复抄定义。
   角色:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 私人称呼:
       string[]; 活跃: boolean; 身份: string; 与主角关系: string; 好感: number; 外貌: string;
@@ -85,7 +100,7 @@
       number; 属性: Record<string, number>; 资源: Record<string, { 当前: number; 上限:
       number }>; 防御?: Record<string, number>; 士气?: string; 弱点?: string; 终止条件?:
       string; 当前形态?: string; 当前载具?: string; 立场?: string; 附属?: { 来源技能: string;
-      到期: string; 维持代价: string; 行动: string; 消失后果: string } }>"
+      到期: string; 维持代价: string; 行动: string; 消失后果: string }; 特质?: string[] }>"
     check: 角色基础规则照旧。战斗属性、资源、士气、立场和附属只在正文出现对应变化时同步更新。
   技能:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 活跃: boolean;

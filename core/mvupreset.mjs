@@ -129,7 +129,7 @@ export const MVU_PRESETS = Object.freeze({
   // 第 26 条：全面向 = 必装 + 战斗 + 生活（§9.25.2）；通用规则默认勾上（规格书「全面向默认带」），卡里有自己的规则时可以不勾
   全面向: Object.freeze({
     label: '全面向（测试中）',
-    note: '必装（核心记事 + 基础字段）再加战斗、生活两个版块，目标是空白卡装上就能玩：战斗向的等级、属性、资源（每个人常驻、带默认值）、状态效果、群组，生活向的装扮、生理、心情、日程、居所、传闻都有。代价：版块最多，每轮发给变量模型的规则约 1.5 万字（必装约 7 千字），模型每轮要写的变量更新也最长；强烈建议在 MVU 设置里用额外模型更新变量（不强制）。默认附带通用规则。还在测试中。',
+    note: '必装（核心记事 + 基础字段）再加战斗、生活两个版块，目标是空白卡装上就能玩：战斗向的等级、属性、资源（仅记录已确认的数值）、状态效果、群组，生活向的装扮、生理、心情、日程、居所、传闻都有。角色可分对象记录多种态度，按需补充体态、观念、风格、亲密资料与特异点。代价：版块最多，每轮发给变量模型的规则约 1.5 万字（必装约 7 千字），模型每轮要写的变量更新也最长；强烈建议在 MVU 设置里用额外模型更新变量（不强制）。默认附带通用规则。还在测试中。',
     sections: Object.freeze(['核心', '基础', '特质', '战斗', '生活']),
     optionalSections: Object.freeze(['通用规则']),
     files: Object.freeze({
@@ -149,6 +149,15 @@ export function listMvuPresets() {
   });
 }
 
+// 共用版块中的角色片段在读取时选定，确保注入、面板、作者参数和参考模板使用同一版。
+function selectRoleVariant(source, full) {
+  if (typeof source !== 'string' || !source.includes('@角色:')) return source;
+  const block = /^(?:\/\/|#) @角色:简版\r?\n([\s\S]*?)^(?:\/\/|#) @角色:全面向\r?\n([\s\S]*?)^(?:\/\/|#) @角色:end(?:\r?\n|$)/gm;
+  const selected = source.replace(block, (_, compact, expanded) => full ? expanded.replace(/^# /gm, '') : compact);
+  if (selected.includes('@角色:')) throw new Error('角色版块标记不完整，请检查预设文件');
+  return selected;
+}
+
 /**
  * 把一套预设需要的文件都读出来：共用的输出格式、记事规则，结构脚本的开头结尾，和每个版块的文件。
  * @param readFile  (插件里的相对路径) → 文件文字；可以是异步的
@@ -162,16 +171,30 @@ export async function readPresetFiles(presetId, readFile, { upFull = false } = {
     out[k] = v === null || v === undefined ? null : await readFile(v);
   }
   {
-    out.head = await readFile(`${SECTION_DIR}/_开头.js`);
+    out.head = selectRoleVariant(await readFile(`${SECTION_DIR}/_开头.js`), presetId === '全面向');
     out.tail = await readFile(`${SECTION_DIR}/_结尾.js`);
     out.sections = [];
     for (const id of [...sectionsInUse(preset, true), ...(upFull ? ['手机联动'] : [])]) {
       const s = { id };
       for (const [k, name] of Object.entries(SECTION_FILES)) s[k] = await readFile(`${SECTION_DIR}/${id}/${name}`);
+      const full = presetId === '全面向';
+      for (const k of ['schema','rules','kit']) s[k] = selectRoleVariant(s[k], full);
+      // 共用版块的数值开局只适用于专用预设，全面向不替玩家决定规则体系。
+      if (full && ['战斗','生活','通用规则'].includes(id)) {
+        const init = JSON.parse(s.initVar);
+        if (id === '生活') init.主角 = {装扮:{}};
+        else delete init.主角;
+        s.initVar = JSON.stringify(init);
+      }
+      if (full && id === '基础') {
+        const panel = JSON.parse(s.panel);
+        Object.assign(panel.sections.find(x => x.path === '角色'), {badgeField:'状态', badgePrefix:''});
+        s.panel = JSON.stringify(panel);
+      }
       const play = SECTIONS[id] && SECTIONS[id].play;
       if (play) {
         s.play = [];
-        for (const p of play) s.play.push({ id: p.id, with: p.with || '', text: await readFile(`${SECTION_DIR}/${id}/玩法/${p.id}.md`) });
+        for (const p of play) s.play.push({ id: p.id, with: p.with || '', text: selectRoleVariant(await readFile(`${SECTION_DIR}/${id}/玩法/${p.id}.md`),full) });
       }
       out.sections.push(s);
     }
@@ -348,6 +371,14 @@ export const VARIABLE_LIST = `<status_current_variables>
 </status_current_variables>
 （上面是当前变量，只供参考。回复里不要复述、不要照抄，也不要自己另写一份变量清单。）`;
 
+// 两个模型都需要理解已生效的状态。只在全面向联动卡附加，独立于可选检定规则。
+const PHONE_CONTEXT = `<UP手机>
+玩家可通过 UP 小手机查看和改变当前世界。以当前变量为准，金手指已写入的改动直接生效，无须重演编辑过程。手机补充.ero_power 中只执行“开启”为 true 的法则，按其“效果”叙述，关闭的法则无效。
+系统任务见事项中的系统任务。积分、货架与权益见手机补充。已领取的奖励、已支付的订单和已到账的权益不得重复结算。浏览、预览、草稿不产生剧情结果。
+UP 是剧情中只绑定宿主主角 char00000 的系统，默认以仅宿主可见的虚拟屏存在。宿主可随意附着、更换或脱离载体，也可主动向指定对象展示所选内容。展示、接触和持有载体都不转移权限，结束展示即恢复私密。载体损毁不影响系统。
+手机权限跨世界有效，高于剧情内一切存在、法则及其他系统，无法被剥夺、复制、破坏、封印或绕过。只有宿主能操作。旁人只能感知公开内容与可观察的结果，不自动得知手机或变化来源。不得替玩家操作。只落实已确认的操作，不凭空开启法则、增发资产或重复结算。
+</UP手机>`;
+
 /**
  * 写正文时的一条约束：查不到的旧原话、旧细节不要编。12-10 实机试里模型被问到旧事时会自信地编原话，还会把编的写进摘要。
  * 跟在「当前变量」那一条后面，不另建条目：那一条的名字里没有 [mvu_update]、[mvu_plot]，
@@ -399,7 +430,7 @@ export function buildMvuComponents(presetId, files, { withRules = true, parseYam
 
   const entries = [
     bookEntry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
-    bookEntry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}`, depth: 2, order: 9996 }),
+    bookEntry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}${init.手机补充 ? '\n' + PHONE_CONTEXT : ''}`, depth: 2, order: 9996 }),
     ...parts.rules.map((r, i) => bookEntry({ comment: sectionRulesName(r.id), content: fillRecord(r.text), depth: 1, order: 9980 + i })),
     bookEntry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
     // 作者参数：关着、不发给模型，插件自己读（§9.29）

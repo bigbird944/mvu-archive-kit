@@ -63,11 +63,6 @@ const 共用 = {
   属性: () => 可选数表(numMap()),             // 名字 → 数值
   熟练度: () => 可选(softEnum(熟练度值, '新手')),
 };
-// 战斗版块的属性、资源常驻带默认值（第 26 条驾驶员定：模型不会主动补，量也不大）；卡里另有叫法时模型整栏 replace 成卡的名字
-const 默认属性 = { 力量: 10, 敏捷: 10, 体质: 10, 精神: 10, 魅力: 10 };
-const 默认资源 = { 生命: { 当前: 100, 上限: 100 }, 能量: { 当前: 50, 上限: 50 } };
-// 写成空的、全是 0 的占位（{}、{生命:{当前:0,上限:0}}）回到默认值；上限不是 0 的照留（生命 0/100 是倒下了，不是占位）
-const 常驻表 = (inner, def) => z.preprocess(v => (isPlainObject(v) && !空的(v) ? v : def), inner).prefault(def);
 
 const 结构 = {};
 // 块登记（第 24 条）：版块先登记「块」和字段，_结尾 统一拼成结构；后面的版块可以往前面版块登记过的块上加字段。
@@ -183,19 +178,119 @@ const 状况值 = ['完好', '磨损', '受损', '损坏'];
   状态: limitedStr(短字上限),     // 实时：此刻的身体与处境
 });
 
+// 角色资料的可重复特征。名称、类别和说明保留语义，强度只在正文明确时填写。
+const 角色特征条目 = () => z.preprocess(v => typeof v === "string" ? { 名称: v } : v, z.object({
+  名称: z.string().trim().min(1).max(短字上限),
+  类别: limitedStr(短字上限),
+  强度: 可选(limitedStr(短字上限)),
+  说明: 可选(limitedStr(描述上限)),
+}).transform(o => 去掉空栏(o)));
+const 角色特征列表 = () => 可选(listOf(角色特征条目()));
+// 穿搭与绘图共用的玩家外观。仅记录玩家已确认的项目。
+加字段('主角', {
+  存在类型: 可选(limitedStr(短字上限)), 种族或类别: 可选(limitedStr(短字上限)),
+  生理性别: 可选(limitedStr(短字上限)), 性别认同: 可选(limitedStr(短字上限)),
+  年龄或存在时长: 可选(limitedStr(短字上限)), 体态: 可选(textMap()),
+  外貌: 可选(limitedStr(描述上限)), 妆容: 可选(limitedStr(短字上限)), 风格: 角色特征列表(),
+});
+// 关系有方向。角色 A 对角色 B 的态度不能替代 B 对 A 的态度。
+const 角色关系条目 = () => z.preprocess(v => typeof v === 'string' ? { 称谓: v } : v, z.object({
+  称谓: 可选(limitedStr(短字上限)),
+  态度: tags(),
+  好感: 可选(clampNum(-100, 100, 0)),
+  信任: 可选(clampNum(-100, 100, 0)),
+  依赖: 可选(clampNum(-100, 100, 0)),
+  亲密: 可选(clampNum(-100, 100, 0)),
+  敌意: 可选(clampNum(-100, 100, 0)),
+  恐惧: 可选(clampNum(-100, 100, 0)),
+  立场: 可选(limitedStr(短字上限)),
+  说明: 可选(limitedStr(描述上限)),
+  最近变化: 可选(limitedStr(描述上限)),
+}).transform(o => 去掉空栏(o)));
+const 角色亲密资料 = () => z.object({
+  性取向: 可选(limitedStr(短字上限)),
+  亲密取向: 可选(limitedStr(短字上限)),
+  性观念: 可选(limitedStr(描述上限)),
+  两性观念: 可选(limitedStr(描述上限)),
+  贞操观: 可选(limitedStr(描述上限)),
+  性经验概况: 可选(limitedStr(描述上限)),
+  偏好: tags(),
+  边界: tags(),
+  禁忌: tags(),
+  同意原则: 可选(limitedStr(描述上限)),
+  当前亲密状态: 可选(limitedStr(短字上限)),
+}).transform(o => 去掉空栏(o));
+const 角色特异点条目 = () => z.object({
+  名称: z.string().trim().min(1).max(短字上限),
+  类型: limitedStr(短字上限),
+  描述: limitedStr(描述上限),
+  影响: tags(),
+  触发条件: 可选(limitedStr(描述上限)),
+  可见性: 可选(limitedStr(短字上限)),
+  活跃: safeBool(true),
+}).transform(o => 去掉空栏(o));
+const 角色特异点列表 = () => listOf(角色特异点条目());
+
 定义块('角色', 'record', {
   ...核心字段,
   私人称呼: tags(),              // 写明谁这么叫，如「小婉（师父叫）」
   ...活跃字段,
+  // 生命体基础资料。没有对应概念的存在可以留空，不强行套用人类字段。
+  存在类型: 可选(limitedStr(短字上限)),
+  种族或类别: 可选(limitedStr(短字上限)),
+  生理性别: 可选(limitedStr(短字上限)),
+  性别认同: 可选(limitedStr(短字上限)),
+  性别表现: 可选(limitedStr(短字上限)),
+  诞生时间: 可选(limitedStr(短字上限)),
+  年龄或存在时长: 可选(limitedStr(短字上限)),
+  出身: 可选(limitedStr(描述上限)),
   身份: limitedStr(短字上限),
-  与主角关系: limitedStr(短字上限),
-  好感: clampNum(-100, 100, 0),
+  职业: 可选(limitedStr(短字上限)),
+  社会地位: 可选(limitedStr(短字上限)),
+  关系: z.record(z.string().regex(/^char\d{5,}$/), 角色关系条目()).prefault({}),
+  // 身体、外观和当前装扮分开记录。
+  体态: 可选(textMap()),
   外貌: limitedStr(描述上限),
-  性格: limitedStr(描述上限),
+  妆容: 可选(limitedStr(短字上限)),
+  性格特征: 角色特征列表(),
+  观念: 角色特征列表(),
+  偏好: 角色特征列表(),
+  习惯: 角色特征列表(),
+  风格: 角色特征列表(),
+  亲密与性: 可选(角色亲密资料()),
+  特异点: 可选(角色特异点列表()),
+  备注: 可选(limitedStr(描述上限)),
   状态: limitedStr(短字上限),     // 实时
   所在地: safeStr(''),           // 实时：地点编号
   装扮: textMap({ 整体: "" }),     // 生活版块会扩展为七个部位
 });
+
+// 仅在用新版结构解析旧数据时折叠旧字段。已有新版记录优先，任何一侧的原输入均不就地修改。
+块.角色.预处理 = v => {
+  if (!isPlainObject(v)) return v;
+  const c = { ...v };
+  const rel = isPlainObject(c.关系) ? { ...c.关系 } : {};
+  if (c.与主角关系 || c.好感 != null) {
+    const prev = rel[主角编号];
+    rel[主角编号] = {
+      ...(c.与主角关系 ? { 称谓: c.与主角关系 } : {}),
+      ...(c.好感 != null ? { 好感: c.好感 } : {}),
+      ...(typeof prev === 'string' ? { 称谓: prev } : prev),
+    };
+  }
+  c.关系 = rel;
+  if (c.性格 && !c.性格特征?.length) c.性格特征 = [{ 名称: '原性格', 类别: '概述', 说明: c.性格 }];
+  if (c.喜好) {
+    if (!c.偏好?.length) c.偏好 = ['喜欢','讨厌'].filter(k => c.喜好[k]).map(k => ({ 名称: String(c.喜好[k]).slice(0,80), 类别: k, ...(String(c.喜好[k]).length>80?{说明:c.喜好[k]}:{}) }));
+    if (!c.习惯?.length && c.喜好.习惯) c.习惯 = [{ 名称: c.喜好.习惯, 类别: '日常' }];
+  }
+  delete c.与主角关系;
+  delete c.好感;
+  delete c.性格;
+  delete c.喜好;
+  return c;
+};
+块.角色.校验编号 = id => /^char\d{5,}$/.test(id);
 
 定义块('技能', 'record', {
   ...核心字段,
@@ -298,8 +393,8 @@ const 立场值 = ['同伴', '友好', '中立', '敌对', '俘虏'];
 // A. 战斗者：主角、角色通用（主角不写立场）
 const 战斗者字段 = {
   等级: 共用.等级(),               // 唯一的强弱刻度；境界、阶位写进公开名号
-  属性: 常驻表(numMap(), 默认属性),   // 名字 → 数值，常驻：默认力量、敏捷、体质、精神、魅力各 10（第 26 条）
-  资源: 常驻表(meterMap(), 默认资源), // 名字 → { 当前, 上限 }，常驻：默认生命 100、能量 50；护盾（临时生命）有了再加
+  属性: 共用.属性(),
+  资源: 可选数表(meterMap()),
   防御: 可选数表(numMap()),            // 名字 → 数值，默认物理、魔法
   士气: 可选(softEnum(士气值, '平静')),
   弱点: 可选(limitedStr(短字上限)),
@@ -426,10 +521,9 @@ const 附属 = 可选(z.object({
 
 // ── 版块「生活」（规格书 §9.25.11）：过日子的感觉，只记能简单记的；加的栏目都可以空着 ──
 // 往基础字段的块上加字段（大多「可选」：没写就不出现在变量里）；新加一类「传闻」（按需型，被提到时进变量，没人提了移出存档）。
-// 职业记成「特质」（类型 = 职业），在版块「特质」里，生活向也带。生理变化怎么算：变量规则里写了每小时大约降多少，正文怎么体现见通用规则的「生理变化」。
+// 共用的职业设定见「特质」。生理变化怎么算：变量规则里写了每小时大约降多少，正文怎么体现见通用规则的「生理变化」。
 const 生理表 = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), clampNum(0, 100, 0))).prefault({});
-const 装扮部位 = { 上装: '', 下装: '', 内衣: '', 内裤: '', 袜子: '', 鞋子: '', 配饰: '' }; // UP 小手机的七个部位；卡可增减
-
+const 装扮部位 = {};
 // A. 生活者：主角、角色都有的几栏
 const 生活者字段 = {
   装扮: textMap(装扮部位),           // 实时：部位 → 描述（和基础版块同一栏，生活版块默认七个部位）
@@ -441,10 +535,10 @@ const 生活者字段 = {
   喜好: 可选(z.object({ 喜欢: limitedStr(短字上限), 讨厌: limitedStr(短字上限), 习惯: limitedStr(短字上限) }).prefault({})),
 };
 加字段('主角', 生活者字段);
+const { 喜好: 主角喜好, ...角色生活字段 } = 生活者字段;
 加字段('角色', {
-  ...生活者字段,
+  ...角色生活字段,
   同行状态: 可选(limitedStr(短字上限)), // 实时：同行、分头、等候……（在不在主角身边）
-  关系: 可选(textMap()),               // 对别的角色：编号 → 关系类型加一句说明；只写 1 级，双向只写一边
   最后互动摘要: 可选(limitedStr(短字上限)), // 离场时写一句，回来时接得上
 });
 
@@ -540,9 +634,13 @@ for (const [名, b] of Object.entries(块)) {
   const 字段 = Object.hasOwn(b.字段, '编号')
     ? { 编号: b.字段.编号, ...Object.fromEntries(Object.entries(b.字段).filter(([k]) => k !== '编号')) }
     : b.字段;
-  let o = z.object(字段).prefault({}).transform(去掉空栏);
+  let o = z.object(字段);
+  if (b.校验编号) o = o.strict();
+  o = o.prefault({}).transform(去掉空栏);
   for (const f of b.收尾) o = o.transform(f);
+  if (b.预处理) o = z.preprocess(b.预处理, o);
   结构[名] = b.种类 === 'record' ? recordOf(o) : o;
+  if (b.校验编号) 结构[名] = 结构[名].refine(entries => Object.keys(entries).every(b.校验编号), '角色编号格式错误');
   if (名 === '角色') 结构[名] = 结构[名].refine(
     entries => !Object.hasOwn(entries, 'char00000'), 'char00000 是主角的固定编号，请在主角下更新，普通角色从 char00001 起。');
 }

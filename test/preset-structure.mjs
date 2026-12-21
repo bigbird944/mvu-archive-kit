@@ -14,7 +14,7 @@ import {buildNotesBlock, collectNotes, trackClosures, buildEventRequest, recordE
 import {exportCheckpoint,recoverCopy} from '../core/recovery.mjs';
 
 const require = createRequire(import.meta.url);
-const z = require('zod'), parseYaml = require('yaml').parse;
+const z = require(process.env.MVK_TEST_ZOD || 'zod'), parseYaml = require('yaml').parse;
 z.ZodType.prototype.prefault ??= z.ZodType.prototype.default;
 const filesFor = id => readPresetFiles(id, path => readFileSync(new URL('../'+path,import.meta.url),'utf8'));
 function assemble(id, files, withRules, summaryMode) {
@@ -150,4 +150,42 @@ test('大总结保留参与事件的主角，过滤无关编号',async()=>{
   const saved = recordEvent({store,config,pending,stat,data:{名称:'过河',关键对象:['char00000','char99999']}});
   assert.equal(saved.ok,true);
   assert.deepEqual(store.objects.大总结[saved.key].nodes[0].full.关键对象,['char00000']);
+});
+
+test('仅全面向使用详档，示例和旧版规则不串用，同轮两人的关系键跟随发号',async()=>{
+  for(const id of Object.keys(MVU_PRESETS)){
+    const files=await filesFor(id);
+    const {schema,init,config,components,panelLayout}=assemble(id,files,false,'merge');
+    const rules=components.entries.map(e=>e.content).join('\n');
+    assert.doesNotMatch(rules+components.scripts[0].content,/@角色:/);
+    const role=schema.parse({角色:{char00001:{名称:'甲'}}}).角色.char00001;
+    const badge=panelLayout.sections.find(x=>x.path==='角色').badgeField;
+    const brief=config.collections.find(x=>x.id==='角色').briefFields;
+    if(id!=='全面向'){
+      assert.equal(badge,'好感');
+      assert.ok(brief.includes('与主角关系'));
+      assert.equal(role.好感,0);
+      assert.doesNotMatch(rules,/亲密与性|性格特征/);
+      continue;
+    }
+    assert.equal(badge,'状态');
+    assert.ok(!brief.includes('与主角关系'));
+    assert.match(rules,/性格特征/);
+    assert.doesNotMatch(rules,/关系类型和一句说明|好感默认从/);
+    assert.deepEqual(init.角色,{});
+    assert.equal(role.好感,undefined);
+    const example=JSON.parse(rules.split('\n').find(l=>l.startsWith('{"op": "insert", "path": "/角色/新#1"')));
+    const demo=schema.parse({角色:{char00001:example.value}}).角色.char00001;
+    assert.deepEqual(demo.关系.char00000.态度,['依赖','恐惧']);
+    const insert=(key,v)=>({type:'insert',args:['["角色"]',JSON.stringify(key),JSON.stringify(v)]});
+    const commands=[insert('新#1',{名称:'甲',关系:{'新#2':{态度:['嫉妒']}}}),insert('新#2',{名称:'乙'})];
+    const store=createStore();
+    const {assigned}=assignUids({store,config,stat:init,commands});
+    assert.equal(assigned.length,2);
+    const refs=checkReferences({store,config,stat:init,commands,created:assigned.map(x=>x.uid)});
+    assert.deepEqual(refs,{pruned:[],dropped:[],unknownPaths:[]});
+    const state=schema.parse({角色:Object.fromEntries(commands.map(c=>c.args.slice(1).map(x=>JSON.parse(x))))});
+    assert.deepEqual(state.角色.char00001.关系.char00002.态度,['嫉妒']);
+    assert.deepEqual(state.角色.char00002.关系,{});
+  }
 });

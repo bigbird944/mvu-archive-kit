@@ -109,18 +109,73 @@
     喜好:
       type: "{ 喜欢: string; 讨厌: string; 习惯: string }"
       check: 只有正文明确表现出新的喜欢、讨厌或习惯时更新。
+    存在类型:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    种族或类别:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    生理性别:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    性别认同:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    年龄或存在时长:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    外貌:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    妆容:
+      type: string
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    体态:
+      type: Record<string, string>
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    风格:
+      type: "{ 名称: string; 类别: string; 强度?: string; 说明?: string }[]"
+      check: 按原卡或玩家确认的信息记录，未知、不适用时不写。
+    编号:
+      type: string
+      check: 固定 char00000，不修改。
+    名称:
+      type: string
+      check: 只使用确认的主角名称。
+    公开名号:
+      type: string[]
+      check: 只写公开别称。
+    归属:
+      type: string[]
+      check: 记录已确认的直接归属编号。
+    特质:
+      type: string[]
+      check: 使用特质表中的编号，不重复抄定义。
   角色:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 私人称呼:
-      string[]; 活跃: boolean; 身份: string; 与主角关系: string; 好感: number; 外貌: string;
-      性格: string; 状态: string; 所在地: string; 等级?: number; 装扮: Record<string,
-      string>; 生理?: Record<string, number>; 心情?: string; 心声?: string; 姿态与交互?:
-      string; 自我认知?: string; 喜好?: { 喜欢: string; 讨厌: string; 习惯: string }; 同行状态?:
-      string; 关系?: Record<string, string>; 最后互动摘要?: string; 属性?: Record<string,
-      number>; 资源?: Record<string, { 当前: number; 上限: number }>; 防御?:
-      Record<string, number>; 士气?: string; 弱点?: string; 终止条件?: string; 当前形态?:
-      string; 当前载具?: string; 立场?: string; 附属?: { 来源技能: string; 到期: string; 维持代价:
-      string; 行动: string; 消失后果: string } }>"
-    check: 角色基础规则照旧。生活字段只在正文呈现相应身体、情绪、行动、关系或离场变化时更新。
+      string[]; 活跃: boolean; 存在类型?: string; 种族或类别?: string; 生理性别?: string;
+      性别认同?: string; 性别表现?: string; 诞生时间?: string; 年龄或存在时长?: string; 出身?:
+      string; 身份: string; 职业?: string; 社会地位?: string; 关系: Record<string, { 称谓?:
+      string; 态度: string[]; 好感?: number; 信任?: number; 依赖?: number; 亲密?: number;
+      敌意?: number; 恐惧?: number; 立场?: string; 说明?: string; 最近变化?: string }>; 体态?:
+      Record<string, string>; 外貌: string; 妆容?: string; 性格特征?: { 名称: string; 类别:
+      string; 强度?: string; 说明?: string }[]; 观念?: { 名称: string; 类别: string; 强度?:
+      string; 说明?: string }[]; 偏好?: { 名称: string; 类别: string; 强度?: string; 说明?:
+      string }[]; 习惯?: { 名称: string; 类别: string; 强度?: string; 说明?: string }[];
+      风格?: { 名称: string; 类别: string; 强度?: string; 说明?: string }[]; 亲密与性?: {
+      性取向?: string; 亲密取向?: string; 性观念?: string; 两性观念?: string; 贞操观?: string;
+      性经验概况?: string; 偏好: string[]; 边界: string[]; 禁忌: string[]; 同意原则?: string;
+      当前亲密状态?: string }; 特异点?: { 名称: string; 类型: string; 描述: string; 影响:
+      string[]; 触发条件?: string; 可见性?: string; 活跃: boolean }[]; 备注?: string; 状态:
+      string; 所在地: string; 装扮: Record<string, string>; 特质?: string[]; 等级?:
+      number; 属性?: Record<string, number>; 资源?: Record<string, { 当前: number; 上限:
+      number }>; 防御?: Record<string, number>; 士气?: string; 弱点?: string; 终止条件?:
+      string; 当前形态?: string; 当前载具?: string; 立场?: string; 附属?: { 来源技能: string;
+      到期: string; 维持代价: string; 行动: string; 消失后果: string }; 生理?: Record<string,
+      number>; 心情?: string; 心声?: string; 姿态与交互?: string; 自我认知?: string; 同行状态?:
+      string; 最后互动摘要?: string }>"
+    check: 只记已确认的长期差异。分开外貌、体态、妆容与装扮。关系按对象编号单向更新，主角为 char00000，称谓与多项态度并存，六项分值各自可选，范围
+      -100 到 100。特征按类别和名称定位。亲密资料和特异点按需建立，不从好感推断同意。离场时保留记录并将活跃改为 false。
   技能:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 活跃: boolean;
       描述: string; 定义: string; 熟练度?: string; 经验?: number; 品质?: string; 类型?:
@@ -207,12 +262,12 @@
       概要: string; 媒介: string; 消耗: string; 冷却: string; 变化: string; 附带: string[];
       内容: string }>"
     check: 只有形态被获得、启用、失去或定义明确改变时更新。
-  特质:
-    type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 类型: string;
-      概要: string; 内容: string; 效果?: string[]; 来历: string }>"
-    check: 只有特质被获得、失去或剧情明确揭示新效果时更新。
   传闻:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 类型: string;
       渠道: string; 褒贬: string; 来源: string; 内容: string; 可信度: string; 传播范围: string;
       热度: string }>"
     check: 只有主角或在场角色实际听到、看到或传播会影响后续的新闻、传闻和怪谈才建立或更新。可信度需要证据才能改变，热度随正文中的传播或沉寂变化。
+  特质:
+    type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 类型: string;
+      概要: string; 内容: string; 效果?: string[]; 来历: string }>"
+    check: 只有特质被获得、失去或剧情明确揭示新效果时更新。

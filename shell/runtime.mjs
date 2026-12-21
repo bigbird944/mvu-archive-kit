@@ -19,7 +19,7 @@ import {floorTarget, commitGate, policy} from './confirmed.mjs';
 import {same,stateAt} from '../core/history.mjs';
 import {replayStats} from '../core/replay.mjs';
 import * as core from '../core/core.mjs';
-import { assignUids, commandTarget, checkReferences } from '../core/uid.mjs';
+import { assignUids, commandTarget, checkReferences, guardFullCommands } from '../core/uid.mjs';
 import { repairNotes, collectNotes, insertSummaries, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
@@ -678,6 +678,13 @@ export function createRuntime(host) {
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
         // 引用校验（第 18 条）：写进去的编号变量里、仓库里都没有的，丢掉那条指令（或那一项）
+        const ctx=host.context?.();
+        const meta=ctx?.characters?.[ctx.characterId]?.data?.extensions?.mvk_archive;
+        if (meta?.fieldVersion===1 || stat.手机补充?.角色档案版===2) {
+          const failed=guardFullCommands({stat,store:source,commands,created:ids.assigned.map(x=>x.uid),
+            meta:{...meta,upFull:!!stat.手机补充}});
+          for(const item of failed)host.log('warn','本条更新未执行，已保留原值。'+item.reason);
+        }
         const refs = checkReferences({ config, stat, store: source, commands, created: ids.assigned.map(a => a.uid) });
         last.droppedRefs = refs.dropped.length + refs.pruned.length;
         if (refs.dropped.length) host.log('warn', `这些指令指向不存在的编号，没有执行：${refs.dropped.map(d => `${d.path} = ${d.value}`).join('，')}`);

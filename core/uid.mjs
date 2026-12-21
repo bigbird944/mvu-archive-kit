@@ -1,3 +1,4 @@
+import { fieldGuard } from './full-check.mjs';
 // MVU 变量库管理插件 · 自动编号（v0.4）
 // 参考规范 §4.2「模型不碰新 uid」：模型遇到新对象时，用临时键「新#1」「新#2」……写进集合；
 // 插件在「指令解析完成」、指令还没执行时，把临时键换成正式编号（前缀 + 5 位序号，如 char00057），
@@ -191,4 +192,35 @@ export function checkReferences({ config, stat, store, commands, created = [] })
   }
   out.dropped.reverse();
   return out;
+}
+
+// 只对安装新版全面向的卡执行，原生 MVU 卡和旧结构沿用自己的协议。
+export function guardFullCommands({stat,store,commands,created=[],meta}) {
+  const rejected=[];
+  if(!Array.isArray(commands))return rejected;
+  let pending=created.slice();
+  // 新建被拒绝后，重新检查同轮其他指令对它的引用。
+  for(;;){
+    const check=fieldGuard({stat,store,created:pending,meta:{...meta,upFull:!!meta.upFull}});
+    let retry=false;
+    for(let i=commands.length-1;i>=0;i--){
+      const c=commands[i], path=commandTarget(c);
+      if(!path?.length)continue;
+      const remove=['delete','remove'].includes(c.type);
+      const value=parseValue(c.args.at(-1));
+      try {
+        if(path.length===1 || (path[0]==='角色' && path.length===2 && !remove && c.type!=='insert'))throw Error(path.join('.')+' 不允许覆盖整表或整份档案');
+        if(path[0]==='角色' && path.length===2 && !remove && (stat.角色?.[path[1]]||(!pending.includes(path[1])&&store?.objects?.角色?.[path[1]])))throw Error('该角色已存在，请逐字段修改');
+        check(path,value,{remove,delta:['add','delta'].includes(c.type)});
+      }catch(e){
+        rejected.push({command:c,reason:e.message});
+        commands.splice(i,1);
+        if(c.type==='insert' && pending.includes(path.at(-1))){
+          pending=pending.filter(id=>id!==path.at(-1));
+          retry=true;
+        }
+      }
+    }
+    if(!retry)return rejected.reverse();
+  }
 }

@@ -42,6 +42,18 @@
     属性点:
       type: number
       check: 升级时增加。只有玩家明确把属性点分配到某项时才减少。
+    编号:
+      type: string
+      check: 固定 char00000，不修改。
+    名称:
+      type: string
+      check: 只使用确认的主角名称。
+    公开名号:
+      type: string[]
+      check: 只写公开别称。
+    归属:
+      type: string[]
+      check: 记录已确认的直接归属编号。
   角色:
     type: "Record<string, { 名称: string; 公开名号: string[]; 归属: string[]; 私人称呼:
       string[]; 活跃: boolean; 身份: string; 与主角关系: string; 好感: number; 外貌: string;

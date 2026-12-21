@@ -256,6 +256,7 @@ export async function installPreset(io, { avatar, presetId, withRules = true, up
   });
   const after = plan.card;
   const ext = after.data.extensions;
+  if (presetId === '全面向') Object.assign(ext[META_KEY], { fieldVersion: 1, withRules });
   if (upFull) ext[META_KEY].upFull = true;
   const worldName = (oldShell && str(oldShell.world)) || worldNameFor(target);
   const versionBefore = oldShell ? (oldShell.versionBefore ?? null) : (typeof card.data.character_version === 'string' ? card.data.character_version : null);

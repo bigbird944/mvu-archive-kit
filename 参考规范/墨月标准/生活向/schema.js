@@ -290,7 +290,7 @@ const 状况值 = ['完好', '磨损', '受损', '损坏'];
 
 // ── 版块「生活」（规格书 §9.25.11）：过日子的感觉，只记能简单记的；加的栏目都可以空着 ──
 // 往基础字段的块上加字段（大多「可选」：没写就不出现在变量里）；新加一类「传闻」（按需型，被提到时进变量，没人提了移出存档）。
-// 职业记成「特质」（类型 = 职业），在版块「特质」里，生活向也带。生理变化怎么算：变量规则里写了每小时大约降多少，正文怎么体现见通用规则的「生理变化」。
+// 共用的职业设定见「特质」。生理变化怎么算：变量规则里写了每小时大约降多少，正文怎么体现见通用规则的「生理变化」。
 const 生理表 = () => z.preprocess(v => (isPlainObject(v) ? v : {}), z.record(z.string(), clampNum(0, 100, 0))).prefault({});
 const 装扮部位 = { 上装: '', 下装: '', 内衣: '', 内裤: '', 袜子: '', 鞋子: '', 配饰: '' }; // UP 小手机的七个部位；卡可增减
 
@@ -404,9 +404,13 @@ for (const [名, b] of Object.entries(块)) {
   const 字段 = Object.hasOwn(b.字段, '编号')
     ? { 编号: b.字段.编号, ...Object.fromEntries(Object.entries(b.字段).filter(([k]) => k !== '编号')) }
     : b.字段;
-  let o = z.object(字段).prefault({}).transform(去掉空栏);
+  let o = z.object(字段);
+  if (b.校验编号) o = o.strict();
+  o = o.prefault({}).transform(去掉空栏);
   for (const f of b.收尾) o = o.transform(f);
+  if (b.预处理) o = z.preprocess(b.预处理, o);
   结构[名] = b.种类 === 'record' ? recordOf(o) : o;
+  if (b.校验编号) 结构[名] = 结构[名].refine(entries => Object.keys(entries).every(b.校验编号), '角色编号格式错误');
   if (名 === '角色') 结构[名] = 结构[名].refine(
     entries => !Object.hasOwn(entries, 'char00000'), 'char00000 是主角的固定编号，请在主角下更新，普通角色从 char00001 起。');
 }

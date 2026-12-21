@@ -4,9 +4,13 @@ for (const [名, b] of Object.entries(块)) {
   const 字段 = Object.hasOwn(b.字段, '编号')
     ? { 编号: b.字段.编号, ...Object.fromEntries(Object.entries(b.字段).filter(([k]) => k !== '编号')) }
     : b.字段;
-  let o = z.object(字段).prefault({}).transform(去掉空栏);
+  let o = z.object(字段);
+  if (b.校验编号) o = o.strict();
+  o = o.prefault({}).transform(去掉空栏);
   for (const f of b.收尾) o = o.transform(f);
+  if (b.预处理) o = z.preprocess(b.预处理, o);
   结构[名] = b.种类 === 'record' ? recordOf(o) : o;
+  if (b.校验编号) 结构[名] = 结构[名].refine(entries => Object.keys(entries).every(b.校验编号), '角色编号格式错误');
   if (名 === '角色') 结构[名] = 结构[名].refine(
     entries => !Object.hasOwn(entries, 'char00000'), 'char00000 是主角的固定编号，请在主角下更新，普通角色从 char00001 起。');
 }
