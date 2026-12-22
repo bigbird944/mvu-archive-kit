@@ -60,7 +60,7 @@ const changedWord = n => (n ? `你改过 ${n} 项` : '');
  * @returns {{ groups: { id, label, items }[], total: number, templates: object }}
  *   item：{ id, kind: 'template'|'named'|'cardNamed', name, sub, collection, ... }
  */
-export function buildDexList({ store, config, card, backup }) {
+export function buildDexList({ store, config, card, backup }, display = null) {
   const templates = allTemplates({ store, config, card });
   const tItems = Object.entries(templates).map(([id, t]) => {
     const preset = isPresetTemplate({ backup, config, id });
@@ -71,7 +71,7 @@ export function buildDexList({ store, config, card, backup }) {
   });
   const named = (store && config ? listNamed(store, config) : []).map(n => ({
     id: `${n.collection}/${n.key}`, kind: 'named', name: n.name, key: n.key, collection: n.collection, aliases: n.aliases, template: n.template,
-    keywords: n.aliases, sub: [n.key, `第 ${n.floor} 层登场`, changedWord(n.changed.length), n.template ? `参考 ${n.template}` : ''].filter(Boolean).join(' · '),
+    keywords: n.aliases, sub: [display ? null : n.key, `第 ${n.floor} 层登场`, changedWord(n.changed.length), n.template ? `参考 ${n.template}` : ''].filter(Boolean).join(' · '),
   }));
   const cardNamed = [];
   if (card && isObj(card.named)) {
@@ -118,10 +118,17 @@ function editorFor(value, opts) {
     if (!long) input.type = 'text';
     if (long) input.rows = Math.min(8, Math.max(2, Math.ceil(value.length / 40)));
     input.value = value === null || value === undefined ? '' : String(value);
+    // 引用只换显示名，保存时不能把显示名写回原始字段。
+    const label = opts.display?.clean(input.value);
+    if (label != null && label !== input.value) {
+      input.value = label;
+      input.readOnly = true;
+      input.title = '此处显示关联名称，保存时保留原引用';
+    }
     if (kind === 'null') input.placeholder = '（空，填什么都行）';
     input.addEventListener('input', changed);
     wrap.append(input);
-    get = () => (kind === 'null' && input.value === '' ? null : input.value);
+    get = () => input.readOnly ? value : (kind === 'null' && input.value === '' ? null : input.value);
   } else if (kind === 'number') {
     const input = el('input', 'text_pole mvk-dex-input mvk-dex-num');
     input.type = 'number';
@@ -143,7 +150,7 @@ function editorFor(value, opts) {
     const sample = value.length ? value[0] : '';
     const addRow = v => {
       const row = el('div', 'mvk-dex-row');
-      const ed = editorFor(v, { onChange: changed });
+      const ed = editorFor(v, { display: opts.display, onChange: changed });
       const entry = { row, ed };
       row.append(ed.node, btn('删', () => { rows.splice(rows.indexOf(entry), 1); row.remove(); list.replaceChildren(...rows.map(r => r.row)); changed(); }, 'mvk-dex-btn mvk-dex-del'));
       rows.push(entry);
@@ -158,9 +165,9 @@ function editorFor(value, opts) {
     const sample = Object.values(value)[0];
     const addRow = (k, v) => {
       const row = el('div', 'mvk-dex-row mvk-dex-kv');
-      const ed = editorFor(v, { onChange: changed });
+      const ed = editorFor(v, { display: opts.display, onChange: changed });
       const entry = { k, row, ed };
-      row.append(el('span', 'mvk-dex-key', k), ed.node);
+      row.append(el('span', 'mvk-dex-key', opts.display?.clean(k) ?? k), ed.node);
       if (!opts.top) row.append(btn('删', () => { rows.splice(rows.indexOf(entry), 1); row.remove(); list.replaceChildren(...rows.map(r => r.row)); changed(); }, 'mvk-dex-btn mvk-dex-del'));
       rows.push(entry);
       list.append(row);
@@ -193,20 +200,20 @@ function editorFor(value, opts) {
  * changed（字段名的集合）里的字段标「改过」（和原样的备份机械比对出来的）。
  * @returns {{ node, getData(), getHints() }}
  */
-function buildForm(data, { hints = null, templateData = null, changed = null, onChange }) {
+function buildForm(data, { display, hints = null, templateData = null, changed = null, onChange }) {
   const box = el('div', 'mvk-dex-form');
   const rows = [];
   const differs = templateData ? new Set(diffFromTemplate(data, templateData)) : null;
   for (const [k, v] of Object.entries(isObj(data) ? data : {})) {
     const row = el('div', 'mvk-dex-top');
     const head = el('div', 'mvk-dex-top-head');
-    head.append(el('span', 'mvk-dex-key', k));
+    head.append(el('span', 'mvk-dex-key', display?.clean(k) ?? k));
     if (changed && changed.has(k)) head.append(el('span', 'mvk-badge mvk-dex-changed', '改过'));
     if (differs && differs.has(k)) {
-      const tv = templateData[k];
+      const tv = display ? display.clean(templateData[k]) : templateData[k];
       head.append(el('span', 'mvk-badge mvk-dex-diff', tv === undefined ? '模板里没有这一项' : `和模板不同（模板：${typeof tv === 'string' ? tv : JSON.stringify(tv)}）`));
     }
-    const ed = editorFor(v, { top: true, onChange });
+    const ed = editorFor(v, { display, top: true, onChange });
     row.append(head, ed.node);
     let hintIn = null;
     if (hints) {
@@ -240,11 +247,12 @@ const splitWords = s => String(s || '').split(/[,，、\n]/).map(x => x.trim()).
  * }
  * @returns {{ update(): void, open(id): boolean, destroy(): void }}
  */
-export function mountDexPage(container, host) {
+export function mountDexPage(container, host, display = null) {
+  const shown = value => display ? display.clean(value) : value;
   let destroyed = false;
   const state = { selected: null, query: '', picks: new Set(), draft: null, dirty: false, evo: null, issues: [], fix: null, asking: false };
   let data = host.load();
-  let list = buildDexList(data);
+  let list = buildDexList(data, display);
 
   const root = el('section', 'mvk-root mvk-dex');
   root.setAttribute('aria-label', '图鉴');
@@ -337,9 +345,9 @@ export function mountDexPage(container, host) {
         b.type = 'button';
         if (state.selected === it.id && !state.draft) b.setAttribute('aria-current', 'true');
         const line = el('span', 'mvk-item-main');
-        line.append(el('span', 'mvk-item-name', it.name));
+        line.append(el('span', 'mvk-item-name', shown(it.name)));
         if (it.kind === 'template' && it.changed) line.append(el('span', 'mvk-badge', '改过'));
-        b.append(line, el('span', 'mvk-item-sub', it.sub));
+        b.append(line, el('span', 'mvk-item-sub', shown(it.sub)));
         b.addEventListener('click', () => select(it.id));
         row.append(b);
         sec.append(row);
@@ -431,7 +439,7 @@ export function mountDexPage(container, host) {
     }
     state.dirty = false;
     data = host.load();
-    list = buildDexList(data);
+    list = buildDexList(data, display);
     if (r.id && !find(state.selected)) state.selected = r.id;
     renderList(); renderDetail();
     if (okText) host.notify('success', okText);
@@ -480,7 +488,7 @@ export function mountDexPage(container, host) {
       if (diff) l.append(el('span', 'mvk-badge mvk-dex-changed', '改过'));
       meta.append(l);
     }
-    const form = buildForm(t.data, { hints: t.hints, changed: pc ? new Set(pc.fields) : null, onChange: touch });
+    const form = buildForm(t.data, { display, hints: t.hints, changed: pc ? new Set(pc.fields) : null, onChange: touch });
     if (t.scope === 'chat' && chatLocked()) {
       detail.append(el('p', 'mvk-note', '只能看：这张卡没开自动存档（见上面）。'), lockForm(meta), lockForm(form.node));
       return;
@@ -510,13 +518,13 @@ export function mountDexPage(container, host) {
     const n = getNamed(data.store, data.config, it.collection, it.key);
     if (!n) { detail.append(el('p', 'mvk-note', '这条具名已经不在了（可能楼层被删、回退了）。')); return; }
     const tpl = n.template && list.templates[n.template] ? list.templates[n.template] : null;
-    detail.append(headBox(n.name, [`集合：${n.collection}`, `编号 ${n.key}`, `第 ${n.floor} 层登场`, n.changed.length ? changedWord(n.changed.length) : SOURCE_WORDS.first].join(' · ')));
+    detail.append(headBox(shown(n.name), [`集合：${n.collection}`, ...(display ? [] : [`编号 ${n.key}`]), `第 ${n.floor} 层登场`, n.changed.length ? changedWord(n.changed.length) : SOURCE_WORDS.first].join(' · ')));
     if (n.aliases.length) detail.append(el('p', 'mvk-detail-meta', `又名 ${n.aliases.join('、')}`));
     if (n.changed.length) detail.append(el('p', 'mvk-note', '标「改过」的是和原样（第一次登场时的备份）不一样的项。改、刷新都不限次数，随时能「还原成原样」。'));
     if (chatLocked()) {
       // 只能看：表单锁住，只留看演变史、去存档里看
       detail.append(el('p', 'mvk-note', '只能看：这张卡没开自动存档（见上面）。'));
-      const form = buildForm(n.data, { templateData: tpl ? tpl.data : null, changed: new Set(n.changed), onChange: touch });
+      const form = buildForm(n.data, { display, templateData: tpl ? tpl.data : null, changed: new Set(n.changed), onChange: touch });
       const actions = el('div', 'mvk-dex-actions');
       actions.append(
         btn(state.evo === n.key ? '收起演变史' : '看演变史', () => { state.evo = state.evo === n.key ? null : n.key; renderDetail(); }),
@@ -524,7 +532,7 @@ export function mountDexPage(container, host) {
       detail.append(lockForm(form.node), actions);
       if (state.evo === n.key) {
         const evo = buildEvolution({ store: data.store, config: data.config, key: n.key, collection: n.collection });
-        detail.append(el('h3', 'mvk-group-title', '演变史'), el('pre', 'mvk-dex-evo', evo ? formatEvolution(evo, data.config).text : '存档里没有这个对象，拼不出演变史。'));
+        detail.append(el('h3', 'mvk-group-title', '演变史'), el('pre', 'mvk-dex-evo', evo ? shown(formatEvolution(evo, data.config).text) : '存档里没有这个对象，拼不出演变史。'));
       }
       return;
     }
@@ -532,7 +540,7 @@ export function mountDexPage(container, host) {
       commit((store, config, card) => setNamedTemplate({ store, card, scope: 'chat', collection: n.collection, key: n.key, template: id }), id ? '参考模板改好了。' : '已经不参考模板了。');
     }));
     const box = issuesBox();
-    const form = buildForm(n.data, { templateData: tpl ? tpl.data : null, changed: new Set(n.changed), onChange: touch });
+    const form = buildForm(n.data, { display, templateData: tpl ? tpl.data : null, changed: new Set(n.changed), onChange: touch });
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('保存修改', () => {
       const edited = form.getData();
@@ -571,7 +579,7 @@ export function mountDexPage(container, host) {
     if (state.fix && state.fix.id === it.id) detail.append(fixPanel(fixCtx));
     if (state.evo === n.key) {
       const evo = buildEvolution({ store: data.store, config: data.config, key: n.key, collection: n.collection });
-      const pre = el('pre', 'mvk-dex-evo', evo ? formatEvolution(evo, data.config).text : '存档里没有这个对象，拼不出演变史。');
+      const pre = el('pre', 'mvk-dex-evo', evo ? shown(formatEvolution(evo, data.config).text) : '存档里没有这个对象，拼不出演变史。');
       detail.append(el('h3', 'mvk-group-title', '演变史（发消息时带上触发词，放进提示词的就是这一段）'), pre);
     }
   }
@@ -588,7 +596,7 @@ export function mountDexPage(container, host) {
       commit((store, config, card) => setNamedTemplate({ store, card, scope: 'card', collection: it.collection, key: it.name, template: id }), id ? '参考模板改好了。' : '已经不参考模板了。');
     }));
     const box = issuesBox();
-    const form = buildForm(e.data, { templateData: tpl ? tpl.data : null, changed: new Set(ch.changed), onChange: touch });
+    const form = buildForm(e.data, { display, templateData: tpl ? tpl.data : null, changed: new Set(ch.changed), onChange: touch });
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('保存修改', () => {
       const edited = form.getData();
@@ -663,7 +671,7 @@ export function mountDexPage(container, host) {
     fixSlot.append(row);
     if (f.error) { const e = el('div', 'mvk-dex-issues'); e.setAttribute('role', 'alert'); e.append(el('div', 'mvk-dex-issue mvk-dex-error', f.error)); fixSlot.append(e); }
     if (f.reply || f.asked) {
-      fixSlot.append(el('h3', 'mvk-group-title', '模型的原话'), el('pre', 'mvk-dex-evo', f.reply || '（模型什么都没回）'));
+      fixSlot.append(el('h3', 'mvk-group-title', '模型的原话'), el('pre', 'mvk-dex-evo', shown(f.reply) || '（模型什么都没回）'));
     }
     if (f.asked) {
       const cmdIn = el('textarea', 'text_pole mvk-dex-input mvk-dex-cmds');
@@ -685,7 +693,7 @@ export function mountDexPage(container, host) {
       const cmp = el('div', 'mvk-dex-cmp');
       for (const [label, v] of [['改之前', c.before], ['改之后', c.after]]) {
         const col = el('div', 'mvk-dex-cmp-col');
-        col.append(el('p', 'mvk-detail-meta', label), el('pre', 'mvk-dex-evo', JSON.stringify(v, null, 2)));
+        col.append(el('p', 'mvk-detail-meta', label), el('pre', 'mvk-dex-evo', shown(JSON.stringify(v, null, 2))));
         cmp.append(col);
       }
       const crow = el('div', 'mvk-dex-actions');
@@ -740,7 +748,7 @@ export function mountDexPage(container, host) {
       f.busy = true; drawFix(fc);
       try { await host.commitLive(f.live, [{ collection: fc.collection, key: fc.key }]); } catch (e) { f.busy = false; f.error = `没写进去：${e && e.message ? e.message : e}`; drawFix(fc); return; }
       state.fix = null;
-      data = host.load(); list = buildDexList(data);
+      data = host.load(); list = buildDexList(data, display);
       renderList(); renderDetail();
       host.notify('success', '校正写进变量了（图鉴这条不变，存档记了「校正写入」）。');
       return;
@@ -815,7 +823,7 @@ export function mountDexPage(container, host) {
     scopeSel.value = data.config && data.config.dex && data.config.dex.scope === 'card' ? 'card' : 'chat';
     const meta = el('div', 'mvk-dex-meta');
     for (const [label, input] of [['名字', nameIn], ['关键词', kwIn], ['存到哪', scopeSel]]) { const l = el('label', 'mvk-dex-line'); l.append(el('span', 'mvk-dex-key', label), input); meta.append(l); }
-    const form = buildForm(d.data, { hints: d.hints, onChange: touch });
+    const form = buildForm(d.data, { display, hints: d.hints, onChange: touch });
     const box = issuesBox();
     const actions = el('div', 'mvk-dex-actions');
     actions.append(btn('存成模板', () => {
@@ -830,9 +838,9 @@ export function mountDexPage(container, host) {
     detail.append(...[meta, box, form.node, actions].filter(Boolean));
     if (d.others.length) {
       detail.append(el('h3', 'mvk-group-title', `对照 · ${d.others.length} 条`));
-      for (const o of d.others) detail.append(el('p', 'mvk-detail-meta', `${o.name}（${o.key}）`), el('pre', 'mvk-dex-evo', JSON.stringify(o.data, null, 2)));
+      for (const o of d.others) detail.append(el('p', 'mvk-detail-meta', display ? shown(o.name) : `${o.name}（${o.key}）`), el('pre', 'mvk-dex-evo', shown(JSON.stringify(o.data, null, 2))));
     }
-    if (d.model) detail.append(el('h3', 'mvk-group-title', '模型的原话'), el('pre', 'mvk-dex-evo', d.model.error ? `（没问成：${d.model.error}）` : d.model.reply || '（模型什么都没回）'));
+    if (d.model) detail.append(el('h3', 'mvk-group-title', '模型的原话'), el('pre', 'mvk-dex-evo', d.model.error ? `（没问成：${d.model.error}）` : shown(d.model.reply) || '（模型什么都没回）'));
   }
 
   // ───────── 导出成世界书条目（只下载） ─────────
@@ -856,7 +864,7 @@ export function mountDexPage(container, host) {
     update() {
       if (destroyed) return;
       data = host.load();
-      list = buildDexList(data);
+      list = buildDexList(data, display);
       for (const id of [...state.picks]) if (!find(id)) state.picks.delete(id);
       renderList();
       if (!state.dirty && !state.draft && !state.fix) renderDetail();

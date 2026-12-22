@@ -2480,7 +2480,8 @@ function phoneAppDef() {
             await refreshState();
             if (seq !== phoneSeq || !box.isConnected || playerMode()) return;
             pane.replaceChildren();
-            phoneDex = mountDexPage(pane, dexHost);
+            const current = latestStatData(ctx().chat)?.data;
+            phoneDex = mountDexPage(pane, dexHost, isFullPhone(current) ? phoneDisplay(current) : null);
             if (target) phoneDex.open(target);
           } else {
             const opts = await viewerOpts();

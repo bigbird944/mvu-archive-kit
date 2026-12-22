@@ -1,3 +1,30 @@
+// 只读取最终答复。思考内容可能包含示例 JSON，不能拿来生成物品或写角色。
+export function phoneAiReply(raw, direct, id) {
+  const choice = direct ? raw?.choices?.[0] : null;
+  const message = choice?.message;
+  const finishReason = choice?.finish_reason || '';
+  if (direct && raw?.error) throw new Error('模型接口返回错误，请检查模型、额度和接口配置');
+  if (direct && !choice) throw new Error('接口没有返回聊天补全结果，请检查是否兼容 /chat/completions');
+  if (finishReason === 'content_filter' || message?.refusal) throw new Error('模型拒绝了这次请求，未写入结果');
+  const truncated = /^(length|max_?tokens?)$/i.test(finishReason);
+  // 星探自身会加长回复并重试。其余应用禁止把截断的片段当成成功结果。
+  if (truncated && !/^tw\.nr\.(card|grow)\./.test(id)) throw new Error('模型回复达到长度上限，请减少生成数量或增加输出额度');
+  const content = direct ? message?.content ?? choice.text : raw;
+  let text = Array.isArray(content) ? content.map(part => {
+    if (typeof part === 'string') return part;
+    if (['text','output_text'].includes(part?.type) && typeof part.text === 'string') return part.text;
+    return '';
+  }).join('') : typeof content === 'string' ? content : '';
+  text = text.trim();
+  while (/^<(think|thinking|reasoning)>/i.test(text)) {
+    const block = /^<(think|thinking|reasoning)>[\s\S]*?<\/\1>/i.exec(text);
+    if (!block) throw new Error('模型思考段未结束，未取得完整正文');
+    text = text.slice(block[0].length).trimStart();
+  }
+  if (!text && !truncated) throw new Error('模型没有返回正文，请检查输出额度和接口返回格式');
+  return {text, finishReason};
+}
+
 // 取联动卡当前世界的任务相关资料。不要将整个手机视图、图鉴、角色私密档案附到独立请求。
 export function phoneAiRequest(req, view) {
   if (!view?.资料库?.手机补充) return req;

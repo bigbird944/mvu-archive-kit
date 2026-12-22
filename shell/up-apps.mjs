@@ -5,7 +5,6 @@ function edit(source,from,to) {
 }
 function epApp(source) {
   let s = edit(source,'  function rules(S) {',`  function catalog(S) {
-    if (!S?.资料库?.手机补充) return null;
     for (var w=window,i=0;i<4;i++,w=w.parent) {
       if (w.__mvkPowerDex) return w.__mvkPowerDex();
       if (w===w.parent) break;
@@ -14,7 +13,7 @@ function epApp(source) {
   }
   function rules(S) {
     var book=catalog(S);
-    if (book) {
+    if (book && S?.资料库?.手机补充) {
       const rules=book.map(r=>({...r,effect:r.on?r.live:r.effect}));
       for(const [name,r] of Object.entries(S.ero_power||{})){
         if(r?.开启===true&&!rules.some(row=>row.name===name))
@@ -22,6 +21,13 @@ function epApp(source) {
       }
       return rules;
     }`);
+  s=edit(s,'      var list = rules(ctx.S);',`      var list = rules(ctx.S);
+      const preview = !ctx.S?.资料库?.手机补充 && catalog(ctx.S);
+      if (preview) {
+        return TW.ui.head('ero power', '只读预览', [], ctx.back) +
+          TW.ui.status('尚未读到本层全面向变量。请检查酒馆助手和 MVU 是否已启动，变量就绪后再打开本页。', true) +
+          '<div class="ep-board">' + preview.map(r=>'<article class="ep-tile"><div class="ep-tile-main"><b>'+esc(r.name)+'</b><p>'+esc(r.effect)+'</p></div></article>').join('') + '</div>';
+      }`);
   s=edit(s,'+ hero(list, n, ctx) +',`+ hero(list, n, ctx) +
         (ctx.S.资料库?.手机补充 ? TW.ui.btn('新建法则',ctx.act('edit'),'tonal','plus') : '') +`);
   s=edit(s,"      if (!st.show) return '';",`      if (st.form) {
@@ -180,6 +186,8 @@ Object.assign(appEdits,{nr:scoutApp,summon:summonApp,zb:online,dn:online});
 
 // 两种资源（分模块外壳、完整内嵌页面）共用。
 export function adaptShell(s) {
+  s=edit(s,'  function seedMissingInit(onlyAppIds) {',`  function seedMissingInit(onlyAppIds) {
+    if (window.__mvkFullPhoneActive?.()) return Promise.resolve({ seeded: [] });`);
   s=edit(s,'function chatProfile(name,S){','function chatProfile(name,S,participants){');
   s=edit(s,'  return {成员标识:name,姓名:',`  if (S.资料库?.手机补充) {
     var rel=Object.fromEntries(Object.entries(c.关系||{}).filter(([k])=>k===S.user?.姓名 || participants?.includes(k)));
@@ -206,8 +214,57 @@ appEdits.wardrobe=s=>edit(s,'    var id = \'tw.wardrobe.\'',`    if(S.资料库?
       Object.assign(prof,{身份:person.身份,外貌:person.外貌||person.外貌描写,体态:person.体态,风格:person.风格,存在类型:person.存在类型,妆容:person.妆容});
     }
     var id = 'tw.wardrobe.'`);
-appEdits.memory=s=>edit(s,'    return { ok: false, label: \'未检测到世界书更新规则',`    if (getStat()?.资料库?.手机补充) return {ok:true,label:'已连接资料库摘要，手机归档仅影响本聊天的事件视图'};
+appEdits.st=s=>{
+  s=edit(s,"    var vr = (typeof TW !== 'undefined' && TW.varRules) ? TW.varRules : null;",`    var managed = window.__mvkFullPhoneActive?.();
+    var vr = !managed && typeof TW !== 'undefined' ? TW.varRules : null;`);
+  s=edit(s,"    var subLine = syncOn",`    var subLine = managed ? ('已显示 ' + enabledCnt + '/' + APPS.length + ' · 变量规则由资料库管理，开关只改变图标显示') : syncOn`);
+  s=edit(s,'<b>应用与变量提示词联动</b>',"<b>' + (managed ? '应用显示' : '应用与变量提示词联动') + '</b>");
+  s=edit(s,'disabled: allOn && syncOn','disabled: allOn && (managed || syncOn)');
+  s=edit(s,"esc(where) + ' ' + ruleBadge", "esc(where) + ' ' + (managed ? '' : ruleBadge)");
+  s=edit(s,"        setAppVisible(id, !isAppVisible(id));","        setAppVisible(id, !isAppVisible(id), window.__mvkFullPhoneActive?.());");
+  s=edit(s,"        if (TW.varRules) TW.varRules.applyPreset('all');",`        if (window.__mvkFullPhoneActive?.()) { resetHiddenApps(true); st.varTip = ''; return; }
+        if (TW.varRules) TW.varRules.applyPreset('all');`);
+  return edit(s,'    if (!st.previewRules ||', '    if (window.__mvkFullPhoneActive?.() || !st.previewRules ||');
+};
+appEdits.memory=s=>{
+  s=edit(s,"'点上方「+ 记一笔」手动记录，或在 ST 插件面板启用「MVU 记忆模块」让剧情自动同步。'",`window.__mvkFullPhoneActive?.() ? '这里显示资料库摘要，也可点「+ 记一笔」手动记录。' : '点上方「+ 记一笔」手动记录，或在 ST 插件面板启用「MVU 记忆模块」让剧情自动同步。'`);
+  s=edit(s,'    return { ok: false, label: \'未检测到世界书更新规则',`    if (getStat()?.资料库?.手机补充) return {ok:true,label:'已连接资料库摘要，手机归档仅影响本聊天的事件视图'};
     return { ok: false, label: '未检测到世界书更新规则`);
+  s=edit(s,'  function commitArchive(plan, customSummary) {',`  function parseArchive(raw) {
+    if (hasContentControlTags(raw)) throw new Error('归档包含变量控制标记，原事件保留');
+    var data = phParseJsonFormat(raw, 'object').value;
+    if (!data || typeof data.摘要 !== 'string' || !data.摘要.trim()) throw new Error('模型未返回有效摘要，原事件保留');
+    for (var k of ['摘要','影响','后续钩子']) {
+      if (!(k in data)) continue;
+      if (typeof data[k] !== 'string' || hasContentControlTags(data[k])) throw new Error('归档字段无效，原事件保留');
+      data[k] = data[k].trim();
+    }
+    return data;
+  }
+
+  function commitArchive(plan, customSummary) {`);
+  s=edit(s,'        var plan = buildCompressionPlan(ctx.S);\n        if (!plan.toArchive.length)',`        var plan = buildCompressionPlan(ctx.S);
+        plan.snapshot = JSON.stringify(ctx.S.近期事件);
+        plan.scope = chatScopeId();
+        if (!plan.toArchive.length)`);
+  s=edit(s,`    var p = TW.vars.set(['近期事件', plan.archiveId], obj);
+    plan.toArchive.forEach(function (x) {
+      if (x.key !== plan.archiveId) {
+        p = p.then(function () { return TW.vars.remove(['近期事件', x.key]).catch(function () {}); });
+      }
+    });`,`    var p = TW.vars.set(['近期事件'], function (events) {
+      if (plan.scope !== chatScopeId() || JSON.stringify(events) !== plan.snapshot)
+        throw new Error('聊天或事件已变化，请重新压缩');
+      plan.toArchive.forEach(function (x) { delete events[x.key]; });
+      events[plan.archiveId] = obj;
+      return events;
+    });`);
+  s=edit(s,'var lines = plan.toArchive.map(', 'var lines = (plan.existingArchive ? [plan.existingArchive].concat(plan.toArchive) : plan.toArchive).map(');
+  return edit(s,String.raw`            var parsed = null;
+            var m = /\{[\s\S]*\}/.exec(String(raw || ''));
+            if (m) { try { parsed = JSON.parse(m[0]); } catch (e) {} }
+            return commitArchive(plan, parsed);`, '            return commitArchive(plan, parseArchive(raw));');
+};
 
 appEdits.me=s=>{
   s=edit(s,'Number(u.存款) !== 0','(S.资料库?.手机补充 || Number(u.存款) !== 0)');

@@ -568,7 +568,14 @@ export function applyPhoneEdit(s, path, value, { remove = false, before, summari
       if (own(v,"积分")) out.手机补充.积分 = v.积分;
       return;
     }
-    if (root === '近期事件' && size === 2 && path.length === 2 && a.length <= 120) {
+    // 阶段归档将新摘要和旧事件的隐藏标记合并为一次楼层写入。
+    if (root === '近期事件' && size === 1 && path.length === 1 && object(v)) {
+      for (const key of new Set([...Object.keys(old), ...Object.keys(v)])) {
+        write([root,key],old[key],own(v,key) ? v[key] : undefined);
+      }
+      return;
+    }
+    if (root === '近期事件' && size === 2 && path.length >= 1 && a.length <= 120) {
       const changes = out.手机补充.事件批注 ??= {};
       const source = summaries.findLast(x => !x.gone && '第'+x.floor+'楼' === a);
       if (v === undefined) {

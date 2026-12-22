@@ -382,7 +382,9 @@ test('UP 原入口模拟楼层读写，未启用的卡沿用原数据', {skip:!u
   assert.equal(ctx.chatMetadata.variables.mvk_archive_store.notes.summaries[0].text,'到港');
   await assert.rejects(win.__isphRemove('近期事件/第1楼'));
   assert.equal(writes,3);
+  assert.equal(win.__mvkFullPhoneActive(),true);
   meta.upFull=false;
+  assert.equal(win.__mvkFullPhoneActive(),false);
   data={stat_data:{user:{姓名:'另一张卡'}}};
   assert.equal(win.__isphStatBridge().user.姓名,'另一张卡');
 });
@@ -487,9 +489,54 @@ test('旧空法则表不影响整表写入，开关后保存，已有自定义�
   await assert.rejects(win.__isphVars.set(['ero_power','无风','效果'],'其他'));
 });
 
-import {phoneAiRequest} from '../core/up-ai.mjs';
+import {phoneAiRequest, phoneAiReply} from '../core/up-ai.mjs';
 import {powerBook, editPowers} from '../core/up-powers.mjs';
 import {appEdits,adaptShell} from '../shell/up-apps.mjs';
+
+test('独立接口与宿主回复只使用最后的正文，截断和空包须区别报告',()=>{
+  const reply=(content,finish_reason='stop')=>({choices:[{message:{content},finish_reason}]});
+  const s='<think>{"example":[]}</think>\n{"tasks":[]}';
+  assert.equal(phoneAiReply(s,false).text,'{"tasks":[]}');
+  assert.equal(phoneAiReply(reply([{type:'reasoning',text:'不要读'},{type:'text',text:s}]),true).text,'{"tasks":[]}');
+  assert.throws(()=>phoneAiReply(reply('{"items":[]}','length'),true,'tw.summon.draw.1'),/长度上限/);
+  assert.equal(phoneAiReply(reply('','length'),true,'tw.nr.card.1').finishReason,'length');
+  assert.throws(()=>phoneAiReply(reply('<think>草稿'),true),/思考段/);
+  assert.throws(()=>phoneAiReply(reply(null),true),/正文/);
+  assert.throws(()=>phoneAiReply({},true),/聊天补全/);
+  assert.throws(()=>phoneAiReply(reply('','content_filter'),true),/拒绝/);
+});
+
+test('旧版应用缓存只在全面向绕过，普通卡保留原更新策略',{skip:!up},()=>{
+  const code=adaptUpHost(readFileSync(join(up,'index.js'),'utf8'));
+  const plan=new Function('fullKit',code.slice(code.indexOf('function resolveAppModulePlan('),code.indexOf('async function mountModularApps('))+';return resolveAppModulePlan');
+  const run=active=>plan({active:()=>active})({id:'ep',hash:'current'},{hash:'old',js:'legacy'},{enabled:false},{},2);
+  assert.equal(run(true).useCached,false);
+  assert.equal(run(true).preserveSnapshot,true);
+  assert.equal(run(false).useCached,true);
+});
+
+test('生成版两条请求路径执行相同的回复校验，切换聊天不接收旧回复',{skip:!up},async()=>{
+  const code=adaptUpHost(readFileSync(join(up,'index.js'),'utf8'));
+  const ctx={characters:[],chatId:'a',mainApi:'openai',generateRaw(){throw Error('不应经过文本清理')}};
+  const win={SillyTavern:{getContext:()=>ctx}};
+  const mem=new Map();
+  const storage={getItem:k=>mem.get(k),setItem:(k,v)=>mem.set(k,v)};
+  const answer={choices:[{message:{content:'<think>{}</think>{"items":[]}'},finish_reason:'stop'}]};
+  let body;
+  const boot=code.slice(0,code.lastIndexOf('jQuery(initOnce);'))+'installHostBridges();})();';
+  new Function('window','document','CustomEvent','localStorage','fetch',boot)(win,{getElementById:()=>null},class{},storage,
+    async(url,opt)=>{body=JSON.parse(opt.body);return {ok:true,json:async()=>answer}});
+  const api=win.__isphAi;
+  const req={generationId:'tw.summon.draw.test',messages:[{role:'user',content:'{{user}}'}],maxTokens:1200};
+  await api.save({mode:'direct',apiurl:'https://example.invalid',model:'lab',maxTokens:8192});
+  assert.equal((await api.generate(req)).text,'{"items":[]}');
+  assert.equal(body.max_tokens,8192);
+  await api.save({mode:'host'});
+  ctx.generateRawData=async({prompt})=>{assert.equal(prompt[0].content,'｛｛user}}');return answer};
+  assert.equal((await api.generate(req)).text,'{"items":[]}');
+  ctx.generateRawData=async()=>{ctx.chatId='b';return answer};
+  await assert.rejects(api.generate(req),/切换了聊天/);
+});
 
 test('全面向空白开局与显式零值相互独立',()=>{
   for(const s of [schema.parse({}),init,schema.parse({角色:{char00001:{名称:'甲'}}})]) {
@@ -553,6 +600,56 @@ test('独立请求按功能读取当前世界，公开内容不附宿主、私�
   }
   const req={system:'原版',generationId:'tw.nr.card.'};
   assert.equal(phoneAiRequest(req,{}),req);
+});
+test('全面向只管理图标，普通卡保留原生提示词设置',{skip:!up},()=>{
+  const source=appEdits.st(readFileSync(join(up,'payload/apps/st.js'),'utf8').replaceAll('\r',''));
+  let managed=true,compiled=0;
+  const empty=()=>'';
+  const env={
+    window:{__mvkFullPhoneActive:()=>managed},st:{appQuery:''},APPS:[{id:'me',n:'自身'}],
+    isAppVisible:()=>true,activeLayout:()=>({}),uiDraft:{},esc:String,ic:empty,
+    TW:{ui:{btn:label=>label,toggle:empty,glyph:empty},varRules:{
+      compile(){compiled++;return {charCount:123};},isSyncEnabled:()=>true,
+      getRuleSpec:()=>({hasRule:true,chars:123})}},
+  };
+  const render=new Function(...Object.keys(env),source.match(/  function appsTab\(ctx\)[\s\S]*?\n  }/)[0]+'\nreturn appsTab')(...Object.values(env));
+  const html=render({act:empty});
+  assert.match(html,/开关只改变图标显示/);
+  assert.doesNotMatch(html,/提示词|补齐初始键/);
+  assert.equal(compiled,0);
+  managed=false;
+  assert.match(render({act:empty}),/变量提示词约 123 字[\s\S]+补齐初始键/);
+  assert.equal(compiled,1);
+});
+test('记忆归档仅接受有效摘要，一次保存，事件变化时拒绝覆盖',{skip:!up},async()=>{
+  const source=appEdits.memory(readFileSync(join(up,'payload/apps/memory.js'),'utf8').replaceAll('\r',''));
+  const notes=[{floor:1,text:'靠岸'},{floor:2,text:'清点'}], s=sample();
+  const events=fullPhoneView(s,notes).近期事件;
+  const plan={scope:'本卡',snapshot:JSON.stringify(events),toArchive:[{key:'第1楼'}],
+    archiveId:'阶段归档-1',archiveObj:{事件id:'阶段归档-1',类型:'阶段归档',摘要:'本地摘要'}};
+  let writes=0, result;
+  const vars={set:async(path,fn)=>{
+    const next=fn(structuredClone(events));
+    result=applyPhoneEdit(s,path,next,{summaries:notes});
+    writes++;
+  }};
+  const {parse,save}=new Function('phParseJsonFormat','hasContentControlTags','TW','chatScopeId','notifySync',
+    source.slice(source.indexOf('  function parseArchive('),source.indexOf('  // ---- 事件流 ----'))+
+    'return {parse:parseArchive,save:commitArchive}')(v=>({value:JSON.parse(v)}),v=>v.includes('<update>'),{vars},()=> '本卡',()=>{});
+  for(const bad of [{},{摘要:'  '},{摘要:1},{摘要:'有效',影响:{}},{摘要:'<update>'},{摘要:'有效',后续钩子:[]}])
+    assert.throws(()=>parse(JSON.stringify(bad)));
+  await assert.rejects(save({...plan,scope:'别卡'},null),/事件已变化/);
+  await assert.rejects(save({...plan,snapshot:'{}'},null),/事件已变化/);
+  assert.equal(writes,0);
+  await save(plan,parse('{"摘要":"  已到港  "}'));
+  assert.equal(writes,1);
+  const after=fullPhoneView(result,notes).近期事件;
+  assert.equal(after['阶段归档-1'].摘要,'已到港');
+  assert.equal(after.第1楼,undefined);
+  assert.equal(after.第2楼.摘要,'清点');
+  assert.equal(notes[0].text,'靠岸');
+  assert.throws(()=>applyPhoneEdit(s,['近期事件'],{伪造:{事件id:'错误',摘要:'无效'}},{summaries:notes}));
+  assert.deepEqual(fullPhoneView(s,notes).近期事件,events);
 });
 test('原生召唤解析和写回均不为无形智能创造衣物和生理', {skip:!up},()=>{
   const src=appEdits.summon(readFileSync(join(up,'payload/apps/summon.js'),'utf8').replaceAll('\r',''));

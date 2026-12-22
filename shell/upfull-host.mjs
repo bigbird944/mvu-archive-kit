@@ -42,7 +42,7 @@ export function adaptUpHost(source) {
     const powers = ${JSON.stringify(defaults)};
     function catalog(stat) {
       if (!active()) return null;
-      return isFullPhone(stat) ? powerBook(powers,getCtx()?.chatMetadata?.mvk_power_dex,stat.手机补充.ero_power) : null;
+      return powerBook(powers,getCtx()?.chatMetadata?.mvk_power_dex,isFullPhone(stat) ? stat.手机补充.ero_power : {});
     }
     function project(stat) { return isFullPhone(stat) ? fullPhoneView(stat, notes()) : {}; }
     function rawPath(path) {
@@ -134,12 +134,18 @@ export function adaptUpHost(source) {
       refreshMountedPhone();
       return true;
     }
-    return { active, enabled, project, save, catalog, phoneAiRequest };
+    return { active, enabled, project, save, catalog, phoneAiRequest, phoneAiReply };
   })();`);
+  // 浏览器按来源共享原版 APP 快照。全面向用同一套安装文件，保留普通卡的旧快照和升级偏好。
+  insert("    const latestHash = String(appInfo.hash || '');", `    if (fullKit.active() && cached && cached.hash !== latestHash) {
+      return { id, useCached: false, preserveSnapshot: true, status: 'forced-compat', reasons: ['全面向使用与当前联动版配套的应用，保留原快照'] };
+    }`);
+  code = code.replace('      await idbPutAppSnapshot({', "      if (!plan.preserveSnapshot) await idbPutAppSnapshot({");
   // 只让联动卡参加自动挂载，不把它们列成原版 UP 已注入卡。
   code = code.replace('if (!ch || !cardHasUniPhone(ch)) {', 'if (!ch || !(cardHasUniPhone(ch) || fullKit.enabled(ch))) {')
     .replace('&& cardHasUniPhone(nowCh)) {', '&& (cardHasUniPhone(nowCh) || fullKit.enabled(nowCh))) {');
-  insert("    const hw = helperWindow || null;\n    const saved = {};", "    setGlobal('__mvkPowerDex', () => fullKit.catalog(readLatestFloorStatData()?.stat));");
+  insert("    const hw = helperWindow || null;\n    const saved = {};", `    setGlobal('__mvkPowerDex', () => fullKit.catalog(readLatestFloorStatData()?.stat));
+    setGlobal('__mvkFullPhoneActive', fullKit.active);`);
   insert("setGlobal('__isphStatBridge', function () {", '      if (fullKit.active()) return fullKit.project(readLatestFloorStatData()?.stat);');
   insert('async set(pathArr, nextVal, meta) {', '        if (fullKit.active()) return fullKit.save(readLatestFloorStatData(), pathArr, nextVal, {before:meta?.before});');
   insert("setGlobal('__isphRemove', async function (pathStr) {", "      if (fullKit.active()) return fullKit.save(readLatestFloorStatData(), String(pathStr).split('/'), undefined, {remove:true});");
@@ -157,11 +163,25 @@ export function adaptUpHost(source) {
   insert('function getCurrentStat() {', "    if (fullKit.active()) return window.__isphStatBridge?.() || {};");
   insert('function isCurrentCardInstalled() {', '    if (fullKit.active()) return true;');
   insert('      async generate(req) {', `
+        if (req?.tag && typeof req.user==='string' && !req.messages)
+          req={...req,generationId:req.generationId || req.tag+'.'+Date.now(),messages:[{role:'user',content:req.user}]};
         if (req && fullKit.active()) {
-          if (req.tag && typeof req.user==='string' && !req.messages)
-            req={...req,generationId:req.tag+'.'+Date.now(),messages:[{role:'user',content:req.user}]};
           req=fullKit.phoneAiRequest(req,window.__isphStatBridge?.());
         }`);
+  code = code
+    .replace("if (ac.signal.aborted || pending[id] !== ac || (isReply && (scope !== currentChatScopeKey() || seq !== mountSeq)))",
+      "if (ac.signal.aborted || pending[id] !== ac || scope !== currentChatScopeKey() || seq !== mountSeq)")
+    .replace("max_tokens: Number(req.maxTokens) || cfg.maxTokens || 2048", "max_tokens: Math.max(1, Math.floor(Number(cfg.maxTokens) || Number(req.maxTokens) || 4096))")
+    .replace("text = j?.choices?.[0]?.message?.content;", "text = j;")
+    .replace("if (isReply) {\n              // generateRaw", "{\n              // generateRaw")
+    .replace("text = await ctx.generateRaw({ prompt, systemPrompt: system });", `// 聊天补全保留结束原因，避免按角色名清理结构化正文。
+            if (ctx.mainApi === 'openai' && typeof ctx.generateRawData === 'function') {
+              const data = await ctx.generateRawData({ prompt: msgs, systemPrompt: system });
+              guard();
+              return fullKit.phoneAiReply(data, true, id);
+            }
+            text = await ctx.generateRaw({ prompt, systemPrompt: system, trimNames: false });`)
+    .replace("return { text: String(text || '') };", "return fullKit.phoneAiReply(text, direct, id);");
   insert("      getCompiledVarRules() {","        if(fullKit.active()) return null;");
   for (const signature of ['saveCardBridgeConfig(avatarUrl, nextOpts)','runAgentCardAdapt(avatarUrl)']) {
     const anchor='  async function '+signature+" {";
@@ -253,6 +273,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const file of ['agent-console.js','capability-contract.json','settings.html','style.css','README.md','payload']) {
     cpSync(join(src,file), join(dest,file), {recursive:true, force:false, errorOnExist:true});
   }
+  const settings = join(dest,'settings.html');
+  writeFileSync(settings,readFileSync(settings,'utf8').replaceAll('\r\n','\n')
+    .replace('UniPhone 通用套件与注入器',manifest.display_name)
+    .replace('在线全量沙盒','原版在线沙盒')
+    .replace('github.com/LiarMTTT/ST-UniPhone/issues','github.com/bigbird944/ST-UniPhone-MVU/issues'));
   for (const [id,transform] of Object.entries(appEdits)) {
     const file = join(dest,'payload/apps',id+'.js');
     const original = readFileSync(file,'utf8').replaceAll('\r\n','\n');
