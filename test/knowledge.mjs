@@ -149,6 +149,11 @@ test('正文、文本补全、额外解析、摘要、经历、模板与浏览�
   assert.equal(h.generate(),'');
   await h.commit(batch('two',[template,entry,live]));
   assert.doesNotMatch(h.generate(),/素白/);
+  const plain=h.rt.filterPrompt('额外任务',{extra:true,history:2});
+  assert.match(plain,/素白/);
+  assert.ok(plain.endsWith('\n额外任务'));
+  assert.equal(h.rt.filterPrompt(plain,{extra:true,history:2}),plain);
+  clean(plain);
   h.rt.onExtraRequest(extra,2);
   clean(extra);assert.match(JSON.stringify(extra),/素白/);
   const rows=h.browse(),page=rows.find(x=>x.id===entry.key);

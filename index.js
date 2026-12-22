@@ -2728,11 +2728,22 @@ function start() {
     if (n) runtime.onExtraRequest(data.chat, n);
     runtime.confirmPrompt(data.chat);
   });
-  on(t.GENERATE_AFTER_DATA, (data,dryRun) => {
-    if ((!dryRun || scopedChat()) && typeof data?.prompt==='string') {
-      if (scopedChat()) data.prompt = runtime.filterPrompt(data.prompt);
-      else runtime.confirmPrompt(data.prompt);
+  // 酒馆 1.19.1 的 generateRawData 直调文本补全只发合并事件。
+  // 普通生成还有第二次机会，可清除后来追加的旧变量和单独构造的负向提示中的资料。
+  function filterText(data) {
+    if (typeof data?.prompt === 'string') {
+      const extra = isExtraAnalysis();
+      data.prompt = runtime.filterPrompt(data.prompt, {extra, history:extra && extraModelHistory()});
     }
+    if (typeof data?.negative_prompt === 'string')
+      data.negative_prompt = runtime.filterPrompt(data.negative_prompt, {negative:true});
+  }
+  on(t.GENERATE_AFTER_COMBINE_PROMPTS, data => {
+    if (scopedChat()) filterText(data);
+  });
+  on(t.GENERATE_AFTER_DATA, (data,dryRun) => {
+    if (scopedChat()) filterText(data);
+    else if (!dryRun && typeof data?.prompt === 'string') runtime.confirmPrompt(data.prompt);
   });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.USER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();

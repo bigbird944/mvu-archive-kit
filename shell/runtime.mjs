@@ -690,11 +690,12 @@ export function createRuntime(host) {
   }
   return (api = {
     knowledge,
-    filterPrompt(prompt) {
+    filterPrompt(prompt, {extra = false, history, negative = false} = {}) {
       if (!scoped()) return prompt;
       const messages = [{content:prompt}];
-      filterRequest(messages,false);
-      return messages[0].content;
+      if (negative) replaceKnowledgeBlocks(messages,'');
+      else filterRequest(messages,extra,history);
+      return messages.map(m => m.content).join('\n');
     },
     /**
      * 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量。

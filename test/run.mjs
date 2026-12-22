@@ -1507,7 +1507,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   const context = {
     extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
     eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
-    eventTypes: { CHAT_COMPLETION_PROMPT_READY:'prompt_ready', GENERATE_AFTER_DATA:'after_data', GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', MESSAGE_SENT: 'message_sent', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
+    eventTypes: { CHAT_COMPLETION_PROMPT_READY:'prompt_ready', GENERATE_AFTER_COMBINE_PROMPTS:'combined', GENERATE_AFTER_DATA:'after_data', GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', MESSAGE_SENT: 'message_sent', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
     characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
     POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
     SlashCommandParser: { commands: {}, addCommandObject(o) { this.commands[o.name] = o; } }, SlashCommand: { fromProps: p => p },
@@ -1950,6 +1950,11 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     // 在同一个模拟页面切入随卡史料，走真正的入口事件、窗口审核、浏览和候选撤销。
     const previousDispatch = globalThis.dispatchEvent, previousCustom = globalThis.CustomEvent;
     try {
+      const rawText = '前文<status_current_variables>秘密变量</status_current_variables>后文';
+      const oldPrompt = {prompt:rawText,negative_prompt:rawText};
+      emit('combined',oldPrompt);
+      emit('after_data',oldPrompt,false);
+      eq(oldPrompt,{prompt:rawText,negative_prompt:rawText},'旧卡的文本补全不改写');
       context.characterId = otherIdx;
       const ext = context.characters[otherIdx].data.extensions;
       ext.mvk_history = {schema:1,work:'test',current:'1',editions:[{version:'1',entries:[{id:'doc',title:'秘密原题'}]}]};
@@ -1985,11 +1990,20 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
       emit('GENERATION_AFTER_COMMANDS','normal',{},false);
       const request = {chat:[{content:'<status_current_variables>\n秘密变量\n</status_current_variables>'}]};
       emit('prompt_ready',request);
+      const direct = {prompt:rawText};
+      emit('combined',direct);
+      ok(direct.prompt.includes('浅色墨迹') && !direct.prompt.includes('秘密'),'直调文本补全只发合并事件也能过滤变量');
+      const filtered = direct.prompt;
+      direct.negative_prompt = rawText;
+      emit('after_data',direct,false);
+      eq(direct,{prompt:filtered,negative_prompt:'前文后文'},'标准文本补全双重检查不重复，负向提示不带资料');
       const prompt = {prompt:request.chat[0].content};
       emit('after_data',prompt,false);
       ok(prompt.prompt.includes('浅色墨迹') && !prompt.prompt.includes('秘密'),'两个出口均不含原始变量或作者标题');
       context.chat[0].swipe_id = 1;
       emit('message_swiped',0);
+      emit('combined',direct);
+      eq(direct.prompt,'前文后文','未确认候选的直调文本补全清除旧视角');
       eq(row.title,'','旧页面撤销');
       ok(!personal.open && !titles().includes('书页'),'旧页关闭并清除资料');
       emit('prompt_ready',request);
