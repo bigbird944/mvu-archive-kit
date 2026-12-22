@@ -1507,7 +1507,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
   const context = {
     extensionSettings: {}, saved: 0, saveSettingsDebounced() { context.saved++; },
     eventSource: { on(n, f) { (handlers[n] = handlers[n] || []).push(f); }, removeListener(n, f) { handlers[n] = (handlers[n] || []).filter(x => x !== f); } },
-    eventTypes: { GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', MESSAGE_SENT: 'message_sent', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
+    eventTypes: { CHAT_COMPLETION_PROMPT_READY:'prompt_ready', GENERATE_AFTER_DATA:'after_data', GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS', MESSAGE_SENT: 'message_sent', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated', MORE_MESSAGES_LOADED: 'more_messages_loaded', CHAT_CHANGED: 'chat_id_changed', MESSAGE_RECEIVED: 'message_received', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', MESSAGE_EDITED: 'message_edited', CHARACTER_EDITED: 'character_edited' },
     characters: [{ name: '无变量卡', avatar: '无变量卡.png', data: withPreset.data }, { name: '原卡', avatar: '原卡.png', data: plainCard().data }], characterId: '0',
     POPUP_TYPE: { CONFIRM: 2 }, POPUP_RESULT: { AFFIRMATIVE: 1 }, asked: [], answer: 1,
     SlashCommandParser: { commands: {}, addCommandObject(o) { this.commands[o.name] = o; } }, SlashCommand: { fromProps: p => p },
@@ -1947,6 +1947,57 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ballToggle.listeners.change();
     ballNode = all(body).find(n => isBall(n) && !n.removed);
     ok(ballNode, '再打开：悬浮球回来');
+    // 在同一个模拟页面切入随卡史料，走真正的入口事件、窗口审核、浏览和候选撤销。
+    const previousDispatch = globalThis.dispatchEvent, previousCustom = globalThis.CustomEvent;
+    try {
+      context.characterId = otherIdx;
+      const ext = context.characters[otherIdx].data.extensions;
+      ext.mvk_history = {schema:1,work:'test',current:'1',editions:[{version:'1',entries:[{id:'doc',title:'秘密原题'}]}]};
+      ext.mvk_review = 'test';
+      context.chatMetadata = {};
+      context.chat = [{send_date:10,mes:'查阅书页',swipe_id:0,variables:[{stat_data:{原文:'秘密变量'}}]}];
+      context.saveChat = async () => {};
+      emit('chat_id_changed');
+      const stages = [];
+      globalThis.CustomEvent ??= class { constructor(type,{detail}) { Object.assign(this,{type,detail}); } };
+      globalThis.dispatchEvent = ({type,detail}) => {
+        if (type === 'mvk:review-update') { stages.push(detail.stage); detail.accept(true,detail.stage); }
+      };
+      const api = globalThis.MvuArchive;
+      const tx = api.knowledge.begin();
+      await tx.commit({id:'one',time:1,observer:'actor',discoveries:[
+        {id:'d',key:'char00001',kind:'entry',entry:'doc',collection:'角色',who:'actor',
+          learned:1,recorded:1,asOf:1,source:'现场',data:{名称:'书页',描述:'浅色墨迹'}}]});
+      eq(stages,['access','commit'],'入口核对访问和正式写入');
+      const row = api.browse({chat:'offline',floor:0,allow:['char00001'],project:(_t,_k,v)=>v,format:String})[0];
+      eq(row.title,'书页','浏览收到已发现的标题');
+      globalThis.document.createElement = tag => Object.assign(mk(tag),{
+        ownerDocument:globalThis.document,hasAttribute(){return false},isConnected:true,
+        before(n){this.parent.prepend(n)},remove(){this.parent?.children.splice(this.parent.children.indexOf(this),1);}
+      });
+      all(con).find(n=>n.attrs.role==='button' && n.textContent==='打开资料库').listeners.click();
+      await settle();
+      const personal = all(body).find(n=>n.tag==='dialog' && n.open);
+      const titles = () => all(personal).map(n=>n.textContent).join(' ');
+      ok(titles().includes('书页') && !titles().includes('秘密'),'模拟页面只列已公开的标题');
+      all(personal).find(n=>n.tag==='button' && n.textContent==='图鉴').onclick();
+      ok(titles().includes('书页') && !titles().includes('秘密'),'本局图鉴标题不取作者原稿');
+      emit('GENERATION_AFTER_COMMANDS','normal',{},false);
+      const request = {chat:[{content:'<status_current_variables>\n秘密变量\n</status_current_variables>'}]};
+      emit('prompt_ready',request);
+      const prompt = {prompt:request.chat[0].content};
+      emit('after_data',prompt,false);
+      ok(prompt.prompt.includes('浅色墨迹') && !prompt.prompt.includes('秘密'),'两个出口均不含原始变量或作者标题');
+      context.chat[0].swipe_id = 1;
+      emit('message_swiped',0);
+      eq(row.title,'','旧页面撤销');
+      ok(!personal.open && !titles().includes('书页'),'旧页关闭并清除资料');
+      emit('prompt_ready',request);
+      ok(!JSON.stringify(request).includes('浅色墨迹'),'未确认候选清除旧请求的资料');
+    } finally {
+      if (previousDispatch) globalThis.dispatchEvent = previousDispatch; else delete globalThis.dispatchEvent;
+      if (previousCustom) globalThis.CustomEvent = previousCustom; else delete globalThis.CustomEvent;
+    }
     entry.dispose();
     ok(pg.removed && lib.removed && ballMenu() === undefined, '卸载时把控制台、资料库页面和悬浮球的子入口也收走');
     ok(con.removed && wand.removed && ballNode.removed && !context.SlashCommandParser.commands.mvk && Object.values(handlers).every(l => l.length === 0) && !chatNodes.some(barOf), '卸载时把界面、魔法棒入口、悬浮球、/mvk 命令、楼层里的入口条和事件监听都收走');

@@ -1,0 +1,374 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {webcrypto} from 'node:crypto';
+import {normalizeConfig,createStore,recordObject} from '../core/core.mjs';
+import {buildMvuComponents,readPresetFiles} from '../core/mvupreset.mjs';
+import {createRuntime} from '../shell/runtime.mjs';
+import {statAt} from '../shell/host.mjs';
+import {browseHistory} from '../ui/player-history.mjs';
+
+globalThis.crypto ??= webcrypto;
+const copy = x=>JSON.parse(JSON.stringify(x));
+const raw = {人物:{char00999:{名称:'私有姓名'}},幕后:'私有变量'};
+const message = n=>({send_date:n,mes:'铜扣',swipe_id:0,variables:[{stat_data:copy(raw)},{stat_data:copy(raw)}]});
+const book = {schema:1,work:'demo',current:'a',editions:[{version:'a',entries:[
+  {id:'doc',title:'私有署名',translations:['私有译文']},{id:'ceremony',text:'庆典'}]}]};
+function fixture() {
+  const extensions = {mvk_history:copy(book),mvu_archive_policy:{}};
+  const c = {characters:[{avatar:'demo.png',data:{extensions}}],characterId:0,chat:[message(1)],
+    chatMetadata:{},chatId:'A',getCurrentChatId:()=>c.chatId,
+    async saveChat(){if (h.fail) throw Error('保存中断'); h.saved=copy([c.chat,c.chatMetadata]);h.writes++;}};
+  const {config,errors}=normalizeConfig({collections:[
+    ...['人物','物件','事件'].map(id=>({id,path:id,nameField:'名称',aliasFields:['别称'],
+      commonField:'常见',hiddenFields:['幕后','*.底稿']})),
+    ...['经历','总结','大总结'].map((id,i)=>({id,path:'记事.'+id,inbox:true,nameField:'名称',uidPrefix:['exp','sum','evt'][i]}))],
+    notes:{experience:'经历',skipRecent:0,showSummaries:3},
+    dex:{scope:'card',templates:{dex00001:{name:'私有模板',data:{幕后:'私有典型值'},hints:{名称:'私有建议'}}}}});
+  assert.deepEqual(errors,[]);
+  const store=createStore();
+  recordObject(store,config,'人物','char00999',{名称:'私有姓名',别称:['私有别名']},0);
+  store.notes={summaries:[{id:'s',text:'私有摘要',floor:0,uids:['char00999']}]};
+  const h = {c,extensions,config,store,writes:0,reviews:[],logs:[]};
+  const host = {context:()=>c,getConfig:()=>config,getStat:()=>statAt(c.chat,c.chat.length-1),
+    getMessages:()=>c.chat.map(r=>r.mes), getVisibleFloors:()=>[], getFloor:()=>c.chat.length-1,
+    findFloorByText:text=>c.chat.findIndex(x=>x.mes===text),
+    readSnapshotStore:()=>h.broken?null:copy(store),readStore:()=>copy(store),
+    readCardDex:()=>({named:{人物:{铜扣:{name:'铜扣',data:{名称:'私有初见'}}}}}),
+    writeStore(){assert.fail('不应改旧仓库')},writeCardDex(){assert.fail('不应改卡通用图鉴')},
+    reviewId:()=>h.noReview?'':'demo',
+    reviewUpdate(payload){h.reviews.push(payload);if(h.reject===payload.stage)throw Error('未采纳');},
+    setPrompt:text=>{h.prompt=text},log:(_,msg)=>h.logs.push(msg)};
+  h.rt=createRuntime(host);
+  h.api=h.rt.readApi();
+  h.begin=()=>h.api.knowledge.begin();
+  h.commit=(batch,seed)=>h.begin().commit(batch,seed);
+  h.generate=()=>h.rt.onGenerate().text;
+  h.reopen=()=>{[c.chat,c.chatMetadata]=copy(h.saved);h.rt.reload();h.rt.open()};
+  h.browse=()=>{
+    const s=h.rt.knowledge.snapshot();
+    return browseHistory(s.store,{floor:c.chat.length-1,allow:Object.values(s.store.objects).flatMap(Object.keys),
+      valid:s.valid,project:(_t,_id,data)=>data,format:String});
+  };
+  return h;
+}
+const mat=(key,名称,more={})=>({id:key,who:'甲',learned:2,asOf:1,recorded:3,source:'笔记',kind:'archive',
+  key,collection:key.startsWith('char')?'人物':'物件',data:{名称},...more});
+const batch=(id,discoveries=[],time=3)=>({id,observer:'甲',time,discoveries});
+const item=mat('item00001','铜扣');
+const owner=mat('char00001','裁缝');
+const other=mat('char00002','画师');
+const clean=value=>assert.doesNotMatch(JSON.stringify(value),/私有|char00999|幕后|底稿/);
+
+test('先裁后查，逐步认出物主和关联人，同名实物不继承归属',async()=>{
+  const h=fixture(), api=h.api;
+  const first={...item,data:{名称:'铜扣',归属:'char00001',幕后:'char00999',详情:{底稿:'私有内容'}}};
+  await h.commit(batch('one',[first,mat('item00002','铜扣'),{...other,who:'乙',id:'other-view'}]));
+  assert.equal(api.find('铜扣').length,2);
+  assert.deepEqual(api.chain('item00001').map(x=>x.name),['铜扣']);
+  assert.equal(api.get('char00002'),null);
+  assert.deepEqual(api.find('私有别名'),[]);
+  assert.equal(api.diagnose('char00999').status,'miss');
+  assert.equal(api.trace('char00999',{events:'事件',fields:['涉及']}).status,'miss');
+  clean([api.query({}),api.offstage({collections:['人物'],floor:2}),h.generate(),h.browse()]);
+  assert.doesNotMatch(h.prompt,/裁缝|画师|归属/);
+  await h.commit(batch('known',[owner,other]));
+  assert.deepEqual(api.children(owner.key),[]);
+  assert.doesNotMatch(h.generate(),/裁缝|画师/);
+  await h.commit(batch('two',[{...first,id:'identify',refs:[owner.key]}]));
+  assert.doesNotMatch(h.generate(),/画师/);
+  assert.deepEqual(api.children(owner.key).map(x=>x.key),[item.key]);
+  assert.equal(api.chain('item00002').length,1);
+  const pair=h.generate();
+  assert.match(pair,/裁缝/);
+  h.c.chat.push(message(2));
+  await h.commit(batch('three',[{...owner,id:'revision',refs:[other.key],data:{名称:'裁缝',同行:other.key}}]));
+  assert.match(h.generate(),/画师/);
+  const page=h.browse();
+  h.c.chat.pop();h.rt.onDeleted(1);
+  assert.equal(page.valid(),false);
+  assert.equal(page[0].title,'');
+  assert.equal(h.generate(),pair);
+});
+
+test('随卡底稿按作品和版本锁定，换局不继承，变更或损坏时拒绝降级',async()=>{
+  const h=fixture(), book=h.extensions.mvk_history;
+  const s=h.begin();
+  const row=s.source('doc').entry;
+  row.title='改动';
+  assert.equal(s.source('doc').entry.title,'私有署名');
+  assert.equal(s.source('unknown').status,'miss');
+  await s.commit(batch('one',[item]),{past:'私有过去'});
+  book.current='b';book.editions.push({version:'b',entries:[{id:'doc',title:'新本'}]});
+  h.reopen();
+  assert.equal(h.begin().source('doc').entry.title,'私有署名');
+  assert.deepEqual(h.begin().read().seed,{past:'私有过去'});
+  clean(h.generate());
+  book.editions[0].entries[0].title='静默篡改';
+  assert.throws(h.begin,/原版/);
+  assert.equal(h.generate(),'');
+  assert.equal(h.api.knowledge.visible().status,'unavailable');
+  assert.equal(h.api.query({}).status,'error');
+  delete h.extensions.mvk_history;
+  assert.equal(h.api.get('char00999'),null);
+  assert.throws(h.begin,/随卡史料/);
+  h.extensions.mvk_history=book;
+  h.c.chatMetadata={};h.c.chat=[message(1)];h.c.chatId='B';
+  assert.equal(h.begin().source('doc').entry.title,'新本');
+  assert.equal(h.begin().read().seed,undefined);
+  assert.equal(h.api.get(item.key),null);
+  assert.equal(h.generate(),'');
+  book.editions[1].entries.push({id:'doc'});
+  assert.throws(h.begin,/重复/);
+});
+
+test('正文、文本补全、额外解析、摘要、经历、模板与浏览共用当前视角',async()=>{
+  const h=fixture();
+  const entry=mat('doc00001','看不懂的纸页',{kind:'entry',entry:'doc'});
+  const exp=mat('exp00001','抄录',{collection:'经历',refs:[owner.key],data:{名称:'抄录',对象:owner.key,结果:'只见笔画',关联对象:['char00999']}});
+  const summary=mat('note00001','',{kind:'summary',text:'见过纸页',refs:[owner.key]});
+  const template=mat('dex00001','花车',{kind:'template',data:{名称:'花车',花色:'素白',幕后:'私有模板'}});
+  const live=mat('item00002','手套',{kind:'variable',data:{名称:'手套',幕后:'私有资料',内层:{$secret:'私有'}}});
+  await h.commit(batch('one',[entry,owner,exp,summary,template,live,
+    {...item,refs:[template.key],data:{名称:'铜扣',常见:[template.key]}},
+    mat('doc00002','私有译文',{kind:'entry',who:'乙'}),
+    mat('exp00002','',{collection:'经历',who:'乙',data:{名称:'私有经历',对象:owner.key}})]));
+  assert.equal(h.rt.vectorSource(),null);
+  assert.equal(h.api.knowledge.visible().pages[0].data.名称,'看不懂的纸页');
+  assert.equal(h.api.experiences(owner.key).rows.length,1);
+  clean(h.api.experiences(owner.key));
+  const p=h.generate();
+  for(const word of ['素白','手套','见过纸页','铜扣']) assert.ok(p.includes(word),p);
+  clean(p);
+  const text='上文<status_current_variables>\n私有变量\n</status_current_variables>\n下文';
+  assert.equal(h.rt.filterPrompt(text),'上文'+p+'\n下文');
+  const extra=[{content:[{text},{text:'<图鉴>\n私有模板\n</图鉴>'},{text:'<记事>\n私有摘要\n</记事>'}]}];
+  h.c.chat[0].mes='花车';
+  // 改正文后不再沿用旧分支。重新确认同一件事，此时仅额外解析按名称找模板。
+  assert.equal(h.generate(),'');
+  await h.commit(batch('two',[template,entry,live]));
+  assert.doesNotMatch(h.generate(),/素白/);
+  h.rt.onExtraRequest(extra,2);
+  clean(extra);assert.match(JSON.stringify(extra),/素白/);
+  const rows=h.browse(),page=rows.find(x=>x.id===entry.key);
+  assert.equal(page.dex.名称,'看不懂的纸页');
+  clean([page.title,page.at(0),page.dex]);
+  h.config.retrieval={maxChars:100};
+  const limited=[{content:text}];
+  h.rt.onExtraRequest(limited,2);
+  clean(limited);assert.doesNotMatch(JSON.stringify(limited),/素白/);
+});
+
+test('旧消息截至时间、分人勘误、历史查询与已打开页面撤销',async()=>{
+  const h=fixture();
+  const a=mat('doc00001','旧报',{kind:'entry',entry:'doc',data:{名称:'旧报',内容:'当时仍在招工'}});
+  await h.commit(batch('one',[a,{...a,id:'second',who:'乙'}],5));
+  const before=h.begin();
+  assert.equal(before.inspect('甲',2).pages.length,0);
+  assert.equal(before.inspect('甲',4).pages[0].asOf,1);
+  assert.equal(before.inspect('丙',5).pages.length,0);
+  assert.throws(()=>before.inspect('甲',6));
+  const correction={...a,id:'next',corrects:a.id,asOf:5,learned:6,recorded:6,data:{名称:'勘误',内容:'招工已结束'}};
+  await h.commit(batch('two',[correction],6));
+  assert.equal(h.api.get(a.key).name,'勘误');
+  const old=h.browse();
+  h.begin().focus('乙',6);
+  assert.equal(h.api.get(a.key).name,'旧报');
+  assert.equal(old[0].title,'');
+  h.begin().focus('甲',5);
+  assert.equal(h.api.get(a.key).name,'旧报');
+  assert.equal(h.writes,2);
+  assert.equal(h.begin().read().discoveries.length,3);
+});
+
+test('相同文字和日期的两个候选切换、删楼、重开、复制分支与旧请求',async()=>{
+  const h=fixture();
+  await h.commit(batch('start',[item]));
+  h.c.chat.push(message(2));
+  const translation=mat('doc00001','已译笔记',{kind:'entry',entry:'doc'});
+  const result=batch('read',[translation,mat('note00001','',{kind:'summary',text:'已译笔记'})]);
+  await h.commit(result);
+  const old=h.begin(), page=h.browse(), saved=copy(h.saved);
+  const prompt=h.generate();
+  assert.match(prompt,/已译笔记/);
+  h.c.chat[1].swipe_id=1;h.rt.onSwiped(1);
+  await assert.rejects(old.commit(batch('stale')),/变化/);
+  assert.equal(page.valid(),false);assert.equal(h.api.get(translation.key),null);
+  const outbound=[{content:prompt}];
+  h.rt.confirmPrompt(outbound);
+  assert.doesNotMatch(JSON.stringify(outbound),/已译笔记/);
+  await h.commit(batch('skip'));
+  h.reopen();
+  assert.equal(h.api.knowledge.visible().pages.length,0);
+  h.c.chat[1].swipe_id=0;h.rt.onSwiped(1);
+  assert.match(h.generate(),/已译笔记/);
+  assert.equal(h.begin().read().batches.length,2);
+  h.c.chatId='fork';[h.c.chat,h.c.chatMetadata]=saved;
+  h.c.chat.pop();h.rt.reload();
+  assert.equal(h.begin().read().batches.length,1);
+  assert.doesNotMatch(h.generate(),/已译笔记/);
+});
+
+test('逐段和跳时复用既成事件，重试、区间交叠、重复后果不重结算',async()=>{
+  async function simulate(step) {
+    const h=fixture();
+    const first={...batch('start',[],1),events:[{id:'order',at:1,data:{units:3}}]};
+    await h.commit(first);
+    for(let from=1;from<31;from+=step) {
+      const to=from+step, id=String(from);
+      h.c.chat.push(message(to));
+      const input={...batch(id,[],to),intervals:[{id,subject:'作坊',from,to}]};
+      if(from<=8 && 8<to) {
+        input.events=[{id:'outage',at:8}];
+        input.consequences=['作坊','仓库'].map(subject=>({id:subject,subject,event:'outage',units:-1}));
+      }
+      await h.commit(input);
+      assert.equal((await h.commit(input)).status,'duplicate');
+    }
+    const {events,consequences}=h.begin().read();
+    assert.equal(h.writes,1+30/step);
+    const proposal={...batch('redo',[],31),events:[{id:'outage',at:8}]};
+    await assert.rejects(h.commit(proposal),/重复/);
+    await assert.rejects(h.commit({...proposal,events:[],intervals:[{id:'duplicate',subject:'作坊',from:1,to:31}]}),/重叠/);
+    await assert.rejects(h.commit({...proposal,events:[],consequences:[{...consequences[0],id:'new'}]}),/一次/);
+    return [events.map(({floor,...r})=>r),consequences.map(({floor,...r})=>r)];
+  }
+  assert.deepEqual(await simulate(1),await simulate(30));
+});
+
+test('预览不写、审核拒绝、保存失败、过期变量、缺少脚本或旧库异常均停止',async()=>{
+  const h=fixture(),session=h.begin(),input=batch('one',[item]);
+  assert.equal(session.preview(input),'ready');
+  assert.equal(h.writes,0);assert.deepEqual(h.c.chatMetadata,{});
+  h.reject='commit';await assert.rejects(session.commit(input),/未采纳/);
+  h.reject=null;h.fail=true;await assert.rejects(session.commit(input),/中断/);
+  assert.deepEqual(h.c.chatMetadata,{});assert.equal(h.c.chat[0].mvk_knowledge,undefined);
+  h.fail=false;
+  const stale=h.begin();
+  h.c.chat[0].variables[0].stat_data.分=5;
+  await assert.rejects(stale.commit(input),/变化/);
+  h.noReview=true;assert.throws(h.begin,/核对脚本/);
+  h.noReview=false;h.broken=true;assert.throws(h.begin,/尚未就绪/);
+  h.broken=false;
+  await assert.rejects(h.commit(batch('early',[item],1)),/时间/);
+  await assert.rejects(h.commit(batch('bad',[{...item,entry:'gone'}])),/引用/);
+  await assert.rejects(h.commit(batch('bad',[{...item,corrects:'other'}])),/更正/);
+  assert.equal(h.writes,0);
+});
+
+test('普通变量、确认模式、重演和手改都不能代替正式提交',async()=>{
+  const h=fixture();
+  for (const stage of ['variables','confirmed','replay']) {
+    h.extensions.mvu_archive_policy.confirmed=stage==='confirmed';
+    if(stage==='replay')h.c.chat.push({...message(2),mes:'新内容'});
+    const vars={stat_data:{数值:2}},before={stat_data:{数值:1}};
+    h.reject=stage;h.rt.onCommandParsed(vars,[],'铜扣');
+    assert.equal(h.rt.onUpdateEnded(vars,before).rejected,true);
+    assert.deepEqual(vars,before);
+    h.reject=null;h.rt.onCommandParsed(vars,[],'铜扣');
+    assert.equal(h.rt.onUpdateEnded(vars,before).reviewed,true);
+    assert.equal(h.reviews.at(-1).stage,stage);
+    assert.equal(h.rt.syncManual(),null);
+    assert.equal(h.rt.committedFloor(),null);
+  }
+  assert.throws(()=>h.rt.beginReplay(0),/卡端/);
+  assert.equal(h.writes,0);
+});
+
+test('同一回复的手改需独立核对，预览和错误版本不能成为正式写入',async()=>{
+  const h=fixture();
+  await h.commit(batch('one',[item]));
+  const manual=h.api.knowledge.begin({mode:'manual'}), change=batch('manual',[owner]);
+  assert.equal(manual.preview(change),'ready');
+  h.reject='manual';
+  await assert.rejects(manual.commit(change),/未采纳/);
+  assert.equal(h.api.get(owner.key),null);
+  h.reject=null;
+  await manual.commit(change);
+  assert.equal(h.reviews.at(-1).stage,'manual');
+  assert.equal(h.api.get(owner.key).name,'裁缝');
+  const before=h.begin();
+  h.config.collections[0].hiddenFields.push('名称');
+  await assert.rejects(before.commit(batch('later')),/变化/);
+  h.extensions.mvk_history.editions=[];
+  const vars={stat_data:{值:2}};
+  h.rt.onCommandParsed(vars,[],'铜扣');
+  assert.equal(h.rt.onUpdateEnded(vars,{stat_data:{值:1}}).rejected,true);
+  assert.equal(vars.stat_data.值,1);
+});
+
+test('不显示只剩隐藏字段的条目、反向编号、缓存来源或拆开的旧提示',async()=>{
+  const h=fixture();
+  await h.commit(batch('hidden',[
+    {...owner,kind:'entry',data:{幕后:'私有名称'}},
+    {...item,refs:[owner.key],data:{名称:'铜扣',归属:owner.key,详情:{[owner.key]:'私有记录'}}}
+  ]));
+  assert.equal(h.api.get(owner.key),null);
+  assert.equal(h.api.knowledge.visible().pages.length,0);
+  assert.equal(h.browse().length,1);
+  clean([h.api.format({...h.api.get(item.key),via:'私有来源'}),h.generate()]);
+  assert.doesNotMatch(h.prompt,/char00001/);
+  const parts=[{content:[{text:'<mvk_view>'},{text:'私有资料'},{text:'</mvk_view>'}]}];
+  h.rt.confirmPrompt(parts);clean(parts);
+  await assert.rejects(h.commit(batch('invalid',[{...other,refs:['char00999']}])),/尚未获知/);
+});
+
+test('删除中间楼层时拒用失去前提的后续结算，变更末楼仍可从前一楼继续',async()=>{
+  const h=fixture();
+  await h.commit(batch('start',[item]));
+  h.c.chat.push(message(2));
+  await h.commit(batch('step',[owner]));
+  h.c.chat.push(message(3));
+  await h.commit(batch('end',[other]));
+  h.c.chat.splice(1,1);h.rt.onDeleted(2);
+  assert.equal(h.generate(),'');
+  assert.throws(h.begin,/待核对/);
+  h.c.chat.pop();h.rt.onDeleted(1);
+  assert.equal(h.begin().read().batches.length,1);
+  assert.equal(h.api.get(item.key).name,'铜扣');
+});
+
+test('追溯只沿本人确认的引用展开，旧模板和旧仓库不能补回隐藏来源',async()=>{
+  const h=fixture();
+  const doc=mat('doc00001','收据',{kind:'entry',entry:'doc'});
+  const event=mat('event00001','',{collection:'事件',refs:[owner.key,doc.key],
+    data:{名称:'收货',参与:[owner.key],凭据:[doc.key,'char00999'],幕后:'私有来源'}});
+  const otherEvent={...event,id:'foreign',key:'event00002',who:'乙',refs:[],data:{名称:'私有事件',参与:[owner.key]}};
+  await h.commit(batch('start',[doc,event,owner,otherEvent]));
+  const result=h.api.trace(owner.key,{events:'事件',fields:['参与'],refs:'凭据',sources:'物件',notes:true});
+  assert.equal(result.status,'hit');
+  assert.deepEqual(result.rows.map(r=>r.name),['收货']);
+  assert.equal(result.sources[0].name,'收据');
+  assert.equal(result.missing,0);
+  clean(result);
+  h.begin().focus('乙',3);
+  assert.equal(h.api.trace(owner.key,{events:'事件',fields:['参与']}).status,'miss');
+});
+
+test('保存期间不给出半成品，换回复后拒绝宣告成功',async()=>{
+  const h=fixture();
+  let finish;
+  h.c.saveChat=()=>new Promise(resolve=>{finish=resolve});
+  const pending=h.commit(batch('start',[item]));
+  assert.equal(h.api.knowledge.visible().status,'unavailable');
+  assert.throws(h.begin,/正在保存/);
+  h.c.chat[0].swipe_id=1;
+  finish();
+  await assert.rejects(pending,/保存期间/);
+  assert.equal(h.api.get(item.key),null);
+  h.c.chat[0].swipe_id=0;
+  assert.equal(h.api.get(item.key).name,'铜扣');
+  h.c.chat[0].mvk_knowledge={};
+  assert.throws(h.begin,/损坏/);
+});
+
+test('选择个人资料的预设不生成整份变量宏，旧预设不变',async()=>{
+  const parseYaml=createRequire(import.meta.url)('yaml').parse;
+  const files=await readPresetFiles('必装',p=>readFileSync(new URL('../'+p,import.meta.url),'utf8'));
+  for (const personal of [true,false]) {
+    const {components}=buildMvuComponents('必装',files,{parseYaml,personal});
+    const current=components.entries.find(e=>e.comment==='[存档插件]当前变量');
+    assert.equal(current.content.includes('{{format_message_variable::stat_data}}'),!personal);
+  }
+});

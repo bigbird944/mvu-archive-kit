@@ -14,6 +14,8 @@
 //     VARIABLE_UPDATE_ENDED(variables, variables_before_update)；variables 是 { stat_data, ... }；commands[i].args[0] 是路径。
 //   - SillyTavern 1.18.0：eventSource.emit 按注册顺序逐个等处理函数做完。
 
+import { createKnowledge } from './knowledge.mjs';
+import { knowledgePrompt, replaceKnowledgeBlocks } from '../core/knowledge-prompt.mjs';
 import {stringHash} from '../core/vector.mjs';
 import {floorTarget, commitGate, policy} from './confirmed.mjs';
 import {same,stateAt} from '../core/history.mjs';
@@ -216,6 +218,31 @@ export function createRuntime(host) {
     }
   };
   const clearPrompt = () => { proposal = delivered = null; if (prompted) { prompted = false; host.setPrompt(''); } };
+  const knowledge = createKnowledge(host, () => {
+    if (knowledge.active()) clearPrompt();
+    host.invalidateView?.();
+  });
+  const scoped = knowledge.active;
+  let proposals = new WeakMap();
+  function scopedPrompt(extra = false, sent) {
+    try {
+      const snap = knowledge.snapshot();
+      const result = knowledgePrompt(snap,host.getMessages(),sent || predictSent(snap.config),extra);
+      last.error = '';
+      return result;
+    } catch (e) {
+      const reason = '当前视角资料暂不可用，未注入资料。'+e.message;
+      if (last.error !== reason) host.notify?.('warning',reason);
+      last.error = reason;
+      return {text:'',recalled:0};
+    }
+  }
+  function filterRequest(messages, extra, n) {
+    const sent = extra && Number.isInteger(n) && n > 0 ? host.getVisibleFloors?.()?.slice(-n) : null;
+    const result = scopedPrompt(extra,sent);
+    replaceKnowledgeBlocks(messages,result.text,extra);
+    return result;
+  }
   const dropPendingDelete = () => {
     if (deleteTimer !== null) clearTimer(deleteTimer);
     deleteTimer = null;
@@ -250,6 +277,14 @@ export function createRuntime(host) {
    * sent = 这次发给模型的楼层号；不给就按聊天里没被隐藏的楼层、再按本插件的隐藏楼层设置推算（拦截器里会按实际的再算一次）
    */
   const buildPrompt = (stat, sent) => {
+    if (scoped()) {
+      clearPrompt();
+      const result = scopedPrompt(false,sent);
+      last.recalled = result.recalled;
+      prompted = !!result.text;
+      host.setPrompt(result.text);
+      return result;
+    }
     const config = host.getConfig();
     if (!config) { clearPrompt(); return { recalled: 0 }; }
     const messages = host.getMessages();
@@ -257,11 +292,11 @@ export function createRuntime(host) {
     const latest = core.buildScanText(messages, 1); // 最后一条消息（通常是用户刚发的）：调旧摘要时，这里面提到的对象先挑
     const off = config.recall.mode === 'off' || config.recall.limit === 0;
     const variables = isObj(stat) ? stat : (host.getStat() || {});
-    const scoped = Object.hasOwn(config,'retrieval');
-    const options = scoped && retrievalOptions(config.retrieval);
+    const limited = Object.hasOwn(config,'retrieval');
+    const options = limited && retrievalOptions(config.retrieval);
     last.retrieval = null;
-    if (scoped) clearPrompt();
-    if (scoped && !options) {
+    if (limited) clearPrompt();
+    if (limited && !options) {
       last.retrieval = {status:'invalid'};
       last.recalled = 0;
       host.log('warn','资料库检索配置无效，本轮未注入资料。');
@@ -629,12 +664,50 @@ export function createRuntime(host) {
   // 只有独立的纯逻辑调用不带聊天上下文，插件入口始终走核对。
   const gate = host.context ? commitGate(host, publish, report, setTimer, clearTimer) : null;
 
+  // 逐人模式使用独立的确认账本。MVU 解析、手改、重演都不能隐式发布资料。
+  function reviewVariables(variables,before) {
+    const job = proposals.get(variables);
+    proposals.delete(variables);
+    const stat = variables?.stat_data;
+    if (!isObj(stat)) return null;
+    try {
+      if (!job?.target?.valid() || !isObj(before?.stat_data)) throw Error('无法确认更新对应的回复');
+      knowledge.review(job.old ? 'replay' : policy(host.context()).confirmed ? 'confirmed' : 'variables',
+        {floor:job.floor,before:before.stat_data,after:stat,commands:job.commands,historical:job.old});
+      if (!job.target.valid()) throw Error('核对期间回复已切换');
+      last.rejected = false;
+      return {reviewed:true};
+    } catch (e) {
+      if (isObj(before?.stat_data)) {
+        const original = structuredClone(before.stat_data);
+        for (const k of Object.keys(stat)) delete stat[k];
+        Object.assign(stat,original);
+      }
+      last.rejected = true;
+      host.reviewFailed?.(e.message,job?.floor ?? host.getFloor());
+      return {rejected:true};
+    }
+  }
   return (api = {
+    knowledge,
+    filterPrompt(prompt) {
+      if (!scoped()) return prompt;
+      const messages = [{content:prompt}];
+      filterRequest(messages,false);
+      return messages[0].content;
+    },
     /**
      * 指令解析完成、还没执行：指令提到了已经存档的对象，就先把它放回变量。
      * text 是 MVU 这次在处理的那段文字，用来认出是哪一层；MVU 在重跑旧楼层时整个跳过。
      */
     onCommandParsed(variables, commands, text) {
+      if (scoped()) {
+        const at = locateFloor(text);
+        if (isObj(variables)) guard('记录更新指令时出错', () => {
+          proposals.set(variables,{...at,target:floorTarget(host.context,at.floor),commands:structuredClone(commands)});
+        });
+        return;
+      }
       gate?.check();
       // 新一轮解析开始时清掉上一轮审核拒绝的标记，避免补写外壳误认旧拒绝。
       last.rejected = false;
@@ -709,6 +782,7 @@ export function createRuntime(host) {
      * 生成前算的那一次看不到这条消息；到这里消息已经在聊天里，变量也是移出以后的样子，提示词还没组装。
      */
     onUpdateEnded(variables, before) {
+      if (scoped()) return reviewVariables(variables,before);
       return guard('核对变量时出错', () => {
         flushDeleted();
         // 前面「指令解析完」认出 MVU 在重跑旧楼层：不存档，只清空投递口。其余情形认出来的都是最后一层，这里照旧取最后一层
@@ -764,6 +838,8 @@ export function createRuntime(host) {
     },
 
     cancelUpdate() {
+      proposals = new WeakMap();
+      knowledge.reset();
       delivered = proposal = null;
       gate?.reset();
       interrupted = new WeakMap();
@@ -776,6 +852,7 @@ export function createRuntime(host) {
     checkUpdate() { return gate?.check(); },
     // 卡端已回读的独立确认楼。不能再跑一次同楼回退，回退会删除已经收过的摘要。
     committedFloor() {
+      if (scoped()) return null;
       if (!gate || processing || !host.getConfig()) return null;
       if (gate.active()) return gate.check();
       const target = floorTarget(host.context);
@@ -799,6 +876,7 @@ export function createRuntime(host) {
      * @returns {Promise<{ written: { key, name, open }[], failed: { open, dropped }[] }>}
      */
     async writeEvents() {
+      if (scoped()) return null;
       const done = { written: [], failed: [] };
       if (eventsBusy || typeof host.generateRaw !== 'function') return done;
       eventsBusy = true;
@@ -870,7 +948,10 @@ export function createRuntime(host) {
       flushDeleted();
       return guard('隐藏楼层时出错', () => {
         const config = host.getConfig();
-        if (!config || !Array.isArray(chat) || type === 'quiet') return null;
+        if (!config || !Array.isArray(chat) || type === 'quiet') {
+          if (scoped()) clearPrompt();
+          return null;
+        }
         const mid = Number.isInteger(upTo) && upTo >= 0;
         if (mid) {
           const keep = chat.filter(m => { const n = floorOf(m); return !(Number.isInteger(n) && n > upTo); });
@@ -895,11 +976,16 @@ export function createRuntime(host) {
      * messages = 这次请求的消息数组（会被修改）；n = 额外模型带的聊天层数。没有 <记事>、n 不对、外壳没给可见楼层时什么都不做。
      */
     confirmPrompt(messages) {
+      if (scoped()) {
+        if (Array.isArray(messages)) filterRequest(messages,false);
+        return;
+      }
       const contents = Array.isArray(messages) ? messages.flatMap(m=>Array.isArray(m.content) ?
         m.content.map(part=>part.text) : [m.content]) : [messages];
       delivered = proposal && contents.some(x=>typeof x==='string' && x.includes(proposal.text)) ? proposal.batch : null;
     },
     onExtraRequest(messages, n) {
+      if (scoped() && Array.isArray(messages)) return filterRequest(messages,true,n);
       return guard('给额外模型重算记事时出错', () => {
         const config = host.getConfig();
         if (!config || !Array.isArray(messages) || !Number.isInteger(n) || n < 1 || typeof host.getVisibleFloors !== 'function') return null;
@@ -942,6 +1028,7 @@ export function createRuntime(host) {
      */
     onDeletedLater(chatLength, wait = DELETE_SETTLE_MS) {
       api.cancelUpdate();
+      if (scoped()) return null;
       pendingDelete = chatLength;
       if (deleteTimer !== null) clearTimer(deleteTimer);
       deleteTimer = setTimer(() => { deleteTimer = null; flushDeleted(); }, wait);
@@ -953,6 +1040,7 @@ export function createRuntime(host) {
     /** 删楼之后：chatLength 是删完以后的楼层数。只删了末尾就丢掉那之后的记录；删了中间的就对齐楼层号并记下哪一段没了 */
     onDeleted(chatLength) {
       api.cancelUpdate();
+      if (scoped()) return null;
       dropPendingDelete();
       return guard('回退存档时出错', () => {
         const config = host.getConfig();
@@ -979,6 +1067,7 @@ export function createRuntime(host) {
     /** 换 swipe：这一层要重来，丢掉这一层及之后的记录 */
     onSwiped(floor) {
       api.cancelUpdate();
+      if (scoped()) return null;
       flushDeleted();
       return guard('回退存档时出错', () => {
         if (!host.getConfig() || !Number.isInteger(floor) || floor < 0) return null;
@@ -1024,7 +1113,7 @@ export function createRuntime(host) {
     /** 向量化（§9.30）：外壳在生成前找回来的结果交进来，接着拼提示词时和关键词命中的一起用；null = 这一轮不用 */
     setSemantic(picks) { semantic = picks && typeof picks === 'object' ? picks : null; },
     /** 向量化要的材料：这段聊天的仓库和配置。自动存档关着（没有配置）时给 null */
-    vectorSource() { return guard('读取存档时出错', () => { const config = host.getConfig(); return config ? { store: getStore(), config } : null; }); },
+    vectorSource() { if (scoped()) return null; return guard('读取存档时出错', () => { const config = host.getConfig(); return config ? { store: getStore(), config } : null; }); },
 
     /** 最近一次干了什么（给控制台显示） */
     status() { return { ...last, staleFloor, aligned }; },
@@ -1034,6 +1123,7 @@ export function createRuntime(host) {
      * 不等到下一次生成才读，这样查看页、控制台一打开看到的就是对齐以后的。自动存档关着时不碰仓库。
      */
     open() {
+      if (scoped()) return null;
       return guard('读取存档时出错', () => {
         const config = host.getConfig();
         if (!config) return null;
@@ -1074,6 +1164,7 @@ export function createRuntime(host) {
      * 外壳在生成前、打开聊天、外部通知时调。MVU 正在处理一轮更新（指令解析完、还没结束）时不比。
      */
     syncManual({swipedFloor} = {}) {
+      if (scoped()) return null;
       if (gate?.active()) return gate.check();
       if (last.commitState === 'unverified') return null;
       return guard('比对补记时出错', () => {
@@ -1106,7 +1197,7 @@ export function createRuntime(host) {
      * 外壳把之后各层的变化叠好、写进最后一层以后调 endReplay：第 N 层补出来的摘要按楼层插进仓库，最后一层和存档不一样的对象记「补写重演」节点。
      * 中途失败调 endReplay() 不带参数，只退出重演模式。
      */
-    beginReplay(floor) { replay = Number.isInteger(floor) ? { floor, touched: [] } : null; },
+    beginReplay(floor) { if (scoped()) throw Error('请由卡端核对重演'); replay = Number.isInteger(floor) ? { floor, touched: [] } : null; },
     // 补写和后续每一层都在副本上按原楼核对。任何一层拒绝，调用方不可写回末楼。
     replayChecked(floor, before, statN, start, steps) {
       if (replay?.floor !== floor) throw Error('补写目标已切换');
@@ -1154,6 +1245,7 @@ export function createRuntime(host) {
      * 这里给改到的对象在那一层记「校正写入」节点，再存仓库。stat = 写进去的 stat_data；floor = 写到哪一层。
      */
     correct({ stat, floor, targets }) {
+      if (scoped()) return null;
       return guard('记校正时出错', () => {
         const config = host.getConfig();
         if (!config || !isObj(stat) || !Number.isInteger(floor) || floor < 0) return null;
@@ -1166,19 +1258,21 @@ export function createRuntime(host) {
     },
 
     /** 这张卡通用的图鉴（给控制台、图鉴页面用；改了以后调 saveCardDex） */
-    cardDex() { return guard('读取图鉴时出错', getCard); },
+    cardDex() { if (scoped()) return null; return guard('读取图鉴时出错', getCard); },
     /** 同名检查（第 22c 条）：资料库「待处理」用的列表 */
     dupes() {
+      if (scoped()) return null;
       return guard('读取待处理时出错', () => { const config = host.getConfig(); return config ? listDupes({ store: getStore(), config, stat: host.getStat() || {} }) : []; }) || [];
     },
     /** 待处理条数（「以后再说」的不算）：悬浮球红点、扩展面板入口用 */
-    dupeCount() { return guard('读取待处理时出错', () => (host.getConfig() ? dupeCount(getStore()) : 0)) || 0; },
+    dupeCount() { if (scoped()) return 0; return guard('读取待处理时出错', () => (host.getConfig() ? dupeCount(getStore()) : 0)) || 0; },
     /**
      * 处理一组待处理（core/dupes.mjs 的 resolveDupe）。要改变量的：用 host.writeLatestStat(floor, stat) 写进最新一层（不新建楼层），
      * 被删的在存档里记「被删除」，改到的记「同名处理」。写变量失败时待处理、忽略都不变。
      * @returns {Promise<{ ok, reason? }>}
      */
     async resolveDupe(args) {
+      if (scoped()) return null;
       const config = host.getConfig();
       if (!config) return { ok: false, reason: '这张卡没开自动存档' };
       const s = getStore();
@@ -1214,23 +1308,33 @@ export function createRuntime(host) {
     /** 读取口（第 22 条）：给 EJS、世界书用的只读接口，每次调用现取此刻的存档、配置、变量 */
     readApi() {
       const read = createReadApi(() => {
+        if (scoped()) return knowledge.snapshot();
         const config = host.getConfig();
         if (!config) return {config:null};
         const store = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
         return store ? { store, config, variables: host.getStat() || {}, card: host.readCardDex?.() || {} } : null;
       }, () => {
+        if (scoped()) return knowledge.snapshot();
         // 初次 getStore 可能执行分支对齐并回写。诊断只看当前聊天的副本。
         const snapshot = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
         return snapshot ? { store: snapshot, config: host.getConfig() } : null;
       });
       function activeSnapshot() {
+        if (scoped()) return knowledge.snapshot();
         const store = host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
         const sigs = host.getChatSigs?.();
         if (!store || (sigs && Object.entries(store.floorSigs||{}).some(([f,s])=>s && sigs[f]!==s))) return null;
         return {store,config:host.getConfig(),variables:host.getStat()||{},card:host.readCardDex?.()||{}};
       }
       // 只给出当前分支可补读的编号，正文仍由 browse 按调用方视角裁剪。
-      return Object.freeze({...read, offstage({collections,floor}={}) {
+      return Object.freeze({...read, knowledge:knowledge.api,
+        format(list,tier) {
+          if (!scoped()) return read.format(list,tier);
+          // 上一视角留下的 via 文案不能由调用方带回。
+          const rows = [list].flat().map(x=>typeof x === 'string' ? x : {key:x?.key,tier:x?.tier});
+          return read.format(rows,tier);
+        },
+        offstage({collections,floor}={}) {
         try {
           if(!Array.isArray(collections)||!Number.isInteger(floor)||floor<0)return {status:'invalid'};
           const snap=activeSnapshot();
@@ -1258,7 +1362,7 @@ export function createRuntime(host) {
         } catch { return {status:'error'}; }
       }});
     },
-    saveCardDex() { return guard('保存图鉴时出错', saveCard); },
+    saveCardDex() { if (scoped()) return null; return guard('保存图鉴时出错', saveCard); },
 
     /**
      * 资料库的图鉴页面改图鉴（§9.28.2b、§9.28.12）：fn(仓库, 配置, 这张卡通用) 在这里面改，改完存仓库；
@@ -1266,6 +1370,7 @@ export function createRuntime(host) {
      * 自动存档关着（没有配置）时只能改「这张卡通用」，仓库给一个空的、不存。返回 fn 的结果；出错返回 null。
      */
     editDex(fn) {
+      if (scoped()) return null;
       return guard('改图鉴时出错', () => {
         const config = host.getConfig();
         const s = config ? getStore() : core.createStore();
@@ -1278,9 +1383,9 @@ export function createRuntime(host) {
     },
 
     /** 记事现在各有多少条（没有记事的卡返回 null） */
-    notes() { flushDeleted(); return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
+    notes() { if (scoped()) return null; flushDeleted(); return guard('读取记事数量时出错', () => { const c = host.getConfig(); return c ? notesStatus(getStore(), c) : null; }); },
 
     /** 这段聊天里删掉过的中间楼层（最近的在后） */
-    gaps() { flushDeleted(); return guard('读取删楼记录时出错', () => (host.getConfig() ? getStore().gaps.map(g => ({ ...g })) : [])) || []; },
+    gaps() { if (scoped()) return []; flushDeleted(); return guard('读取删楼记录时出错', () => (host.getConfig() ? getStore().gaps.map(g => ({ ...g })) : [])) || []; },
   });
 }

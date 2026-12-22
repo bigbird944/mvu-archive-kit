@@ -235,7 +235,7 @@ export async function installPreset(io, { avatar, presetId, withRules = true, up
   }
   const files = await readPresetFiles(presetId, io.readFile, { upFull });
   // 按版块组装的预设（必装起）：作者参数写成 [mvu_kit] 条目，装之前用酒馆的 YAML 解析核对一遍
-  const built = buildMvuComponents(presetId, files, { withRules, summaryMode: pre.needSummaryMode ? summaryMode : '', parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
+  const built = buildMvuComponents(presetId, files, { personal: Object.hasOwn(extensions || {}, 'mvk_history'), withRules, summaryMode: pre.needSummaryMode ? summaryMode : '', parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
 
   // 到这里为止没有改过任何东西。下面开始写。
   let target = avatar;

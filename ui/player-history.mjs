@@ -66,7 +66,7 @@ export function compareSnapshots(old,next,format){
   if(!old||!next)return [];
   return [...new Set([...Object.keys(old),...Object.keys(next)])].filter(k=>!same(old[k],next[k])).map(k=>k+'　'+format(old[k])+' → '+format(next[k]));
 }
-export function mountHistory(root,{model,target,state={}}){
+export function mountHistory(root,{model,target,state={},personal=false}){
   const doc=root.ownerDocument,s=state;
   let rows=model(),closed=false,observer;
   const attached=()=>root.contains(controls)&&root.contains(layout);
@@ -137,7 +137,7 @@ export function mountHistory(root,{model,target,state={}}){
     if(narrow&&cur)list.style.display='none';
     if(!cur)detail.style.display='none';
     const filtered=rows.filter(r=>(s.mode!=='图鉴'||r.dex)&&(!s.table||r.table===s.table)&&(!s.world||s.world===r.world)&&r.floors[0]>=Number(s.from||0)&&[r.title,r.aliases,r.sub].join(' ').includes(s.q||''));
-    if(!filtered.length)list.append(el('p',s.mode==='图鉴'?'暂无匹配的初见图鉴。模板不计入已遇见的对象。':'暂无匹配的已知存档。'));
+    if(!filtered.length)list.append(el('p',s.mode==='图鉴'?(personal?'暂无匹配的本局图鉴。':'暂无匹配的初见图鉴。模板不计入已遇见的对象。'):'暂无匹配的已知存档。'));
     const recent=s.recent||[];
     // 返回时保留原顺序，避免刚查看的末项跳到视口外。
     const pinned=initialRecent;
@@ -174,7 +174,7 @@ export function mountHistory(root,{model,target,state={}}){
     }
     if(s.tab==='图鉴'){
       const dex=cur.dexAt?cur.dexAt(current):current===floors[0]?cur.dex:null;
-      detail.append(el('strong',dex?'初见记录':'本楼尚未建立具名图鉴'));show(dex);return;
+      detail.append(el('strong',personal?(dex?'本局获知的内容':'没有可见的图鉴内容'):(dex?'初见记录':'本楼尚未建立具名图鉴')));show(dex);return;
     }
     if(s.tab==='来源'){
       const refs=sourcesAt(rows,cur,current);

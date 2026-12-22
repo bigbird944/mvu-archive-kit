@@ -36,6 +36,7 @@ import { createConsoleDialog } from './ui/console.mjs';
 import { createFloatBall, normalizeBallPos } from './ui/ball.mjs';
 import { mountStatusPanel } from './ui/status.mjs';
 import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel, cardTitle, currentCardDrift } from './shell/host.mjs';
+import { protectedChat } from './shell/knowledge.mjs';
 import { createRuntime } from './shell/runtime.mjs';
 import { createRepairer } from './shell/repair.mjs';
 import { inspectUpdate, parseTagInput } from './core/repair.mjs';
@@ -64,6 +65,7 @@ import { parseKitEntries, kitEntriesOf } from './core/kitentry.mjs';
 const BASE = new URL('.', import.meta.url);
 const LOG = '[存档插件]';
 const ctx = () => globalThis.SillyTavern.getContext();
+const scopedChat = () => protectedChat(ctx());
 const cleanups = [];
 const instance = Symbol.for('mvu-archive-kit.dispose');
 let disposed = false;
@@ -222,8 +224,8 @@ async function refreshView() {
 const bars = createInlineBars({
   document,
   getChat: () => ctx().chat,
-  getOptions: () => ({ panel: !!(state.cardId && state.panel && state.panel.enabled), archive: !!(state.cardId && state.archive && state.archive.enabled) }),
-  getStat: floor => statAt(ctx().chat, floor),
+  getOptions: () => ({ panel: !scopedChat() && !!(state.cardId && state.panel && state.panel.enabled), archive: !!(state.cardId && state.archive && state.archive.enabled) }),
+  getStat: floor => scopedChat() ? null : statAt(ctx().chat, floor),
   getLayout: () => state.layout || null,
   nameOf: key => archiveNameOf(key),
   openPanel(floor) { openLibrary('panel', { floor }); }, // 看指定那一层的变量；不跟着新消息刷新
@@ -309,10 +311,12 @@ let storeVersion = 0; // 仓库每写一次加 1：名字表按它重算
 let namesCache = null;
 /** 当前聊天能点的名字（存档、图鉴里的名称和别名 → 对象）；这张卡没开自动存档时 null */
 function playerMode() {
+  if (scopedChat()) return true;
   try { return !!(globalThis.__isphSimX?.dashboard?.() || globalThis.__simxPlayer?.active?.()); }
   catch { return true; } // 视角检查失败时不展示完整索引
 }
 function namesView() {
+  if (scopedChat()) return null;
   const cfg = archiveConfig();
   if (!cfg) return null;
   const player=globalThis.__simxPlayer;
@@ -347,6 +351,16 @@ function notifyReview(type,floor){
 
 const runtime = createRuntime({
   context: ctx,
+  disposed: () => disposed,
+  invalidateView() {
+    if (!scopedChat() && !personalPage?.isOpen()) return;
+    queryEpoch++;
+    checkHistories('invalidate');
+    personalPage?.close();
+    libraryPage?.close();
+    if (phoneBox) closePhone();
+    if (!disposed) scheduleRefresh();
+  },
   reviewId(){
     const c=ctx();
     return !c.groupId&&c.characters?.[c.characterId]?.data?.extensions?.mvk_review;
@@ -356,10 +370,10 @@ const runtime = createRuntime({
     const request=chat.slice(0,payload.floor+1).reverse().find(row=>row.is_user)?.mes??'';
     let accepted=false,error='';
     globalThis.dispatchEvent(new CustomEvent('mvk:review-update',{detail:{
-      ...payload,request,accept:ok=>{accepted=ok===true},reject:msg=>{error=String(msg||'核对失败')}
+      ...payload,request,accept:(ok,stage)=>{accepted=ok===true && (!payload.stage || stage===payload.stage)},reject:msg=>{error=String(msg||'核对失败')}
     }}));
     if(error||!accepted)throw Error(error||'卡片核对脚本未就绪');
-    if(!payload.historical)notifyReview('mvk:review-passed',payload.floor);
+    if(!payload.stage && !payload.historical)notifyReview('mvk:review-passed',payload.floor);
   },
   reviewFailed(message,floor){
     toast('warning','本轮变量已回退，未存档。'+message);
@@ -454,6 +468,7 @@ function describeArchiveStatus() {
       (query.omitted.clipped.length ? ` 部分字段省略于 ${query.omitted.clipped.join('、')}。` : '') +
       (query.skipped.length ? ` 预算不足，已省略${query.skipped.join('、')}。` : '');
   if (s.error) return `最近一次出错：${s.error} ${s.commit || ""}`;
+  if (scopedChat()) return '本卡按人物读取，仅收录卡端确认的资料。';
   if (s.commit && (s.floor < 0 || s.commitState !== 'local')) return s.commit;
   // 打开这段聊天时回退掉的那一段（已知问题 11：分支、检查点把仓库连后面楼层的存档一起抄过来）
   const alignNote = s.aligned ? ` 打开这段聊天时，存档记到了第 ${s.aligned.to} 层、聊天只有 ${s.aligned.from} 层（多半是从别的聊天分出来的），已把多出来的第 ${s.aligned.from}–${s.aligned.to} 层回退掉。` : '';
@@ -480,7 +495,7 @@ let repairing = false; // 补写的那次后台请求进行中：拦截器照常
 let repairUpTo = -1; // 补写中间楼层（第 13 条）：那次请求聊天只发到第几层；-1 = 不截
 let repairTimer = 0;
 const repairer = createRepairer({
-  getConfig: archiveConfig,
+  getConfig: () => scopedChat() ? null : archiveConfig(),
   getChat: () => ctx().chat,
   getChatId: () => { const c = ctx(); return String((typeof c.getCurrentChatId === 'function' ? c.getCurrentChatId() : c.chatId) ?? ''); },
   hasMvu: () => { const M = globalThis.Mvu; return !!(M && typeof M.parseMessage === 'function' && typeof M.replaceMvuData === 'function' && typeof M.getMvuData === 'function'); },
@@ -758,7 +773,32 @@ function buildLibrary() {
  * 打开资料库；tab 不给就回到上次看的页签。
  * target：{ floor }（变量面板看指定那一层）、{ archive: 编号 }（存档里打开那个对象）、{ dex: 编号 }（图鉴里打开那个条目）
  */
+let personalPage;
+function personalRows() {
+  const c = ctx(), snap = runtime.knowledge.snapshot();
+  const allow = Object.values(snap.store.objects).flatMap(bag=>Object.keys(bag));
+  return browseHistory(snap.store,{floor:c.chat.length-1,allow,valid:snap.valid,
+    project:(_table,_id,data)=>data,
+    format:value=>typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''),
+  });
+}
+
+function openPersonalPage(tab) {
+  if (!personalPage) {
+    const panel = el('div','mvk-con-pane');
+    personalPage = createConsoleDialog({title:'本局资料',tabs:[{id:'known',label:'当前人物所知',panel}]});
+    personalPage.panel = panel;
+    cleanups.push(()=>{personalPage.close();personalPage.dialog.remove();});
+  }
+  const root = personalPage.panel;
+  root.replaceChildren();
+  personalPage.open();
+  try {
+    showHistory(root,{model:personalRows,personal:true,state:{mode:tab === 'dex' ? '图鉴' : '存档'}});
+  } catch (e) { root.textContent = '当前人物的资料暂不可用。'+e.message; }
+}
 function openLibrary(tab, target) {
+  if (scopedChat()) return openPersonalPage(tab);
   const player=globalThis.__simxPlayer;
   if ((!tab || tab==='archive'||tab==='dex') && playerMode()) {
     try { if (player?.open?.('mvk_library',target?.archive?.id || target?.archive || target?.dex)) return; }
@@ -787,6 +827,7 @@ function openLibrary(tab, target) {
 }
 async function onLibraryTab(id) {
   if (!libraryPage) return;
+  if (scopedChat()) return libraryPage.close();
   lib.panes[id].prepend(lib.whose);
   const name = state.card ? `「${state.card.name || '未命名'}」` : '';
   lib.whose.textContent = !state.card ? '还没有打开聊天。'
@@ -802,13 +843,13 @@ async function onLibraryTab(id) {
     if (libFloor !== null && !(libFloor >= 0 && libFloor < chat.length)) libFloor = null;
     const data = (libFloor === null ? state.stat : statAt(chat, libFloor)) || {};
     const opts = { data, layout: await panelLayout(), nameOf: archiveNameOf };
-    if (!libraryPage || libraryPage.tab() !== 'panel') return;
+    if (scopedChat() || !libraryPage || libraryPage.tab() !== 'panel') return;
     lib.floorLine.hidden = libFloor === null;
     lib.floorText.textContent = libFloor === null ? '' : `这是第 ${libFloor} 层的变量，不跟着新消息刷新。`;
     if (libStatus) libStatus.update(opts); else libStatus = mountStatusPanel(lib.panelMount, opts);
   } else if (id === 'archive' || id === 'backup') {
     const opts = await viewerOpts();
-    if (!libraryPage || libraryPage.tab() !== id) return;
+    if (scopedChat() || !libraryPage || libraryPage.tab() !== id) return;
     lib.panes[id].append(lib.viewerBox);
     if (libViewer) libViewer.update(opts);
     else libViewer = mountViewer(lib.viewerBox, { ...opts, tabs: ['archive', 'backup'], showTabs: false, title: '存档与备份',
@@ -879,6 +920,7 @@ function updateDupeBadge() {
 async function viewerOpts() {
   runtime.flushDeleted();
   await refreshState();
+  if (scopedChat()) throw Error('请从本局资料重新打开');
   const config = settings.effectiveConfig(state.profile) || normalizeConfig({ collections: [] }).config;
   // 图鉴页签：这段聊天的模板在仓库里；卡作者预置的、这张卡通用的一起列出来（只读）
   const card = runtime.cardDex() || {};
@@ -930,7 +972,10 @@ const dexHost = {
   notify: (level, text) => toast(level, text),
   openArchive(key) { openLibrary('archive', { archive: key }); },
   // 5d：调用模型（模板化、校正）。返回模型回复的原文；失败时抛错，页面把错误原样给玩家看
-  askModel: ask => modelCaller.call(ask),
+  askModel: ask => {
+    if (scopedChat()) throw Error('当前卡只允许使用已确认的个人资料');
+    return modelCaller.call(ask);
+  },
   modelLabel: () => modelCaller.describe(),
   /** 校正能不能写进最新一层的变量：要有 MVU、开着自动存档、这个对象在最新一层的变量里。能就返回 { floor }，不能返回 { reason } */
   liveTarget(collection, key) {
@@ -983,7 +1028,7 @@ function getPathOf(root, path) {
 async function renderDexPage() {
   runtime.flushDeleted();
   await refreshState();
-  if (!libraryPage || libraryPage.tab() !== 'dex') return;
+  if (scopedChat() || !libraryPage || libraryPage.tab() !== 'dex') return;
   if (dexPage) dexPage.update(); else dexPage = mountDexPage(lib.dexMount, dexHost);
   if (lib.pendingDex) { dexPage.open(lib.pendingDex); lib.pendingDex = null; }
 }
@@ -1264,7 +1309,10 @@ function buildPage() {
   // 5e：原生 MVU 卡的适配（适配配置、核心记事三选一），只在选中的是原生卡时出现（ui/native.mjs）
   ui.native = createNativeBlock({
     el, button, help, toast, confirm: lines => confirmBox(lines),
-    askModel: a => modelCaller.call(a), modelLabel: () => modelCaller.describe(),
+    askModel: a => {
+      if (scopedChat() || view.card?.data?.extensions?.mvk_history) throw Error('当前卡不自动发送原始资料');
+      return modelCaller.call(a);
+    }, modelLabel: () => modelCaller.describe(),
     // ③智能助手改结构（第 14 条）
     readNotesBlock: async () => extractNotesBlock(await io.readFile('预设/版块/核心/结构.js')),
     installRework: async a => { let ok = false; await guarded(async () => { ok = await doNativeRework(a); return ok; }); return ok; },
@@ -1750,7 +1798,7 @@ function renderConsole() {
   // 字段分层：这张卡开着自动存档、有集合时才出现
   ui.fields.render(!global && v.cardId && cfg && Array.isArray(cfg.collections) && cfg.collections.length ? {
     cardId: v.cardId, config: cfg, current: v.current,
-    stat: v.current ? state.stat : null, store: v.current ? readStore(ctx().chatMetadata) : null,
+    stat: v.current && !scopedChat() ? state.stat : null, store: v.current && !scopedChat() ? readStore(ctx().chatMetadata) : null,
     layers: v.profile && v.profile.fieldLayers ? v.profile.fieldLayers : null,
   } : null);
 
@@ -1761,7 +1809,7 @@ function renderConsole() {
   renderUp(v, up);
   ui.native.render({
     cardId: v.cardId, card: v.card, native: !!(v.cardId && bare && bare.hasMvu && !ours && !(up && up.isUp)), current: v.current,
-    stat: v.current ? state.stat : null, config: v.profile ? settings.effectiveConfig(v.profile) : null,
+    stat: v.current && !scopedChat() ? state.stat : null, config: v.profile ? settings.effectiveConfig(v.profile) : null,
     entries: v.card && v.card.data && v.card.data.character_book && Array.isArray(v.card.data.character_book.entries) ? v.card.data.character_book.entries : [],
   });
   const canInstall = !!v.cardId && !!bare && !bare.hasMvu && !busy;
@@ -2063,6 +2111,7 @@ function pickFile() {
   });
 }
 function recoveryContext() {
+  if (scopedChat()) throw Error('本卡的资料随回复保存，请使用完整聊天副本。');
   const c = ctx(), config = archiveConfig();
   if (!config || !c.chatMetadata || !c.getCurrentChatId?.()) throw Error('请先打开已配置资料库的单人聊天。');
   return {store:readStore(c.chatMetadata,{strict:true}), config, avatar:c.characters[c.characterId].avatar,
@@ -2460,7 +2509,7 @@ function phoneAppDef() {
         body.setAttribute('data-simx-scroll','');
         body.style.cssText='min-height:0;flex:1;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain';
         box.replaceChildren(bar,body);
-        try { phoneHistory = showHistory(body,{model:()=>player.archiveModel(),state:{}}); }
+        try { phoneHistory = showHistory(body,scopedChat() ? {model:personalRows,personal:true,state:{}} : {model:()=>player.archiveModel(),state:{}}); }
         catch { body.textContent='当前存档尚未同步，请回到主屏重新打开。'; }
         return;
       }
@@ -2609,7 +2658,9 @@ function start() {
     if (!target) throw Error('楼层尚未就绪');
     const epoch = queryEpoch, check = options.valid;
     let expired = false;
-    return browseHistory(readStore(c.chatMetadata, {strict:true}), {...options,valid:()=>{
+    const snap = scopedChat() ? runtime.knowledge.snapshot() : null;
+    return browseHistory(snap ? snap.store : readStore(c.chatMetadata, {strict:true}), {...options,valid:()=>{
+      if (snap && !snap.valid()) expired = true;
       expired ||= disposed || epoch !== queryEpoch || !target.valid() || !archiveConfig() || !!(check && !check());
       return !expired;
     }});
@@ -2633,12 +2684,12 @@ function start() {
     scheduleVectorSync(1500); clearTimeout(repairTimer); repairer.reset();
   });
   on(MVU_COMMAND_PARSED, (variables, commands, text) => {
-    if (quietParse || policy(ctx()).confirmed===true) return;
+    if (quietParse || (!scopedChat() && policy(ctx()).confirmed===true)) return;
     runtime.onCommandParsed(variables, commands, text);
   });
   on(MVU_UPDATE_ENDED, (variables, before) => {
     if (quietParse) return; // 插件自己让 MVU 执行校正指令（预览）：不存档
-    if (policy(ctx()).confirmed===true) {
+    if (!scopedChat() && policy(ctx()).confirmed===true) {
       if (archiveConfig()) snapshots.wait(variables?.stat_data);
       return;
     }
@@ -2671,13 +2722,17 @@ function start() {
   });
   // 额外模型那次请求：<记事> 按它实际带的最近几层重算（已知问题 6）。MVU 在额外模型分析期间会把酒馆全局变量 extra_analysis 设成 true
   on(t.CHAT_COMPLETION_PROMPT_READY, data => {
-    if (!data || data.dryRun || !Array.isArray(data.chat)) return;
+    if (!data || (data.dryRun && !scopedChat()) || !Array.isArray(data.chat)) return;
     const n = isExtraAnalysis() && extraModelHistory();
+    if (scopedChat() && isExtraAnalysis()) return runtime.onExtraRequest(data.chat, n);
     if (n) runtime.onExtraRequest(data.chat, n);
     runtime.confirmPrompt(data.chat);
   });
   on(t.GENERATE_AFTER_DATA, (data,dryRun) => {
-    if (!dryRun && typeof data?.prompt==='string') runtime.confirmPrompt(data.prompt);
+    if ((!dryRun || scopedChat()) && typeof data?.prompt==='string') {
+      if (scopedChat()) data.prompt = runtime.filterPrompt(data.prompt);
+      else runtime.confirmPrompt(data.prompt);
+    }
   });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.USER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
   refreshAll();

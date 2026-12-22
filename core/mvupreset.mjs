@@ -403,7 +403,7 @@ export function runtimeScriptContent() {
  * @param parseYaml YAML 解析函数，有就先解析作者参数核对一遍（写错了不装）
  * @returns {{ components: { scripts, regexes, entries }, adapterConfig: object|null, authorEntries: boolean, panelLayout: object|null, notes: string[], hasRules: boolean }}
  */
-export function buildMvuComponents(presetId, files, { withRules = true, parseYaml = null, summaryMode = '' } = {}) {
+export function buildMvuComponents(presetId, files, { personal = false, withRules = true, parseYaml = null, summaryMode = '' } = {}) {
   const preset = MVU_PRESETS[presetId];
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   if (preset.pending) throw new Error(`预设「${presetId}」暂时不能装：${preset.pending}`);
@@ -427,10 +427,14 @@ export function buildMvuComponents(presetId, files, { withRules = true, parseYam
   if (!outputFormat.includes('<UpdateVariable>')) throw new Error(`预设「${presetId}」的变量输出格式里没有 <UpdateVariable>`);
 
   const panelLayout = parts.panel;
+  // 随卡史料模式由扩展按当前视角注入。即使缺插件也不能展开整份楼层变量。
+  const variableList = personal
+    ? '当前资料只表示本人获知的内容。注意消息截至时间，保留传闻和更正的区别。资料不足时保留未知。'
+    : `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}${init.手机补充 ? '\n' + PHONE_CONTEXT : ''}`;
 
   const entries = [
     bookEntry({ comment: '[InitVar][存档插件]初始变量', content: JSON.stringify(init, null, 2), depth: 0, order: 9999, enabled: false }),
-    bookEntry({ comment: '[存档插件]当前变量', content: `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}${init.手机补充 ? '\n' + PHONE_CONTEXT : ''}`, depth: 2, order: 9996 }),
+    bookEntry({ comment: '[存档插件]当前变量', content: variableList, depth: 2, order: 9996 }),
     ...parts.rules.map((r, i) => bookEntry({ comment: sectionRulesName(r.id), content: fillRecord(r.text), depth: 1, order: 9980 + i })),
     bookEntry({ comment: '[mvu_update][存档插件]变量输出格式', content: outputFormat, depth: 0, order: 9998 }),
     // 作者参数：关着、不发给模型，插件自己读（§9.29）
