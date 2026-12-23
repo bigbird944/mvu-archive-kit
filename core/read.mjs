@@ -51,19 +51,24 @@ const templatesOf = ctx => {
  * @returns {{ collection, key, name, aliases, source: 'variables'|'archive'|'dex', floor: number|null, data } | null}
  *   data 是原始内容（没去 `$` 字段、没按档位取），只给内部用；对外用 view()
  */
-export function resolve(ctx, id) {
+export function resolve(ctx, id, collection = null) {
   if (typeof id !== 'string' || !id) return null;
-  if (ctx.cache.has(id)) return ctx.cache.get(id);
-  if (id === PLAYER_ID && ctx.vars.主角?.编号 === id) {
+  // 旧调用可能显式传入 undefined。它和不指定集合相同，不能变成“查一个叫 undefined 的集合”。
+  if (collection === undefined) collection = null;
+  // 同名的原生对象可以分属不同集合。没有集合的旧调用仍按原来的顺序查找。
+  const cacheKey = JSON.stringify([collection, id]);
+  if (ctx.cache.has(cacheKey)) return ctx.cache.get(cacheKey);
+  if (id === PLAYER_ID && ctx.vars.主角?.编号 === id && (collection === null || collection === '主角')) {
     const player = presetPlayer(ctx.vars, ctx.config, ctx.store);
     if (!player) return null;
     const hero = { collection: '主角', key: id, name: player.名称 || '主角',
       aliases: [...new Set(['主角', ...textsOf(player.公开名号)])], source: 'variables', floor: null, data: clone(player) };
-    ctx.cache.set(id, hero);
+    ctx.cache.set(cacheKey, hero);
     return hero;
   }
   let found = null;
   for (const col of ctx.config.collections) {
+    if (collection !== null && col.id !== collection) continue;
     if (col.inbox) continue; // 总结、大总结这类投递口不算对象
     const items = getPath(ctx.vars, col.path);
     const entry = ctx.store.objects && ctx.store.objects[col.id] && ctx.store.objects[col.id][id];
@@ -77,11 +82,16 @@ export function resolve(ctx, id) {
     }
     if (snap) { found = { collection: col.id, key: id, ...namesOf(col, snap.data, entry, id), source: 'archive', floor: snap.floor, data: clone(snap.data) }; break; }
   }
-  if (!found) {
+  if (!found && collection === null) {
     const t = templatesOf(ctx)[id];
     if (isObj(t)) found = { collection: typeof t.collection === 'string' ? t.collection : '', key: id, name: (typeof t.name === 'string' && t.name) || id, aliases: textsOf(t.keywords), source: 'dex', floor: null, data: clone(t.data || {}) };
   }
-  ctx.cache.set(id, found);
+  if (found && found.source !== 'dex') {
+    const exact = JSON.stringify([found.collection, id]);
+    found = ctx.cache.get(exact) || found;
+    ctx.cache.set(exact, found);
+  }
+  ctx.cache.set(cacheKey, found);
   return found;
 }
 
@@ -99,7 +109,7 @@ function allObjects(ctx) {
     const items = getPath(ctx.vars, col.path);
     if (isObj(items)) Object.keys(items).forEach(k => keys.add(k));
     Object.keys((ctx.store.objects && ctx.store.objects[col.id]) || {}).forEach(k => keys.add(k));
-    for (const k of keys) { const o = resolve(ctx, k); if (o && o.collection === col.id) out.push(o); }
+    for (const k of keys) { const o = resolve(ctx, k, col.id); if (o) out.push(o); }
   }
   ctx.all = out;
   return out;
@@ -138,8 +148,9 @@ export function childrenOf(ctx, o) {
   const resolved = new Map();
   return allObjects(ctx).filter(c => c.key !== o.key && isObj(c.data) && textsOf(c.data[ownerFieldOf(ctx, c)]).some(v => {
     if (!candidates.has(v)) return false;
-    if (!resolved.has(v)) resolved.set(v, refTo(ctx, v)?.key);
-    return resolved.get(v) === o.key;
+    if (!resolved.has(v)) resolved.set(v, refTo(ctx, v));
+    const parent = resolved.get(v);
+    return parent?.key === o.key && parent.collection === o.collection;
   }));
 }
 
@@ -220,7 +231,7 @@ export function formatList(ctx, list, tier) {
   const arr = Array.isArray(list) ? list : [list];
   return arr.map(x => {
     const key = typeof x === 'string' ? x : x && x.key;
-    const o = resolve(ctx, key); // view() 给的内容已经按档位取过了，回去拿原始的
+    const o = resolve(ctx, key, x?.source === 'dex' ? null : x?.collection); // view() 给的内容已经按档位取过了，回去拿原始的
     if (!o) return '';
     return formatObjectLine({ ...o, tier: tierOf(tier || (x && x.tier)), via: (x && x.via) || '' }, colOf(ctx, o.collection));
   }).filter(Boolean).join('\n');
@@ -243,17 +254,18 @@ export function buildRecall({ store, config, variables, card = null, text, lates
   const ctx = readContext({ store, config, variables, card });
   const allowed = o => !!o && (!filter || filter(view(ctx,o,'full')));
   let hits = scanTriggers({ store: ctx.store, config, variables: ctx.vars, text, all: true }).filter(h => h.kind === 'archive');
-  if (filter) hits = hits.filter(h => allowed(resolve(ctx,h.key)));
+  const lookup = h => resolve(ctx, h.key, h.collection);
+  if (filter) hits = hits.filter(h => allowed(lookup(h)));
   if (latest) {
     const inLatest = makeMatcher(latest, config);
     hits = [...hits.filter(h => inLatest(h.matched)), ...hits.filter(h => !inLatest(h.matched))];
   }
   // 向量化找回来的：此刻不在变量里、关键词没点到名的存档对象
-  const named = new Set(hits.map(h => h.key));
-  const semObjs = (Array.isArray(semantic) ? semantic : []).filter(x => x && !named.has(x.key))
-    .map(x => resolve(ctx, x.key)).filter(o => allowed(o) && o.source === 'archive');
+  const named = new Set(hits.map(lookup));
+  const semObjs = (Array.isArray(semantic) ? semantic : []).filter(Boolean)
+    .map(lookup).filter(o => !named.has(o) && allowed(o) && o.source === 'archive');
   if (rc.mode === 'index') { // 只给名称和编号：只列点了名的，按旧的条数；向量化的接着补
-    out.items = hits.slice(0, rc.limit).map(h => resolve(ctx, h.key)).filter(Boolean).map(o => ({ ...o, tier: 'anchor', layer: 1 }));
+    out.items = hits.slice(0, rc.limit).map(lookup).filter(Boolean).map(o => ({ ...o, tier: 'anchor', layer: 1 }));
     for (const o of semObjs) {
       if (out.items.length >= rc.limit) break;
       out.items.push({ ...o, tier: 'anchor', layer: 1, via: '', semantic: true });
@@ -265,8 +277,8 @@ export function buildRecall({ store, config, variables, card = null, text, lates
   const cap = { full: rc.full, brief: rc.brief, anchor: rc.anchor };
   const tierAt = layer => (layer <= rc.depthFull ? 'full' : layer <= rc.depthFull + rc.depthBrief ? 'brief' : 'anchor');
   const seen = new Set();
-  let layer = hits.map(h => resolve(ctx, h.key)).filter(o => o && o.source === 'archive').map(o => ({ o, via: '' }));
-  layer.forEach(x => seen.add(x.o.key));
+  let layer = hits.map(lookup).filter(o => o && o.source === 'archive').map(o => ({ o, via: '' }));
+  layer.forEach(x => seen.add(x.o));
   for (let n = 1; layer.length && n <= SPREAD_MAX; n++) {
     const t = tierAt(n);
     const next = [];
@@ -275,8 +287,8 @@ export function buildRecall({ store, config, variables, card = null, text, lates
       if (out.items.filter(it => it.tier === t).length < cap[t]) out.items.push({ ...o, tier: t, layer: n, via });
       else out.omitted[t]++;
       for (const r of relatedOf(ctx, o)) {
-        if (seen.has(r.key)) continue;
-        seen.add(r.key); // 已经在变量里的、图鉴模板：记下不再看，但不放、不往外走
+        if (seen.has(r)) continue;
+        seen.add(r); // 已经在变量里的、图鉴模板：记下不再看，但不放、不往外走
         if (r.source === 'archive' && allowed(r)) next.push({ o: r, via: o.name });
       }
     }
@@ -284,8 +296,8 @@ export function buildRecall({ store, config, variables, card = null, text, lates
   }
   // 向量化的补在最后：用简要一档的剩余名额，不往外走关联
   for (const o of semObjs) {
-    if (seen.has(o.key)) continue;
-    seen.add(o.key);
+    if (seen.has(o)) continue;
+    seen.add(o);
     out.total++;
     if (out.items.filter(it => it.tier === 'brief').length < cap.brief) { out.items.push({ ...o, tier: 'brief', layer: 1, via: '', semantic: true }); out.semantic++; }
     else out.omitted.brief++;
@@ -308,7 +320,10 @@ export function createReadApi(getContext, getSnapshotContext = getContext) {
         if (!input) return {status:'not-ready'};
         if (!input.config) return {status:'unconfigured'};
         const c = readContext(input);
-        const candidates = o.ids ? [...new Set(o.ids)].map(id => resolve(c,id)).filter(r => r && r.source !== 'dex') : allObjects(c);
+        const candidates = o.ids ? [...new Set(o.ids)].flatMap(id => {
+          if (id === PLAYER_ID && c.vars.主角?.编号 === id) return [resolve(c,id)].filter(Boolean);
+          return c.config.collections.filter(col => !col.inbox).map(col => resolve(c,id,col.id)).filter(Boolean);
+        }) : allObjects(c);
         const rows = candidates.filter(row => o.matches(view(c,row,'full'))).map(row => view(c,row,o.tier));
         return pageRows(rows,o);
       } catch { return {status:'error'}; }

@@ -1381,9 +1381,16 @@ export function formatObjectLine(it, col) {
 export function formatRecall(items, config) {
   if (config.recall.mode === 'off') return '';
   const list = Array.isArray(items) ? items : (items && Array.isArray(items.items) ? items.items : []);
-  if (config.recall.mode === 'index') return formatIndex(list.map(it => ({ ...it, kind: 'archive' })));
   const cols = new Map(config.collections.map(c => [c.id, c]));
-  const lines = list.map(it => formatObjectLine({ source: 'archive', ...it }, cols.get(it.collection)));
+  // 名字作键时，不同集合中可能有同名对象。提示词区分来源，键本身保持原样。
+  const lines = list.map(it => {
+    const col = cols.get(it.collection);
+    const prefix = col?.matchKey && !col.uid ? '【' + col.path + '】' : '';
+    return prefix + (config.recall.mode === 'index'
+      ? formatIndex([{ ...it, kind: 'archive' }])
+      : formatObjectLine({ source: 'archive', ...it }, col));
+  });
+  if (config.recall.mode === 'index') return lines.join('\n');
   const om = !Array.isArray(items) && items && isObj(items.omitted) ? items.omitted : {};
   const label = { full: '完整资料', brief: '简要资料', anchor: '名称' };
   for (const t of ['full', 'brief', 'anchor']) {
