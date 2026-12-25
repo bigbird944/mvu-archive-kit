@@ -43,7 +43,7 @@ function load(c,config,meta = c.chatMetadata?.[key]) {
       throw Error('前面的楼层或候选已变化，后续记录待核对');
     receipts = has(all,parent) ? all[parent] : [];
     for (const b of receipts) {
-      if (!sig || !appendBatch(ledger,b,floor,config,entries)) throw Error('候选记录无法核对');
+      if (!sig || !appendBatch(ledger,b,floor,config,entries,{replay:true})) throw Error('候选记录无法核对');
     }
     path = hash([parent,receipts]);
   }

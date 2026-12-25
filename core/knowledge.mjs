@@ -6,8 +6,8 @@ import { stringHash } from './vector.mjs';
 const object = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const id = s => typeof s === 'string' && !!s.trim() && !(s in Object.prototype);
 const time = Number.isSafeInteger;
-const kinds = ['variable','archive','summary','template','entry'];
-const lists = ['intervals','events','consequences','discoveries'];
+const kinds = ['variable','archive','summary','template','entry','sharedTemplate'];
+const lists = ['intervals','events','consequences','sharedTemplates','discoveries'];
 function requireThat(ok, reason = '记录格式或编号不符') {
   if (!ok) throw Error(reason);
 }
@@ -46,8 +46,22 @@ export function emptyLedger() {
   return {batches:[],intervals:[],events:[],consequences:[],discoveries:[]};
 }
 
+// 发布前拒收内部字段，防止连同原批次保存后，放宽隐藏设置又露出来。
+function hasInternalField(value) {
+  return value !== null && typeof value === 'object' &&
+    Object.entries(value).some(([k,v]) => k.startsWith('_') || hasInternalField(v));
+}
+
+function sharedDefinition(ledger, row) {
+  const definition = ledger.sharedTemplates?.find(t => t.id === row.key);
+  requireThat(definition && definition.publishedAt <= row.learned, '获知时尚未发布此版共享模板');
+  requireThat(row.collection === definition.collection && !Object.hasOwn(row,'data'),
+    '共享模板须沿用发布集合，个人记录不能附带正文');
+  return definition;
+}
+
 // 在临时账本上重放。整批校验通过后才允许外壳保存，重复批次不再生效。
-export function appendBatch(ledger, batch, floor, config, entries) {
+export function appendBatch(ledger, batch, floor, config, entries, {replay = false} = {}) {
   checkData(batch);
   requireThat(object(batch) && id(batch.id) && id(batch.observer) && time(batch.time) &&
     Object.keys(batch).every(k => ['id','observer','time',...lists].includes(k)));
@@ -60,9 +74,24 @@ export function appendBatch(ledger, batch, floor, config, entries) {
   for (const name of lists) {
     if (!Object.hasOwn(batch,name)) continue;
     requireThat(Array.isArray(batch[name]));
+    if (name === 'sharedTemplates') ledger.sharedTemplates ??= [];
     for (const row of batch[name]) {
       requireThat(object(row) && id(row.id) && !ledger[name].some(x => x.id === row.id), '记录编号无效或重复');
-      if (name === 'intervals') {
+      if (name === 'sharedTemplates') {
+        // 一版一号，批次时间就是发布时间。只接受独立的公开正文，不取发布者资料。
+        const col = config.collections.find(c => c.id === row.collection);
+        requireThat(col && !col.inbox && UID_LIKE.test(row.id) && id(row.publisher) && object(row.data) &&
+          Object.keys(row).every(k => ['id','publisher','collection','data'].includes(k)), '共享模板发布格式不符');
+        // 重开时按现有配置重新裁剪，收紧隐藏范围不会使整个旧档失效。
+        if (!replay) {
+          requireThat(!hasInternalField(row.data) && same(stripHidden(col,row.data),row.data),
+            '共享模板不能发布隐藏或内部字段');
+          requireThat(typeof row.data[col.nameField] === 'string' && row.data[col.nameField].trim(),
+            '共享模板必须有公开名称');
+        }
+        ledger.sharedTemplates.push({...row,publishedAt:batch.time,floor});
+        continue;
+      } else if (name === 'intervals') {
         requireThat(id(row.subject) && time(row.from) && time(row.to) && row.from < row.to && row.to <= batch.time);
         requireThat(!ledger.intervals.some(x => x.subject === row.subject && x.from < row.to && row.from < x.to),
           '同一对象的处理区间重叠');
@@ -81,6 +110,8 @@ export function appendBatch(ledger, batch, floor, config, entries) {
         requireThat(row.refs === undefined || Array.isArray(row.refs) && row.refs.every(id));
         if (row.kind === 'summary') {
           requireThat(typeof row.text === 'string');
+        } else if (row.kind === 'sharedTemplate') {
+          sharedDefinition(ledger,row);
         } else {
           const col = config.collections.find(c => c.id === row.collection);
           requireThat(col && id(col.id) && object(row.data) && UID_LIKE.test(row.key) &&
@@ -149,7 +180,15 @@ export function projectKnowledge(config, ledger, who, at) {
   for (const row of ledger.discoveries) {
     if (row.who === who && row.learned <= at && row.recorded <= at && row.asOf <= at) rows.set(row.key,row);
   }
-  const visible = new Set([...rows.values()].filter(r => r.kind !== 'summary').map(r => r.key));
+  // 仅对本人此时有效的授权展开公开正文，沿用本人 refs 和模板的全部裁剪规则。
+  const visible = new Set();
+  for (const [key,row] of rows) {
+    if (row.kind === 'summary') continue;
+    visible.add(key);
+    if (row.kind === 'sharedTemplate') {
+      rows.set(key,{...row,kind:'template',data:sharedDefinition(ledger,row).data});
+    }
+  }
   // 一条资料若裁完后没有任何内容，它也不能在别人的字段里留下编号或空标题。
   const materials = new Map();
   let changed;

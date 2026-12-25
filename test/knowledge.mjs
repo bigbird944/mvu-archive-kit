@@ -377,3 +377,169 @@ test('选择个人资料的预设不生成整份变量宏，旧预设不变',asy
     assert.equal(current.content.includes('{{format_message_variable::stat_data}}'),!personal);
   }
 });
+
+const skill={id:'dex00001',collection:'物件',publisher:'甲',data:{名称:'短剑术',招式:'横斩'}};
+const recipe={id:'dex00002',collection:'物件',publisher:'甲',data:{名称:'铜扣配方',工序:'锤平'}};
+const learn=(key,who,t)=>({id:[key,who,t].join('-'),who,key,source:'当面传授',collection:'物件',
+  kind:'sharedTemplate',asOf:t,learned:t,recorded:t});
+const publish=(id,time,sharedTemplates,rows=[])=>({...batch(id,rows,time),sharedTemplates});
+
+test('自创技能只存一次，乙须本人获知，变量引用与模板可同批提交',async()=>{
+  const h=fixture(), api=h.api;
+  const personal=mat('item00010','铜扣',{kind:'variable',who:'乙',learned:5,recorded:5,
+    refs:[skill.id],data:{名称:'铜扣',常见:skill.id,熟练度:0}});
+  await h.commit(publish('create',3,[skill],[learn(skill.id,'甲',3),
+    mat('item00011','甲的笔记',{kind:'variable',data:{名称:'甲的笔记',心得:'私有练习记录'}})]));
+  assert.equal(api.get(skill.id).source,'dex');
+  assert.deepEqual(api.get(skill.id).data,skill.data);
+  assert.throws(()=>h.begin().preview(batch('only-ref',[personal],5)),/尚未获知/);
+  assert.equal(h.writes,1);
+  const teach={...batch('teach',[personal,{...learn(skill.id,'乙',4),recorded:5}],5),observer:'乙'};
+  const tx=h.begin();
+  assert.equal(tx.preview(teach),'ready');
+  assert.equal(h.writes,1);
+  await tx.commit(teach);
+  const state=h.begin().read();
+  assert.equal(state.sharedTemplates.length,1);
+  assert.equal(JSON.stringify(h.saved).split('横斩').length-1,1);
+  assert.ok(state.discoveries.filter(d=>d.kind==='sharedTemplate').every(d=>!Object.hasOwn(d,'data')));
+  assert.deepEqual(api.get(skill.id).data,skill.data);
+  assert.deepEqual(api.knowledge.visible().variables.物件[personal.key],personal.data);
+  assert.equal(api.get('item00011'),null);
+  assert.equal(api.find('短剑术')[0].key,skill.id);
+  const prompt=h.generate();
+  assert.match(prompt,/横斩/);
+  clean([prompt,api.get(skill.id),api.format(skill.id),api.knowledge.visible()]);
+  for (const [who,t] of [['甲',2],['乙',3],['乙',4],['丙',5]]) {
+    h.begin().focus(who,t);
+    assert.equal(api.get(skill.id),null);
+    assert.deepEqual(api.find('短剑术'),[]);
+    assert.doesNotMatch(h.rt.filterPrompt(prompt,{extra:true}),/短剑术|横斩|dex00001|熟练度/);
+  }
+  h.begin().focus('甲',5);
+  assert.deepEqual(api.get(skill.id).data,skill.data);
+  assert.equal(api.get(personal.key),null);
+});
+
+test('一版一号，同名修订不覆盖旧版，重复批次不写，改号重发同一版被拒绝',async()=>{
+  const h=fixture(), v2={...skill,id:'dex00003',data:{名称:'短剑术',招式:'回斩'}};
+  const first=publish('first',3,[skill],[learn(skill.id,'甲',3),learn(skill.id,'乙',3)]);
+  await h.commit(first);
+  assert.equal(h.begin().preview(copy(first)),'duplicate');
+  assert.equal((await h.commit(copy(first))).status,'duplicate');
+  await assert.rejects(h.commit({...first,sharedTemplates:[v2]}),/批次编号/);
+  await assert.rejects(h.commit(publish('redefine',4,[{...skill,data:v2.data}])),/重复/);
+  assert.equal(h.writes,1);
+  await h.commit(publish('revise',5,[v2]));
+  assert.equal(h.api.get(v2.id),null);
+  assert.equal(h.api.get(skill.id).data.招式,'横斩');
+  await assert.rejects(h.commit(batch('too-early',[learn(v2.id,'甲',4)],5)),/尚未发布/);
+  await h.commit(batch('adopt',[learn(v2.id,'甲',6)],6));
+  h.reopen();
+  assert.deepEqual(h.api.find('短剑术').map(r=>r.key),[skill.id,v2.id]);
+  assert.equal(h.begin().inspect('甲',5).store.dex[v2.id],undefined);
+  assert.equal(h.begin().inspect('乙',6).store.dex[v2.id],undefined);
+  h.api.get(skill.id).data.招式='改副本';
+  h.begin().read().sharedTemplates[0].data.招式='改账本副本';
+  assert.equal(h.api.get(skill.id).data.招式,'横斩');
+  assert.equal(h.api.get(v2.id).data.招式,'回斩');
+});
+
+test('配方公开内容逐人裁剪，未授权、隐藏和未知材料不留关联',async()=>{
+  const h=fixture();
+  const data={...recipe.data,归属:owner.key,材料:[owner.key,other.key,'char00999'],
+    注释:{[owner.key]:'甲可见',[other.key]:'私有批注'},常见:'私有模板'};
+  const a=learn(recipe.id,'甲',3), b=learn(recipe.id,'乙',3);
+  const hidden={...other,data:{幕后:'私有材料'}};
+  await h.commit(publish('make',3,[{...recipe,data}],[owner,hidden,
+    {...a,refs:[owner.key,other.key]},b,{...owner,id:'second',who:'乙'}]));
+  assert.deepEqual(h.api.get(recipe.id).data,{...recipe.data,归属:owner.key,材料:[owner.key],注释:{[owner.key]:'甲可见'}});
+  h.begin().focus('乙',3);
+  assert.deepEqual(h.api.get(recipe.id).data,recipe.data);
+  assert.equal(h.api.chain(recipe.id).length,1);
+  const link={...learn(recipe.id,'乙',4),refs:[other.key]};
+  await assert.rejects(h.commit(batch('missing',[link],4)),/尚未获知/);
+  await h.commit({...batch('known',[{...link,refs:[owner.key]}],4),observer:'乙'});
+  assert.equal(h.api.get(recipe.id).data.归属,owner.key);
+  h.config.collections.find(c=>c.id==='物件').hiddenFields.push('工序');
+  h.reopen();
+  assert.equal(h.api.get(recipe.id).data.工序,undefined);
+  clean([h.api.get(recipe.id),h.api.format(recipe.id),h.generate()]);
+});
+
+test('收紧可见范围后，模板名称、个人变量里的编号和旧提示一起消失',async()=>{
+  const h=fixture();
+  h.c.chat[0].mes='铜扣配方';
+  const ref=mat('char00004','匠人',{kind:'variable',refs:[recipe.id],
+    data:{名称:'匠人',常见:[recipe.id],手册:{[recipe.id]:'工序记录'}}});
+  await h.commit(publish('make',3,[recipe],[learn(recipe.id,'甲',3),ref]));
+  const old=h.rt.filterPrompt('请求',{extra:true,history:2});
+  assert.match(old,/锤平/);
+  h.config.collections.find(c=>c.id==='物件').hiddenFields.push('名称');
+  h.reopen();
+  assert.equal(h.api.knowledge.visible().status,'ok');
+  assert.deepEqual(h.api.get(ref.key).data,{名称:'匠人'});
+  assert.equal(h.api.get(recipe.id),null);
+  assert.deepEqual(h.api.find('铜扣配方'),[]);
+  assert.doesNotMatch(h.rt.filterPrompt(old,{extra:true,history:2}),/铜扣配方|锤平|dex00002|工序记录/);
+});
+
+test('换回复和重开按有效前缀还原发布与获知，新局、删楼和另一候选不继承',async()=>{
+  const h=fixture();
+  await h.commit(publish('base',3,[skill]));
+  assert.equal(h.api.get(skill.id),null,'发布者也要有自己的获知记录');
+  h.c.chat.push(message(2));
+  await h.commit(publish('make',4,[recipe],[learn(recipe.id,'甲',4),learn(skill.id,'乙',4)]));
+  const stale=h.begin();
+  h.c.chat[1].swipe_id=1; h.rt.onSwiped(1);
+  assert.throws(()=>stale.read(),/变化/);
+  assert.equal(h.api.get(recipe.id),null);
+  assert.deepEqual(h.begin().inspect('乙',3).store.dex,{});
+  await assert.rejects(h.commit(batch('orphan',[learn(recipe.id,'乙',5)],5)),/尚未发布/);
+  await h.commit(publish('alternate',4,[{...recipe,data:{名称:'替代配方'}}],[learn(recipe.id,'甲',4)]));
+  h.reopen();
+  assert.equal(h.api.get(recipe.id).name,'替代配方');
+  assert.deepEqual(h.begin().inspect('乙',4).store.dex,{});
+  h.c.chat[1].swipe_id=0; h.rt.onSwiped(1);
+  assert.equal(h.api.get(recipe.id).name,'铜扣配方');
+  assert.equal(h.begin().inspect('乙',4).store.dex[skill.id].name,'短剑术');
+  h.c.chat.pop(); h.rt.onDeleted(1);
+  assert.deepEqual(h.begin().read().sharedTemplates.map(t=>t.id),[skill.id]);
+  h.c.chatId='new'; h.c.chatMetadata={}; h.c.chat=[message(1)]; h.rt.reload();
+  await assert.rejects(h.commit(batch('new',[learn(skill.id,'甲',4)],4)),/尚未发布/);
+});
+
+test('发布拒收隐藏内容、个人覆盖与错集合，审核或保存失败整批不入账',async()=>{
+  const h=fixture(), a=learn(skill.id,'甲',3);
+  for(const extra of [{幕后:'私有'},{备注:[{底稿:'私有'}]},{详情:{$secret:'私有'}},{详情:{_draft:'私有'}}]){
+    const bad={...skill,data:{...skill.data,...extra}};
+    assert.throws(()=>h.begin().preview(publish('bad',3,[bad],[a])),/隐藏或内部/);
+  }
+  for(const bad of [{...skill,id:'oops'},{...skill,data:{}},{...skill,hints:{}},{...skill,collection:'经历'}])
+    await assert.rejects(h.commit(publish('bad',3,[bad])));
+  for(const bad of [{...a,data:{名称:'覆盖'}},{...a,collection:'人物'}])
+    await assert.rejects(h.commit(publish('bad',3,[skill],[bad])),/发布集合/);
+  const input=publish('publish',3,[skill],[a]);
+  h.reject='commit';
+  await assert.rejects(h.commit(input),/未采纳/);
+  h.reject=null; h.fail=true;
+  await assert.rejects(h.commit(input),/中断/);
+  assert.equal(h.writes,0);
+  assert.deepEqual(h.c.chatMetadata,{});
+  assert.equal(h.c.chat[0].mvk_knowledge,undefined);
+  assert.equal(h.api.get(skill.id),null);
+});
+
+test('旧个人模板和任意附加字段保持原义，不能借旧模板、预设、底稿或他人记录补齐',async()=>{
+  const h=fixture(), a=mat(skill.id,'私有剑谱',{kind:'template',templateRef:recipe.id});
+  await h.commit(batch('legacy',[a]));
+  assert.equal(h.api.get(skill.id).name,'私有剑谱');
+  assert.equal(Object.hasOwn(h.begin().read(),'sharedTemplates'),false);
+  const b={...learn(skill.id,'乙',4),entry:'doc'};
+  assert.throws(()=>h.begin().preview(batch('no-def',[b],4)),/尚未发布/);
+  await h.commit({...publish('public',4,[skill],[b]),observer:'乙'});
+  h.reopen();
+  assert.deepEqual(h.api.get(skill.id).data,skill.data);
+  assert.deepEqual(h.begin().inspect('甲',4).store.dex[skill.id].data,a.data);
+  clean([h.api.get(skill.id),h.generate()]);
+});
