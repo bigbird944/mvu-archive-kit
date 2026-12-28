@@ -68,18 +68,19 @@ export function nextUid({ config, stat, store, collection }) {
 
 /**
  * 把这一轮指令里的临时键换成正式编号（会修改 commands 里的每条指令，以及 stat 里的 元信息.序号）。
- * @returns {{ assigned: { temp, uid, collection }[], dangling: string[] }}
+ * @returns {{ assigned: { temp, uid, collection }[], dangling: string[], conflicts: { temp: string, reason: string, targets: string[] }[] }}
  *   dangling = 出现了、但没有任何一条指令在编号集合里新建它的临时键（原样留着，由外壳记日志）
  */
 export function assignUids({ config, stat, store, commands, floor }) {
-  const out = { assigned: [], dangling: [] };
+  const out = { assigned: [], dangling: [], conflicts: [] };
   const cols = (config && Array.isArray(config.collections) ? config.collections : []).filter(c => c.uid);
   if (!cols.length || !Array.isArray(commands) || !commands.length) return out;
   const text = JSON.stringify(commands);
   if (!/新#\d+/.test(text)) return out;
 
-  // 一、哪些临时键是在编号集合里新建的；顺手找它的类型（按字段换前缀时要用）
-  const found = new Map(); // 临时键 → { col, type }
+  // 一、哪些临时键出现在编号集合的路径里；同一临时键可以有多条字段更新，
+  // 但不能在不同集合或多个对象根上复用。后者以前会静默共用一个正式编号。
+  const found = new Map(); // 临时键 → { col, type, targets:Set, roots:Set, declarations:number }
   for (const c of commands) {
     const segs = commandTarget(c);
     if (!segs) continue;
@@ -87,8 +88,15 @@ export function assignUids({ config, stat, store, commands, floor }) {
       const cs = splitPath(col.path);
       if (segs.length <= cs.length || !cs.every((s, i) => s === segs[i]) || !isTemp(segs[cs.length])) continue;
       const temp = segs[cs.length];
-      const rec = found.get(temp) || { col, type: '' };
-      found.set(temp, rec);
+      const rec = found.get(temp) || { col: null, type: '', targets: new Set(), roots: new Set(), declarations: 0 };
+      const target = `${col.id}:${segs.slice(0, cs.length + 1).join('.')}`;
+      rec.targets.add(target);
+      if (!rec.col) rec.col = col;
+      if (rec.col.id !== col.id) rec.targets.add(`${rec.col.id}:${segs.slice(0, cs.length + 1).join('.')}`);
+      if (segs.length === cs.length + 1) {
+        rec.roots.add(target);
+        if (c.type === 'insert' || c.op === 'insert') rec.declarations++;
+      }
       const by = col.uid.by;
       if (by) {
         const rest = segs.slice(cs.length + 1);
@@ -97,15 +105,40 @@ export function assignUids({ config, stat, store, commands, floor }) {
         if (rest.length === 0 && isObj(value) && typeof value[by.field] === 'string') rec.type = value[by.field];
         else if (rest.length === 1 && rest[0] === by.field && typeof value === 'string') rec.type = value;
       }
+      found.set(temp, rec);
     }
   }
 
-  // 二、分配：按临时键的数字顺序，同一前缀依次往后排
+  // 二、先筛掉冲突，再按临时键的数字顺序，同一前缀依次往后排
+  const valid = [];
+  for (const [temp, rec] of found) {
+    const targetCollections = new Set([...rec.targets].map(x => x.split(':', 1)[0]));
+    const duplicateRoot = rec.roots.size > 1 || rec.declarations > 1;
+    if (targetCollections.size > 1 || duplicateRoot) {
+      const reason = targetCollections.size > 1 ? '同一临时键被用于不同集合' : '同一临时键被用于多个新对象';
+      out.conflicts.push({ temp, reason, targets: [...rec.targets].sort() });
+      continue;
+    }
+    valid.push([temp, rec]);
+  }
+  if (out.conflicts.length) {
+    const conflictTemps = new Set(out.conflicts.map(x => x.temp));
+    const hasTemp = (v, temps) => typeof v === 'string'
+      ? temps.has(v)
+      : Array.isArray(v)
+        ? v.some(x => hasTemp(x, temps))
+        : isObj(v)
+          ? Object.entries(v).some(([k, x]) => temps.has(k) || hasTemp(x, temps))
+          : false;
+    for (let i = commands.length - 1; i >= 0; i--) {
+      const target = commandTarget(commands[i]);
+      if (target?.some(seg => conflictTemps.has(seg)) || hasTemp(commands[i], conflictTemps)) commands.splice(i, 1);
+    }
+  }
   const next = {};
-  const temps = [...found.keys()].sort((a, b) => Number(a.slice(2)) - Number(b.slice(2)));
+  const temps = valid.sort(([a], [b]) => Number(a.slice(2)) - Number(b.slice(2)));
   const map = new Map();
-  for (const temp of temps) {
-    const { col, type } = found.get(temp);
+  for (const [temp, { col, type }] of temps) {
     const prefix = (col.uid.by && col.uid.by.map[type]) || col.uid.prefix;
     if (!prefix) continue;
     if (next[prefix] === undefined) next[prefix] = usedMax(config, stat, store, prefix, floor);
@@ -114,7 +147,8 @@ export function assignUids({ config, stat, store, commands, floor }) {
     map.set(temp, uid);
     out.assigned.push({ temp, uid, collection: col.id });
   }
-  for (const t of new Set(text.match(TEMP_KEY))) if (!map.has(t)) out.dangling.push(t);
+  const conflictTemps = new Set(out.conflicts.map(x => x.temp));
+  for (const t of new Set(text.match(TEMP_KEY))) if (!map.has(t) && !conflictTemps.has(t)) out.dangling.push(t);
   if (!map.size) return out;
 
   // 三、替换：每条指令里所有文字（路径、键、值、原文）
@@ -137,7 +171,7 @@ export function assignUids({ config, stat, store, commands, floor }) {
  * 但变量里、仓库里都没有、这一轮也没新建的，是模型编出来或抄错的编号。
  *   整条指令的值就是这个编号（比如「归属」写成 char00099）→ 这条指令丢掉，字段保持原样
  *   值是一整个对象或列表，里面有这样的编号 → 只把那一项去掉，别的照写
- * 只看写进去的值，不看路径（路径上编出来的编号由读回、同名检查那边处理，这里只记一句）。
+ * 只在引用字段里看写进去的值。普通文字字段即使恰好等于编号外形也原样保留。
  * 要在 assignUids 之后调（临时键已经换成正式编号，算「这一轮新建的」）。会修改 commands（删掉的指令从数组里拿掉）。
  * @param created 这一轮新发的编号
  * @returns {{ dropped: { path: string, value: string }[], pruned: { path: string, value: string }[], unknownPaths: string[] }}
@@ -163,18 +197,56 @@ export function checkReferences({ config, stat, store, commands, created = [] })
   for (const s of out.unknownPaths) known.add(s);
   const bad = v => typeof v === 'string' && idRe.test(v) && !known.has(v);
   const pathOf = c => (Array.isArray(c.args) ? String(c.args[0]) : '');
-  const prune = (v, path) => {
+  const refField = /(?:归属|所在地|关系|关联|引用|编号|对象|事件|来源|来自|更正|定义|法则|效果|适用|编队|成员|人员|主体|客体|影响对象)$/u;
+  const textField = /(?:名称|别名|公开名号|描述|内容|概要|说明|备注|地点|位置|场景|当前地点|现状|经过|结果|原因|起因|时间|日期|详情|状态)$/u;
+  const colOf = segs => {
+    let best = null, bestLen = -1;
+    for (const col of cols) {
+      const base = splitPath(col.path);
+      if (segs.length >= base.length && base.every((s, i) => s === segs[i]) && base.length > bestLen) {
+        best = col;
+        bestLen = base.length;
+      }
+    }
+    return best;
+  };
+  const fieldIs = (col, fields, fieldPath) => {
+    if (!Array.isArray(fields) || !fields.length) return false;
+    const full = fieldPath.join('.');
+    const last = fieldPath.at(-1);
+    return fields.some(f => f === full || f === last);
+  };
+  const isReferenceField = (col, fieldPath, inherited = false) => {
+    const last = fieldPath.at(-1) || '';
+    if (fieldIs(col, col?.textFields, fieldPath)) return false;
+    if (fieldIs(col, col?.referenceFields, fieldPath)) return true;
+    if (col?.ownerField && last === col.ownerField) return true;
+    if (last === config?.recall?.ownerField) return true;
+    if (refField.test(last)) return true;
+    if (textField.test(last)) return false;
+    return inherited;
+  };
+  const prune = (v, path, col, fields = [], inherited = false) => {
+    const active = isReferenceField(col, fields, inherited);
     if (Array.isArray(v)) {
       const keep = [];
-      for (const x of v) { if (bad(x)) out.pruned.push({ path, value: x }); else keep.push(prune(x, path)); }
+      for (const x of v) {
+        if (active && bad(x)) out.pruned.push({ path, value: x });
+        else keep.push(prune(x, path, col, fields, active));
+      }
       return keep;
     }
     if (isObj(v)) {
       const o = {};
-      for (const [k, x] of Object.entries(v)) { if (bad(x)) out.pruned.push({ path: `${path}.${k}`, value: x }); else o[k] = prune(x, `${path}.${k}`); }
+      for (const [k, x] of Object.entries(v)) {
+        const childFields = [...fields, k];
+        const childPath = `${path}.${k}`;
+        if (isReferenceField(col, childFields, active) && bad(x)) out.pruned.push({ path: childPath, value: x });
+        else o[k] = prune(x, childPath, col, childFields, active);
+      }
       return o;
     }
-    return v;
+    return active && bad(v) ? undefined : v;
   };
   for (let i = commands.length - 1; i >= 0; i--) {
     const c = commands[i];
@@ -184,10 +256,14 @@ export function checkReferences({ config, stat, store, commands, created = [] })
     if (at < 1) continue;
     const raw = c.args[at];
     const value = parseValue(raw);
-    if (bad(value)) { out.dropped.push({ path: pathOf(c), value }); commands.splice(i, 1); continue; }
+    const target = commandTarget(c) || [];
+    const col = colOf(target);
+    const base = col ? splitPath(col.path).length + 1 : 0;
+    const fields = col && target.length > base ? target.slice(base) : target.slice(-1);
+    if (bad(value) && isReferenceField(col, fields)) { out.dropped.push({ path: pathOf(c), value }); commands.splice(i, 1); continue; }
     if (!isObj(value) && !Array.isArray(value)) continue;
     const before = out.pruned.length;
-    const next = prune(value, pathOf(c));
+    const next = prune(value, pathOf(c), col, fields, isReferenceField(col, fields));
     if (out.pruned.length !== before) c.args[at] = typeof raw === 'string' ? JSON.stringify(next) : next;
   }
   out.dropped.reverse();

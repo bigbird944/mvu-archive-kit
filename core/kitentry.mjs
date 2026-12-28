@@ -27,6 +27,8 @@ const SECTION_KEYS = {
   名称字段: ['nameField'],
   公开名号字段: ['aliasField'],
   归属字段: ['ownerField'],
+  引用字段: ['referenceFields'],
+  普通文字字段: ['textFields'],
   活跃字段: ['presence.field'],
   离场值: ['presence.absentValues'],
   离场例外字段: ['presence.exceptField'],

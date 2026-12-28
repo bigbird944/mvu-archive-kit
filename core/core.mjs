@@ -186,6 +186,18 @@ export function normalizeConfig(raw) {
       if (!Array.isArray(c.hiddenFields) || c.hiddenFields.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.hiddenFields 应为字段名数组`);
       else hiddenFields = Array.from(new Set(c.hiddenFields));
     }
+    // 引用字段 / 普通文字字段（第 18 条）：声明后由 uid.mjs 只在引用字段里裁剪无效编号。
+    // 旧配置没有这两项时仍按通用字段名规则兼容，避免把普通文字误当编号。
+    const fieldList = (value, label) => {
+      if (value === undefined || value === null) return [];
+      if (!Array.isArray(value) || value.some(f => typeof f !== 'string' || !f)) {
+        errors.push(`${label} 应为字段名数组`);
+        return [];
+      }
+      return Array.from(new Set(value));
+    };
+    const referenceFields = fieldList(c.referenceFields ?? c.refFields, `${at}.referenceFields`);
+    const textFields = fieldList(c.textFields, `${at}.textFields`);
     let aliasFields = [];
     if (Array.isArray(c.aliasField)) {
       if (c.aliasField.some(f => typeof f !== 'string')) errors.push(`${at}.aliasField 应为字段名或字段名数组`);
@@ -251,6 +263,8 @@ export function normalizeConfig(raw) {
       recallFields,
       briefFields,
       hiddenFields,
+      referenceFields,
+      textFields,
       uid: uidRule,
     };
   }).filter(Boolean);

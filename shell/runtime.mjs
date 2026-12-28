@@ -750,6 +750,7 @@ export function createRuntime(host) {
         }
         last.assigned = ids.assigned.length;
         if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
+        if (ids.conflicts?.length) host.log('warn', `临时编号冲突，相关指令未执行：${ids.conflicts.map(c => `${c.temp}（${c.reason}：${c.targets.join('、')}）`).join('；')}`);
         if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
         // 引用校验（第 18 条）：写进去的编号变量里、仓库里都没有的，丢掉那条指令（或那一项）
         const ctx=host.context?.();
