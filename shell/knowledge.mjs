@@ -15,7 +15,7 @@ export function protectedChat(c) {
 }
 
 // 只沿当前对话的有效前缀重放。相同楼号、相同文字、甚至相同日期的不同候选不共用记录。
-function load(c,config,meta = c.chatMetadata?.[key]) {
+function load(c,config,meta = c.chatMetadata?.[key],readOnly = false) {
   const chat = c.getCurrentChatId?.();
   if (!chat || c.groupId || !c.chat?.length || !c.chatMetadata || !config) throw Error('聊天或资料库尚未就绪');
   if (has(c.chatMetadata,key) && (!meta?.pin || meta.schema !== 1 || !Array.isArray(meta.run) ||
@@ -26,6 +26,12 @@ function load(c,config,meta = c.chatMetadata?.[key]) {
   let path = hash([identity,meta?.run]), parent, receipts;
   for (const [floor,row] of c.chat.entries()) {
     const sig = messageSig(row), swipe = row.swipe_id ?? 0;
+    // 酒馆生成新候选时先移到末尾空槽。仅供取材，既不重放旧候选，也不允许写入。
+    if (readOnly && floor > 0 && floor === c.chat.length-1 && !row.is_user && !row.is_system &&
+        Array.isArray(row.swipes) && swipe > 0 && swipe === row.swipes.length) {
+      path = 'pending-' + hash([path,floor,swipe,sig]);
+      break;
+    }
     if (!Number.isSafeInteger(swipe) || swipe < 0 || typeof row.mes !== 'string' ||
         (Array.isArray(row.swipes) && swipe >= row.swipes.length)) throw Error('候选回复尚未就绪');
     const text = String(row.mes ?? '').replace(/\n\n<StatusPlaceHolderImpl\/>$/, '');
@@ -58,15 +64,15 @@ export function createKnowledge(host, invalidate) {
     focus = null;
     invalidate();
   }
-  function current() {
+  function current(readOnly = false) {
     if (saving) throw Error('本局资料正在保存');
     if (host.disposed?.() || !active()) throw Error('未启用随卡史料');
     // 损坏的旧仓库不能当成空档继续写入。
     if (host.readSnapshotStore && !host.readSnapshotStore()) throw Error('存档尚未就绪');
-    return load(host.context(),host.getConfig());
+    return load(host.context(),host.getConfig(),undefined,readOnly);
   }
   function snapshot() {
-    const {chat,path,config,ledger,entries} = current();
+    const {chat,path,config,ledger,entries} = current(true);
     if (focus && (focus.chat !== chat || focus.path !== path)) throw changed();
     const view = focus || ledger.batches.at(-1)?.batch;
     const result = projectKnowledge(config,ledger,view?.observer,view?.time,entries);
@@ -75,7 +81,7 @@ export function createKnowledge(host, invalidate) {
     result.valid = () => {
       try {
         if (!expired && initial === epoch) {
-          const now = current();
+          const now = current(true);
           if (chat === now.chat && path === now.path && same(previousConfig,now.config)) return true;
         }
       } catch { /* 已不可读 */ }
@@ -141,6 +147,11 @@ export function createKnowledge(host, invalidate) {
         projectKnowledge(config,ledger,observer,time,entries);
         reset();
         focus = {chat,path:base.path,observer,time};
+      },
+      // 需由已核对的卡端主动结束临时查阅，之后跟随当前分支最后一次确认的视角。
+      follow() {
+        verify();
+        reset();
       },
       preview(batch,seed) { return prepare(batch,'preview',seed) ? 'ready' : 'duplicate'; },
       async commit(input, seed) {

@@ -57,6 +57,41 @@ const mat=(key,名称,more={})=>({id:key,who:'甲',learned:2,asOf:1,recorded:3,s
   key,collection:key.startsWith('char')?'人物':'物件',data:{名称},...more});
 const batch=(id,discoveries=[],time=3)=>({id,observer:'甲',time,discoveries});
 const item=mat('item00001','铜扣');
+test('临时视角仍锁在原路径，明确结束查阅后可以跟随新楼',async()=>{
+  const h=fixture();
+  await h.commit(batch('start',[item]));
+  h.begin().focus('乙',3);
+  const old=h.begin();
+  h.c.chat.push({...message(2),is_user:true});
+  assert.equal(h.api.knowledge.visible().status,'unavailable');
+  assert.throws(()=>old.follow());
+  h.begin().follow();
+  assert.ok(h.api.get(item.key));
+  h.c.chat.push(message(3));
+  assert.ok(h.api.get(item.key));
+});
+test('生成末楼新候选只读前文，禁止借空槽提交，落定后旧快照失效',async()=>{
+  const h=fixture();
+  await h.commit(batch('start',[item]));
+  const row={...message(2),swipes:['铜扣']};
+  h.c.chat.push(row);
+  await h.commit(batch('next',[owner]));
+  const old=h.rt.knowledge.snapshot();
+  row.swipe_id=1;
+  const partial=h.rt.knowledge.snapshot();
+  assert.equal(old.valid(),false);
+  assert.ok(h.api.get(item.key));
+  assert.equal(h.api.get(owner.key),null);
+  assert.throws(()=>h.begin(),/尚未就绪/);
+  row.swipes.push('新回复');
+  assert.equal(partial.valid(),false);
+  row.swipe_id=3;
+  assert.throws(()=>h.rt.knowledge.snapshot());
+  row.swipe_id=2;row.is_user=true;
+  assert.throws(()=>h.rt.knowledge.snapshot());
+  row.is_user=false;h.c.chat.push(message(3));
+  assert.throws(()=>h.rt.knowledge.snapshot());
+});
 const owner=mat('char00001','裁缝');
 const other=mat('char00002','画师');
 const clean=value=>assert.doesNotMatch(JSON.stringify(value),/私有|char00999|幕后|底稿/);
@@ -375,6 +410,12 @@ test('选择个人资料的预设不生成整份变量宏，旧预设不变',asy
     const {components}=buildMvuComponents('必装',files,{parseYaml,personal});
     const current=components.entries.find(e=>e.comment==='[存档插件]当前变量');
     assert.equal(current.content.includes('{{format_message_variable::stat_data}}'),!personal);
+    const echo=components.regexes.find(r=>r.id==='mvk-var-echo');
+    const re=new RegExp(echo.findRegex.slice(1,-3),'gi');
+    const line='前<mvk_view>\n旧视角\n</mvk_view>后';
+    assert.equal(line.replace(re,''),personal?'前后':line);
+    assert.equal('前<mvk_view>后'.replace(re,''),'前<mvk_view>后');
+    assert.equal('前<status_current_variables>旧值</status_current_variables>后'.replace(re,''),'前后');
   }
 });
 

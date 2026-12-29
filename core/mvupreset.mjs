@@ -429,7 +429,7 @@ export function buildMvuComponents(presetId, files, { personal = false, withRule
   const panelLayout = parts.panel;
   // 随卡史料模式由扩展按当前视角注入。即使缺插件也不能展开整份楼层变量。
   const variableList = personal
-    ? '当前资料只表示本人获知的内容。注意消息截至时间，保留传闻和更正的区别。资料不足时保留未知。'
+    ? '当前资料只表示本人获知的内容。注意消息截至时间，保留传闻和更正的区别。资料不足时保留未知。当前视角变量和存档只供参考，不要在正文复述、照抄资料块、标签或另写变量清单。'
     : `${VARIABLE_LIST}\n${CONSISTENCY_NOTE}${init.手机补充 ? '\n' + PHONE_CONTEXT : ''}`;
 
   const entries = [
@@ -462,7 +462,8 @@ export function buildMvuComponents(presetId, files, { personal = false, withRule
       `/${UPD}[\\s\\S]*?(?:${END}|$)/gi`, '', { promptOnly: true }),
     // 显示和发给模型时：回复里照抄的当前变量块去掉（只认写完整的一块；不改聊天记录里的原文）
     regex('mvk-var-echo', '[存档插件]去掉回复里照抄的变量',
-      '/<status_current_variables>[\\s\\S]*?<\\/status_current_variables>\\s*/gi', '', { markdownOnly: true, promptOnly: true }),
+      personal ? '/<(status_current_variables|mvk_view)>[\\s\\S]*?<\\/\\1>\\s*/gi'
+        : '/<status_current_variables>[\\s\\S]*?<\\/status_current_variables>\\s*/gi', '', { markdownOnly: true, promptOnly: true }),
   ];
 
   const scripts = [
