@@ -1947,6 +1947,36 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ballToggle.listeners.change();
     ballNode = all(body).find(n => isBall(n) && !n.removed);
     ok(ballNode, '再打开：悬浮球回来');
+    // 真实入口模块的公共预检和浏览器诊断事件，在独立合成楼层上核对。
+    {
+      const previous={characterId:context.characterId,chat:context.chat,chatMetadata:context.chatMetadata};
+      const previousDispatch=globalThis.dispatchEvent,previousCustom=globalThis.CustomEvent;
+      try{
+        const notices=[];
+        globalThis.CustomEvent ??= class{constructor(type,{detail}){Object.assign(this,{type,detail});}};
+        globalThis.dispatchEvent=event=>{if(event.type==='mvu-archive:update-diagnostics')notices.push(event.detail);};
+        context.characterId=otherIdx;context.chatMetadata={};
+        context.chat=[{mes:'初始',send_date:1,swipe_id:0,variables:[{stat_data:mustInit()}]},
+          {mes:'合成更新',send_date:2,swipe_id:0,variables:[{stat_data:mustInit()}]}];
+        emit('chat_id_changed');await settle();
+        const api=globalThis.MvuArchive;
+        eq(api.capabilities().atomicScope,'plugin-preflight-only','入口暴露准确的插件预检能力边界');
+        const commands=[{type:'insert',args:['角色','新#1',JSON.stringify({名称:'合成客人'})]}];
+        const stat=mustInit(),preview=api.preflightUpdate({commands});
+        eq(preview.diagnostics.assigned[0].temp,'新#1','公共预检发出编号映射');
+        eq(commands[0].args[1],'新#1','公共预检不修改调用方指令');
+        emit(host.MVU_COMMAND_PARSED,{stat_data:stat},commands,'合成更新');
+        eq([notices.at(-1)?.chatId,notices.at(-1)?.floor,notices.at(-1)?.swipeId,notices.at(-1)?.stage],
+          ['offline',1,0,'preflight'],'真实入口诊断事件包含当前聊天、楼层、候选及步骤');
+        eq(api.inspectUpdate({chatId:'offline',floor:1,swipeId:0}).items.length,1,'入口可读当前楼层逐条诊断');
+        context.chat[1].swipe_id=1;
+        eq(api.inspectUpdate().status,'stale','换候选后入口不返回旧诊断');
+      }finally{
+        Object.assign(context,previous);emit('chat_id_changed');await settle();
+        if(previousDispatch)globalThis.dispatchEvent=previousDispatch;else delete globalThis.dispatchEvent;
+        if(previousCustom)globalThis.CustomEvent=previousCustom;else delete globalThis.CustomEvent;
+      }
+    }
     // 在同一个模拟页面切入随卡史料，走真正的入口事件、窗口审核、浏览和候选撤销。
     const previousDispatch = globalThis.dispatchEvent, previousCustom = globalThis.CustomEvent;
     try {
@@ -5336,13 +5366,14 @@ await test('第 18 条：引用校验——写进去的编号变量里、仓库�
     { type: 'set', args: ['物品.item00001.名称', '"char00099号剑"'] }, // 不是编号的样子：不管
     { type: 'insert', args: ['物品', 'item00002', JSON.stringify({ 名称: '盾', 归属: 'char00077', 关联: ['char00001', 'char00088'] })] },
     { type: 'set', args: ['物品.item00001.归属', '"char00003"'] }, // 这一轮新发的：留着
+    { type: 'set', args: ['物品.item00009.名称', '"未建档的盾"'] }, // 未在集合根新建的路径仍须提示
   ];
   const r = uidMod.checkReferences({ config, stat, store, commands, created: ['char00003'] });
   eq(r.dropped, [{ path: '物品.item00001.归属', value: 'char00099' }], '整条值是不存在的编号：丢掉');
-  eq(commands.length, 4, '数组里拿掉了那一条');
+  eq(commands.length, 5, '数组里拿掉了那一条');
   eq(JSON.parse(commands[2].args[2]), { 名称: '盾', 关联: ['char00001'] }, '整段对象里只去掉不存在的那几项');
   eq(r.pruned.map(p => p.value), ['char00077', 'char00088'], '记下去掉了哪些');
-  eq(r.unknownPaths, ['item00002'], '路径上编出来的编号只记一句、不动');
+  eq(r.unknownPaths, ['item00009'], '集合根 insert 声明的编号不误报，其他未建档路径仍提示');
   const none = uidMod.checkReferences({ config: core.normalizeConfig({ collections: [{ id: '角色', path: '角色' }] }).config, stat, store, commands: [{ type: 'set', args: ['角色.x', '"char00099"'] }] });
   eq([none.dropped, none.pruned], [[], []], '没有编号集合的卡不检查');
 });

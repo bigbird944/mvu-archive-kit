@@ -21,7 +21,8 @@ import {floorTarget, commitGate, policy} from './confirmed.mjs';
 import {same,stateAt} from '../core/history.mjs';
 import {replayStats} from '../core/replay.mjs';
 import * as core from '../core/core.mjs';
-import { assignUids, commandTarget, checkReferences, guardFullCommands, survivingCreated } from '../core/uid.mjs';
+import { commandTarget } from '../core/uid.mjs';
+import { prepareUpdate, UPDATE_CONTRACT } from '../core/update.mjs';
 import { repairNotes, collectNotes, insertSummaries, buildNotesBlock, notesStatus, trackClosures, nextPendingEvent, buildEventRequest, parseEventReply, recordEvent, failEvent } from '../core/notes.mjs';
 import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
@@ -192,8 +193,15 @@ export function createRuntime(host) {
   const saveCard = () => { if (card && typeof host.writeCardDex === 'function') host.writeCardDex(card); };
   const setTimer = typeof host.setTimer === 'function' ? host.setTimer : (fn, ms) => setTimeout(fn, ms);
   const clearTimer = typeof host.clearTimer === 'function' ? host.clearTimer : id => clearTimeout(id);
-  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, retrieval: null, error: '', rejected: false });
+  const blank = () => ({ floor: -1, assigned: 0, restored: 0, archived: 0, evicted: 0, merged: 0, mirrored: 0, notes: 0, backedUp: false, recalled: 0, semantic: 0, sent: null, retrieval: null, error: '', rejected: false, updateDiagnostics: null });
   const last = blank();
+  let diagnosticsTarget = null;
+  function emitDiagnostics(diagnostics) {
+    last.updateDiagnostics = diagnostics;
+    try { host.updateDiagnostics?.(structuredClone(diagnostics)); }
+    catch (error) { host.log('warn', '更新诊断通知失败：' + error.message); }
+  }
+
 
   const getStore = () => {
     if (!store) {
@@ -495,7 +503,7 @@ export function createRuntime(host) {
       inbox:inboxAt(s,config,previousFloor),mark:s.notes.marks.find(m=>m.floor===previousFloor)}};
   }
 
-  function publish({target, expected, before, rb, rn, touched, variables, mergeBatch}) {
+  function publish({target, expected, before, rb, rn, touched, variables, mergeBatch, diagnostics}) {
     const res = guard('存档时出错', () => {
       const config = host.getConfig();
       const stat = structuredClone(expected);
@@ -599,6 +607,11 @@ export function createRuntime(host) {
         host.writeStore(s);
       }
 
+      if (diagnostics) {
+        const d = diagnostics;
+        d.stage = 'archive'; d.archiveStatus = 'local'; d.executed = 'observed-writeback'; d.persisted = 'unknown';
+        if (last.updateDiagnostics === d) emitDiagnostics(d);
+      }
       if (stale) staleFloor = floor; else if (!isUser) staleFloor = -1;
       Object.assign(last, { floor, archived: res.archived.length, evicted: res.evict.length, merged: res.merge.length, mirrored: res.mirrored, notes: noted.added, backedUp: !!res.backedUp, error: '' });
 
@@ -643,6 +656,10 @@ export function createRuntime(host) {
   }
 
   function report(kind, job, actual) {
+    if (job.diagnostics) {
+      job.diagnostics.stage = 'archive'; job.diagnostics.archiveStatus = kind; job.diagnostics.persisted = 'unknown';
+      if (last.updateDiagnostics === job.diagnostics) emitDiagnostics(job.diagnostics);
+    }
     const nc = host.getConfig()?.notes;
     const box = nc && core.getPath(actual,nc.path);
     const pending = (box?.[nc?.summary]?.length || 0) + Object.keys(box?.[nc?.experience] || {}).length + Object.keys(box?.[nc?.digest] || {}).length;
@@ -712,6 +729,8 @@ export function createRuntime(host) {
       gate?.check();
       // 新一轮解析开始时清掉上一轮审核拒绝的标记，避免补写外壳误认旧拒绝。
       last.rejected = false;
+      last.updateDiagnostics = null;
+      diagnosticsTarget = null;
       flushDeleted();
       if (gate && processing?.target) {
         interrupted.set(processing.variables, {at:processing, readBack, renames, touched});
@@ -734,39 +753,37 @@ export function createRuntime(host) {
         }
         const source = gate ? core.repairStore(host.readStore()) : getStore();
         // 先把临时键换成编号，再找要读回的（换完的新编号在变量和仓库里都没有，不会被误当成读回）
-        const ids = assignUids({ config, stat, store: source, commands, floor: processing ? processing.floor : undefined });
-        // 自动编号后、引用裁剪和 MVU 逐项校验前，给本次审核保留原意。不能只比对最后幸存的字段。
-        if (processing && host.reviewId?.() && Array.isArray(commands)) {
-          processing.writes = commands.flatMap(c => {
-            const path = commandPaths([c])[0];
-            if (!path) return [];
-            const raw = c.args?.at(-1) ?? c.value;
-            let value = raw;
-            if (typeof raw === 'string') {
-              try { value = JSON.parse(raw); } catch { /* MVU 也允许未加引号的文字 */ }
-            }
-            return [{type:c.type ?? c.op, path, value:structuredClone(value)}];
-          });
+        const ctx = host.context?.();
+        const meta = ctx?.characters?.[ctx.characterId]?.data?.extensions?.mvk_archive || {};
+        const preflight = prepareUpdate({config, stat, store:source, commands,
+          floor:processing?.floor ?? host.getFloor(),
+          meta:{...meta,upFull:!!stat.手机补充}, atomic:policy(ctx || {}).atomicPreflight === true});
+        const diagnostics = preflight.diagnostics;
+        diagnosticsTarget = gate ? processing?.target : null;
+        if (processing) {
+          processing.diagnostics = diagnostics;
+          processing.preflightRejected = diagnostics.atomic && diagnostics.status === 'rejected';
         }
-        last.assigned = ids.assigned.length;
-        if (ids.assigned.length) host.log('info', `新对象编号：${ids.assigned.map(a => `${a.temp} → ${a.uid}`).join('，')}`);
-        if (ids.conflicts?.length) host.log('warn', `临时编号冲突，相关指令未执行：${ids.conflicts.map(c => `${c.temp}（${c.reason}：${c.targets.join('、')}）`).join('；')}`);
-        if (ids.dangling.length) host.log('warn', `这些临时键没有在任何编号集合里新建，原样留着：${ids.dangling.join('、')}`);
-        // 引用校验（第 18 条）：写进去的编号变量里、仓库里都没有的，丢掉那条指令（或那一项）
-        const ctx=host.context?.();
-        const meta=ctx?.characters?.[ctx.characterId]?.data?.extensions?.mvk_archive;
-        let created = ids.assigned.map(x=>x.uid);
-        if (meta?.fieldVersion===1 || stat.手机补充?.角色档案版===2) {
-          const failed=guardFullCommands({stat,store:source,commands,created,
-            meta:{...meta,upFull:!!stat.手机补充},config});
-          for(const item of failed)host.log('warn','本条更新未执行，已保留原值。'+item.reason);
-          for(const item of failed.diagnostics || []) host.log('warn', `字段兼容诊断：${item.path}，${item.reason}`);
-          created = survivingCreated({config,commands,assigned:ids.assigned});
-        }
-        const refs = checkReferences({ config, stat, store: source, commands, created });
-        last.droppedRefs = refs.dropped.length + refs.pruned.length;
-        if (refs.dropped.length) host.log('warn', `这些指令指向不存在的编号，没有执行：${refs.dropped.map(d => `${d.path} = ${d.value}`).join('，')}`);
-        if (refs.pruned.length) host.log('warn', `这些地方写了不存在的编号，去掉了这一项：${refs.pruned.map(d => `${d.path} = ${d.value}`).join('，')}`);
+        commands.splice(0, commands.length, ...preflight.commands);
+        const counter = core.getPath(stat, '元信息.序号');
+        if (isObj(counter) && preflight.counter) Object.assign(counter, preflight.counter);
+        // 已有卡内审核继续取得裁剪前的指令，避免悄悄丢失内容。
+        if (processing && host.reviewId?.()) processing.writes = preflight.proposed.flatMap(c => {
+          const path = commandPaths([c])[0];
+          if (!path) return [];
+          const raw = c.args?.at(-1) ?? c.value;
+          let value = raw;
+          if (typeof raw === 'string') { try { value = JSON.parse(raw); } catch { /* 纯文字 */ } }
+          return [{type:c.type ?? c.op, path, value:structuredClone(value)}];
+        });
+        last.assigned = diagnostics.assigned.filter(a=>a.valid).length;
+        last.droppedRefs = diagnostics.references.dropped.length + diagnostics.references.pruned.length;
+        if (last.assigned) host.log('info', `新对象编号：${diagnostics.assigned.filter(a=>a.valid).map(a => `${a.temp} → ${a.uid}`).join('，')}`);
+        for (const item of diagnostics.items) for (const issue of item.issues)
+          host.log('warn', `第 ${item.index + 1} 条更新 ${item.path?.join('.') || ''}：${issue.reason}`);
+        for (const temp of diagnostics.dangling) host.log('warn', `临时键 ${temp} 未声明，请先新建对象`);
+        emitDiagnostics(diagnostics);
+        const ids = { assigned: diagnostics.assigned.filter(a=>a.valid) };
         renames = moveRenames(config, commands);
         const paths = commandPaths(commands);
         touched = Array.from(new Set(paths.map(p => core.locate(config, p)).filter(Boolean).map(h => h.key)));
@@ -807,9 +824,18 @@ export function createRuntime(host) {
         }
         const stat = variables?.stat_data;
         if (!isObj(stat) || !host.getConfig()) return null;
+        if (at?.preflightRejected) {
+          for (const key of Object.keys(stat)) delete stat[key];
+          Object.assign(stat, structuredClone(before?.stat_data || {}));
+          last.rejected = true;
+          last.commitState = 'rejected';
+          last.commit = '插件整批预检未通过，本轮未执行。请查看逐条诊断。';
+          host.reviewFailed?.(last.commit, at.floor);
+          return {rejected:true, diagnostics:structuredClone(at.diagnostics)};
+        }
         const expected = structuredClone(stat);
         delete expected.$internal; // MVU 本轮显示用的临时数据，写回前会移除
-        const job = {expected, before: structuredClone(before?.stat_data || {}), rb, rn, touched:ids,mergeBatch:delivered};
+        const job = {expected, before: structuredClone(before?.stat_data || {}), rb, rn, touched:ids,mergeBatch:delivered,diagnostics:at?.diagnostics};
         if (!at?.replay) delivered = null;
         const reviewId=host.reviewId?.();
         if(typeof reviewId==='string'&&reviewId&&(at?.replay||!gate||at?.target?.valid())){
@@ -822,6 +848,11 @@ export function createRuntime(host) {
             last.rejected = true;
             last.commitState = 'rejected';
             last.commit = '审核拒绝，变量未写入。';
+            if(at?.diagnostics){
+              at.diagnostics.stage='review';at.diagnostics.reviewStatus='rejected';
+              at.diagnostics.reason=error.message;at.diagnostics.executed='rolled-back';
+              if(last.updateDiagnostics===at.diagnostics)emitDiagnostics(at.diagnostics);
+            }
             if(at?.replay)replay.error=error;
             else host.reviewFailed?.(error.message,at?.floor??host.getFloor());
             return {rejected:true};
@@ -837,6 +868,7 @@ export function createRuntime(host) {
         if (same(at.initial, expected)) return {floor, stale, skippedWrite:true};
         last.commitState = 'pending';
         last.commit = '正在核对楼层变量。';
+        if (at.diagnostics) { at.diagnostics.stage='writeback'; at.diagnostics.archiveStatus='pending'; emitDiagnostics(at.diagnostics); }
         gate.wait({...job, config:at.config, target:at.target, initial:at.initial});
         return {floor, stale, pending:true};
       });
@@ -853,6 +885,8 @@ export function createRuntime(host) {
       last.commitState = '';
       last.commit = '';
       last.rejected = false;
+      last.updateDiagnostics = null;
+      diagnosticsTarget = null;
     },
     checkUpdate() { return gate?.check(); },
     // 卡端已回读的独立确认楼。不能再跑一次同楼回退，回退会删除已经收过的摘要。
@@ -1121,7 +1155,34 @@ export function createRuntime(host) {
     vectorSource() { if (scoped()) return null; return guard('读取存档时出错', () => { const config = host.getConfig(); return config ? { store: getStore(), config } : null; }); },
 
     /** 最近一次干了什么（给控制台显示） */
-    status() { return { ...last, staleFloor, aligned }; },
+    status() {
+      const diagnostics=api.inspectUpdate();
+      return { ...last, updateDiagnostics:diagnostics.items?diagnostics:null, staleFloor, aligned };
+    },
+    inspectUpdate({chatId, floor, swipeId} = {}) {
+      if (scoped()) return {status:'unavailable',reason:'逐人资料使用独立提交接口'};
+      const c=host.context?.(), target=diagnosticsTarget;
+      if (c && (!target || !target.valid() ||
+          chatId !== undefined && chatId !== c.getCurrentChatId?.() ||
+          floor !== undefined && floor !== target.floor ||
+          swipeId !== undefined && swipeId !== (c.chat[target.floor]?.swipe_id ?? 0))) return {status:'stale'};
+      return last.updateDiagnostics ? structuredClone(last.updateDiagnostics) : {status:'empty'};
+    },
+    preflightUpdate({commands, atomic=false} = {}) {
+      if (scoped()) return {status:'unavailable',reason:'逐人资料使用独立提交接口'};
+      try {
+        const config=host.getConfig();
+        if (!config) return {status:'unconfigured'};
+        const c=host.context?.(), meta=c?.characters?.[c.characterId]?.data?.extensions?.mvk_archive || {};
+        const stat=host.getStat?.();
+        if(!isObj(stat))return {status:'not-ready',reason:'当前楼层变量尚未就绪'};
+        const source=host.readSnapshotStore ? host.readSnapshotStore() : host.readStore();
+        if (!source) return {status:'not-ready'};
+        const result=prepareUpdate({config,stat,store:source,commands,floor:host.getFloor(),atomic,
+          meta:{...meta,upFull:!!stat.手机补充}});
+        return {status:result.diagnostics.status,commands:result.commands,diagnostics:result.diagnostics};
+      } catch(error) {return {status:'error',reason:error.message};}
+    },
 
     /**
      * 打开了一段聊天（换聊天之后，在 reload 之后调）：马上读一次仓库，仓库比聊天多出来的那段（分支、检查点抄过来的）当场回退掉。
@@ -1333,6 +1394,9 @@ export function createRuntime(host) {
       }
       // 只给出当前分支可补读的编号，正文仍由 browse 按调用方视角裁剪。
       return Object.freeze({...read, knowledge:knowledge.api,
+        capabilities: () => structuredClone(UPDATE_CONTRACT),
+        inspectUpdate: options => api.inspectUpdate(options),
+        preflightUpdate: options => api.preflightUpdate(options),
         format(list,tier) {
           if (!scoped()) return read.format(list,tier);
           // 上一视角留下的 via 文案不能由调用方带回。

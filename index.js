@@ -379,6 +379,14 @@ const runtime = createRuntime({
     toast('warning','本轮变量已回退，未存档。'+message);
     notifyReview('mvk:review-failed',floor);
   },
+  updateDiagnostics(payload){
+    const c = ctx();
+    const floor = Number.isInteger(payload?.floor) ? payload.floor : c.chat.length - 1;
+    globalThis.dispatchEvent?.(new CustomEvent('mvu-archive:update-diagnostics', {
+      detail: { ...structuredClone(payload || {}), chatId: c.getCurrentChatId?.() || c.chatId || '', floor,
+        swipeId: c.chat[floor]?.swipe_id ?? 0 },
+    }));
+  },
   getConfig: archiveConfig,
   readStore: () => {
     const meta = ctx().chatMetadata;

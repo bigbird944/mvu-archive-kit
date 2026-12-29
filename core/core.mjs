@@ -64,13 +64,13 @@ function normalizeFieldRules(value, label, errors) {
       else if (['读写', '可写', 'readwrite', 'read-write'].includes(rule.permission)) { rule.writable = true; rule.readable = true; }
       delete rule.permission;
     }
-    if (rule.type === undefined && rule.writable === undefined && rule.readable === undefined && rule.reference === undefined) {
+    if (rule.type === undefined && rule.writable === undefined && rule.readable === undefined && rule.reference === undefined && rule.referenceKeys === undefined) {
       errors.push(`${label}.${path} 缺少 type（字段类型）`); continue;
     }
     if (rule.type !== undefined && typeof rule.type !== 'string' && !Array.isArray(rule.type) && !isObj(rule.type)) {
       errors.push(`${label}.${path}.type 应为 string、数组或对象`); continue;
     }
-    for (const key of ['reference', 'writable', 'readable']) {
+    for (const key of ['reference', 'referenceKeys', 'writable', 'readable']) {
       if (rule[key] !== undefined && typeof rule[key] !== 'boolean') errors.push(`${label}.${path}.${key} 应为 true 或 false`);
     }
     out[path] = rule;
@@ -240,6 +240,11 @@ export function normalizeConfig(raw) {
     };
     const referenceFields = fieldList(c.referenceFields ?? c.refFields, `${at}.referenceFields`);
     const textFields = fieldList(c.textFields, `${at}.textFields`);
+    const requiredFields = fieldList(c.requiredFields, `${at}.requiredFields`);
+    if (requiredFields.some(k => !k.trim() || k !== k.trim() || /[.\/\[\]]/.test(k)))
+      errors.push(`${at}.requiredFields 应列出对象的直接字段名`);
+    for (const key of ['requireRoot','uniqueName']) if (c[key] !== undefined && typeof c[key] !== 'boolean')
+      errors.push(`${at}.${key} 应为 true 或 false`);
     const fieldRules = normalizeFieldRules(mergeFieldRuleSources(c.fieldRules ?? c.fields, c.fieldTypes, c.fieldPermissions), `${at}.fieldRules`, errors);
     for (const [field, rule] of Object.entries(fieldRules)) {
       if (rule.readable === false && !hiddenFields.includes(field)) hiddenFields.push(field);
@@ -311,6 +316,9 @@ export function normalizeConfig(raw) {
       hiddenFields,
       referenceFields,
       textFields,
+      ...(requiredFields.length ? { requiredFields } : {}),
+      ...(c.requireRoot ? { requireRoot:true } : {}),
+      ...(c.uniqueName ? { uniqueName:true } : {}),
       ...(Object.keys(fieldRules).length ? { fieldRules } : {}),
       uid: uidRule,
     };

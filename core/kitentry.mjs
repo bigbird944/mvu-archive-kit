@@ -25,6 +25,9 @@ const choice = map => v => (typeof v === 'string' && v in map ? map[v] : undefin
 const SECTION_KEYS = {
   显示名: ['label'],
   名称字段: ['nameField'],
+  建档必填字段: ['requiredFields'],
+  必须整档新建: ['requireRoot', 'bool'],
+  名称唯一: ['uniqueName', 'bool'],
   公开名号字段: ['aliasField'],
   归属字段: ['ownerField'],
   引用字段: ['referenceFields'],
@@ -200,7 +203,7 @@ export function parseKitEntries({ entries, parse, variables = null }) {
     for (const [path, raw] of Object.entries(value)) {
       if (!isObj(raw)) { outRules[path] = raw; continue; }
       const r = clone(raw);
-      for (const [zh, en] of [['类型','type'], ['引用','reference'], ['可写','writable'], ['可读','readable'], ['权限','permission']]) {
+      for (const [zh, en] of [['类型','type'], ['引用','reference'], ['键引用','referenceKeys'], ['可写','writable'], ['可读','readable'], ['权限','permission']]) {
         if (Object.hasOwn(r, zh) && !Object.hasOwn(r, en)) r[en] = r[zh];
         delete r[zh];
       }

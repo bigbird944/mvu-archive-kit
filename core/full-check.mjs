@@ -1,4 +1,5 @@
 import { fullFields } from './full-fields.mjs';
+import { fieldRuleAt as customRuleAt } from './field-rules.mjs';
 
 // 模型和外部直写不能通过替换父对象顺带改掉这些字段。手机业务入口另有逐项检查。
 const reservedFields = new Set([
@@ -14,45 +15,8 @@ const invalidKey=k=>!k || /[./~[\]\\]|^(?:__proto__|constructor|prototype)$/.tes
 const byPath=(value,path)=>path.reduce((o,k)=>fullOwn(o,k)?o[k]:undefined,value);
 const sameValue=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=(id,domain)=>fullFields.prefixes[domain]?.some(p=>id.startsWith(p)&&/^\d{5,}$/.test(id.slice(p.length)));
-const split = path => String(path ?? '').split('.').filter(Boolean);
-const patternMatch = (pattern, path) => {
-  const a = split(pattern), b = Array.isArray(path) ? path : split(path);
-  return a.length === b.length && a.every((x, i) => x === '*' || x === b[i]);
-};
-const findRule = (rules, path) => {
-  if (!rules || typeof rules !== 'object') return null;
-  let best = null, score = -1;
-  for (const [pattern, rule] of Object.entries(rules)) {
-    if (!patternMatch(pattern, path)) continue;
-    const s = split(pattern).filter(x => x !== '*').length;
-    if (s > score) { score = s; best = rule; }
-  }
-  return best;
-};
-const customRuleAt = (decl, parts) => {
-  const p = Array.isArray(parts) ? parts : split(parts);
-  let best = null, score = -1;
-  const top = decl?.fieldRules;
-  if (top && typeof top === 'object') {
-    const rule = findRule(top, p);
-    if (rule) { best = rule; score = split(Object.keys(top).find(k => patternMatch(k, p)) || '').filter(x => x !== '*').length; }
-  }
-  for (const col of (Array.isArray(decl?.collections) ? decl.collections : [])) {
-    const base = split(col.path);
-    if (p.length <= base.length || !base.every((x, i) => x === p[i])) continue;
-    const rel = p.slice(base.length + 1);
-    const rules = col.fieldRules;
-    if (!rules || typeof rules !== 'object') continue;
-    for (const [pattern, rule] of Object.entries(rules)) {
-      if (!patternMatch(pattern, rel)) continue;
-      const s = split(pattern).filter(x => x !== '*').length;
-      if (s > score) { score = s; best = rule; }
-    }
-  }
-  return best;
-};
 const checkCustomType = (type, value, path) => {
-  const fail = msg => { const e = Error(path.join('.') + ' ' + msg); e.code = 'field-type'; throw e; };
+  const fail = msg => { const e = Error(path.join('.') + ' ' + msg); Object.assign(e, {code:'field-type', path:path.slice(), expected:type, actual:value}); throw e; };
   if (type && typeof type === 'object' && !Array.isArray(type) && Object.hasOwn(type, 'enum')) {
     if (!type.enum.includes(value)) fail('值不在允许选项中');
     return;
@@ -83,9 +47,40 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model',decl
   const known=(domain,key)=>key==='char00000' && domain==='角色' ||
     validId(key,domain) && (created.includes(key)||fullOwn(byPath(stat,domain.split('.')),key)||fullOwn(store.objects?.[domain],key));
   function inspect(path,value,{remove=false,delta=false}={}){
-    const error=(parts,msg)=>{throw Error(parts.join('.')+' '+msg)};
+    const error=(parts,msg,expected=null,actual=byPath(value,parts.slice(path.length)))=>{
+      const e=Error(parts.join('.')+' '+msg);
+      Object.assign(e,{code:'field-check',path:parts.slice(),expected,actual});throw e;
+    };
     if(!path.length) error(path,'不能整表覆盖');
     const rootPath = path.slice();
+    function protectCustom(parts,old,next){
+      if(writer==='phone'||sameValue(old,next))return;
+      if(customRuleAt(declarations,parts)?.writable===false)error(parts,'只读字段不能由模型写');
+      if(old&&typeof old==='object')for(const [key,x] of Object.entries(old))
+        protectCustom([...parts,key],x,fullOwn(next,key)?next[key]:undefined);
+    }
+    protectCustom(path,byPath(stat,path),remove?undefined:value);
+    function customCheck(type,parts,left,v,old){
+      const rule=customRuleAt(declarations,parts);
+      if(rule?.writable===false && writer!=='phone')error(parts,'只读字段不能由模型写');
+      function child(k,tail,x){
+        if(typeof k!=='string'||invalidKey(k))error([...parts,k],'键名无效');
+        let next;
+        if(Array.isArray(type)||type==='array'||type==='列表'){
+          if(!/^(?:0|[1-9]\d*|-)$/.test(k))error(parts,'列表需要下标');
+          next=Array.isArray(type)?type[0]??'unknown':'unknown';
+        }else if(type==='object'||type==='对象'||type==='unknown')next='unknown';
+        else if(type && typeof type==='object' && !fullOwn(type,'enum') && fullOwn(type,k))next=type[k];
+        else error([...parts,k],'字段不存在');
+        customCheck(next,[...parts,k],tail,x,fullOwn(old,k)?old[k]:undefined);
+      }
+      if(left.length)return child(left[0],left.slice(1),v);
+      if(remove)return;
+      if(delta && !['number','数字'].includes(type) && !(type==='unknown'&&typeof old==='number'))
+        error(parts,'只能增减数字');
+      checkCustomType(type,v,parts);
+      if(v && typeof v==='object')for(const [k,x] of Object.entries(v))child(k,[],x);
+    }
     function walk(type,parts,pattern,left,v,old){
       const name=pattern.join('.');
       const declared = customRuleAt(declarations, parts);
@@ -125,7 +120,7 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model',decl
             if (custom) {
               if (custom.writable === false && writer !== 'phone') error([...parts, k], '只读字段不能由模型写');
               if (custom.type === undefined) error([...parts, k], '字段规则缺少类型声明');
-              checkCustomType(custom.type, x, [...parts, k]);
+              customCheck(custom.type, [...parts, k], tail, x, fullOwn(old,k)?old[k]:undefined);
               return;
             }
             const handled = typeof onUnknown === 'function' && onUnknown({ path: [...parts, k], relative: [...parts, k].slice(rootPath.length), rootPath: rootPath.slice(), value: x });
@@ -144,7 +139,7 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model',decl
       if(type?.enum){
         if(!type.enum.includes(v))error(parts,'值不在允许选项中');
       } else if(typeof type==='string'){
-        if(typeof v!==type || type==='number'&&!Number.isFinite(v))error(parts,'错误类型，应为'+({string:'文字',number:'数字',boolean:'真假值'})[type]);
+        if(typeof v!==type || type==='number'&&!Number.isFinite(v))error(parts,'错误类型，应为'+({string:'文字',number:'数字',boolean:'真假值'})[type],type,v);
         if(/^角色\.\*\.关系\.\*\.(好感|信任|依赖|敌意|亲密|恐惧)$/.test(name) && !delta && Math.abs(v)>100)error(parts,'数值超出范围');
         if(/^角色\.\*\.(风格|观念|性格特征|偏好|习惯|特异点)\.\*\.名称$/.test(name) && (!v.trim()||v.length>80))error(parts,'名称为空或过长');
       } else {

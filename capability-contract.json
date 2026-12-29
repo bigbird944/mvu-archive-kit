@@ -1,5 +1,28 @@
 {
   "schemaVersion": 1,
+  "plugin": {
+    "name": "mvu-archive-kit",
+    "contractVersion": 1,
+    "input": "mvu-commands",
+    "diagnosticsEvent": "mvu-archive:update-diagnostics",
+    "capabilities": ["preflightUpdate", "inspectUpdate", "fieldRules", "referenceKeys", "fullwidthTempKeys", "creationChecks"],
+    "atomicScope": "plugin-preflight-only",
+    "updateDiagnostics": [
+      "floor",
+      "stage",
+      "status",
+      "atomic",
+      "executed",
+      "persisted",
+      "assigned",
+      "conflicts",
+      "dangling",
+      "items",
+      "rejected",
+      "references"
+    ],
+    "transactionNote": "旧卡保持原执行策略。atomicPreflight 可选开启整批插件预检，仅覆盖插件发号、字段保护及引用检查，不覆盖 MVU 执行、卡内业务校验和服务器保存。persisted 为 unknown，不能据此宣称已落盘。"
+  },
   "minimum": { "sillytavern": "1.18.0", "tavernHelper": null },
   "requirements": [
     { "id": "host-context", "owner": "sillytavern", "symbol": "SillyTavern.getContext", "required": true, "fallback": null },

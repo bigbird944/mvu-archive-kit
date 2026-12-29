@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, cpSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { splitPath } from '../core/core.mjs';
 
 export function adaptUpHost(source) {
   let code = source.replaceAll('\r\n', '\n');
@@ -18,6 +19,11 @@ export function adaptUpHost(source) {
   const lib = readFileSync(new URL('../core/upfull.mjs', import.meta.url), 'utf8').replace(/^export /gm, '');
   insert("const EXT_ID = 'tw-uniphone-suite';", `
   const fullKit = (() => {
+    const customRuleAt = (() => {
+      const splitPath = ${splitPath.toString()};
+      ${readFileSync(new URL('../core/field-rules.mjs',import.meta.url),'utf8').replace(/^import .+$/gm,'').replace(/^export /gm,'')}
+      return fieldRuleAt;
+    })();
     ${['full-fields','full-check'].map(id=>readFileSync(new URL('../core/'+id+'.mjs',import.meta.url),'utf8').replace(/^import .+$/gm,'').replace(/^export /gm,'')).join('\n')}
     ${lib}
     ${readFileSync(new URL('../core/up-ai.mjs',import.meta.url),'utf8').replace(/^export /gm,'')}
