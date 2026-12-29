@@ -66,10 +66,10 @@ export function createKnowledge(host, invalidate) {
     return load(host.context(),host.getConfig());
   }
   function snapshot() {
-    const {chat,path,config,ledger} = current();
+    const {chat,path,config,ledger,entries} = current();
     if (focus && (focus.chat !== chat || focus.path !== path)) throw changed();
     const view = focus || ledger.batches.at(-1)?.batch;
-    const result = projectKnowledge(config,ledger,view?.observer,view?.time);
+    const result = projectKnowledge(config,ledger,view?.observer,view?.time,entries);
     const initial = epoch, previousConfig = structuredClone(config);
     let expired = false;
     result.valid = () => {
@@ -119,7 +119,7 @@ export function createKnowledge(host, invalidate) {
       }
       const added = appendBatch(draft,batch,floor,config,entries);
       // 先试建材料，格式异常时不落盘。
-      projectKnowledge(config,draft,batch.observer,batch.time);
+      projectKnowledge(config,draft,batch.observer,batch.time,entries);
       review(stage,{...info,batch,seed:meta?.seed ?? seed,after:stat,ledger});
       verify();
       return added ? batch : null;
@@ -133,12 +133,12 @@ export function createKnowledge(host, invalidate) {
       },
       inspect(observer,time) {
         verify();
-        const {variables,store,pages} = projectKnowledge(config,ledger,observer,time);
+        const {variables,store,pages} = projectKnowledge(config,ledger,observer,time,entries);
         return {variables,store,pages};
       },
       focus(observer,time) {
         verify();
-        projectKnowledge(config,ledger,observer,time);
+        projectKnowledge(config,ledger,observer,time,entries);
         reset();
         focus = {chat,path:base.path,observer,time};
       },

@@ -543,3 +543,100 @@ test('旧个人模板和任意附加字段保持原义，不能借旧模板、�
   assert.deepEqual(h.begin().inspect('甲',4).store.dex[skill.id].data,a.data);
   clean([h.api.get(skill.id),h.generate()]);
 });
+
+test('逐条准许正文型号，原话和译文同存，默认规则、隐藏字段和编号键不变',async()=>{
+  const h=fixture(),quote={原文:'RX100が好き。ILCE-6000 も。',中文译文:'我喜欢 RX100，也喜欢 ILCE-6000。'};
+  const allowed={...item,kind:'variable',textCodes:['RX100','ILCE-6000'],
+    data:{名称:'铜扣',对话:[quote],幕后:'RX100',注释:{RX100:'私有批注',公开:'RX100'},
+      混入:'RX100とchar00999',归属:['RX100'],长号:'RX10000',另一个:'RX101'}};
+  const plain=mat('item00002','便签',{data:{名称:'便签',说明:'RX100'}});
+  await h.commit(batch('formats',[allowed,plain]));
+  for(const check of [()=>{},h.reopen]){
+    check();
+    assert.deepEqual(h.api.get(item.key).data,{名称:'铜扣',对话:[quote],注释:{公开:'RX100'}});
+    assert.equal(h.api.get(plain.key).data.说明,undefined);
+    assert.deepEqual(h.api.knowledge.visible().variables.物件[item.key].对话,[quote]);
+    const prompt=h.generate();
+    assert.ok(prompt.includes(quote.原文)&&prompt.includes(quote.中文译文));
+    clean(prompt);
+    assert.doesNotMatch(prompt,/RX101|RX10000|私有批注|textCodes/);
+  }
+});
+
+test('型号与其他人实际编号、已配前缀、分级前缀及共享模板撞号时仍隐藏',async()=>{
+  const h=fixture();
+  h.config.collections[0].uid={prefix:'RX',by:{field:'地区',map:{甲:'NC'}}};
+  const codes=['RX100','NC101','AB123','DK654','QR999','CD400'];
+  const marked={...item,textCodes:codes,data:{名称:'铜扣',列表:codes}};
+  const privateIds=['ab-123','DK654'].map(key=>mat(key,'私有名称',{who:'乙'}));
+  await h.commit({...batch('overlap',[marked,...privateIds]),sharedTemplates:[
+    {id:'QR999',publisher:'乙',collection:'物件',data:{名称:'私有模板'}}
+  ]});
+  assert.deepEqual(h.api.get(item.key).data.列表,['CD400']);
+  assert.doesNotMatch(h.generate(),/AB123|DK654|QR999|NC101|RX100|私有/);
+  h.reopen();
+  assert.deepEqual(h.api.get(item.key).data.列表,['CD400']);
+});
+
+test('正文型号不能用于授权常规编号、补出无效引用或读取未获知的原文',async()=>{
+  const h=fixture();
+  for(const textCodes of [['char00001'],['CHAR00001'],['RX100.*'],['RX100','RX100'],'RX100'])
+    assert.throws(()=>h.begin().preview(batch('invalid',[{...item,textCodes}])),/正文型号/);
+  await assert.rejects(h.commit(batch('unseen',[{...item,textCodes:['RX100'],refs:['RX100']}])),/尚未获知/);
+  await h.commit(batch('personal',[{...item,who:'乙',textCodes:['RX100'],data:{名称:'铜扣',原文:'RX100が好き。'}}]));
+  assert.equal(h.api.get(item.key),null);
+  assert.doesNotMatch(h.generate(),/RX100/);
+});
+
+test('不同题材的正文型号只属于当条发现，换人、重开和更正都不继承',async()=>{
+  const h=fixture(), codes=['GT500','NH123','XR-2048','RX100'];
+  const data={名称:'记录',列表:codes,原话:'见过 GT500，也见过 NH123。',混入:'RX100 与 char00999',
+    归属:'GT500',常见:['NH123'],内部:{_注:'GT500',$注:'RX100',底稿:'NH123',公开:'XR-2048'}};
+  const rows=['archive','variable','entry'].map((kind,i)=>mat('note0000'+i,'记录',{kind,data,textCodes:codes}));
+  await h.commit(batch('first',[...rows,{...rows[1],id:'other',who:'乙',textCodes:[]}]));
+  const expected={名称:'记录',列表:codes,原话:data.原话,内部:{公开:'XR-2048'}};
+  for(const reopen of [()=>{},h.reopen]){
+    reopen();
+    for(const {key} of rows) assert.deepEqual(h.api.get(key).data,
+      key===rows[2].key?{...expected,消息截至:1}:expected);
+    assert.deepEqual(h.api.knowledge.visible().pages[0].data.列表,codes);
+    const prior=h.rt.knowledge.snapshot();
+    h.begin().focus('乙',3);
+    assert.equal(prior.valid(),false);
+    assert.deepEqual(h.api.get(rows[1].key).data,{名称:'记录'});
+    assert.doesNotMatch(h.generate(),/GT500|NH123|XR-2048|RX100/);
+    h.begin().focus('甲',3);
+    assert.deepEqual(h.api.knowledge.visible().variables.物件[rows[1].key],expected);
+  }
+  const {textCodes,...previous}=rows[1];
+  await h.commit(batch('edit',[{...previous,id:'replacement',corrects:previous.id,recorded:4}],4));
+  h.reopen();
+  assert.deepEqual(h.api.get(previous.key).data,{名称:'记录'});
+  assert.deepEqual(h.begin().inspect('甲',3).variables.物件[previous.key],expected);
+});
+
+test('底稿未引用编号、私有模板和共享模板的连接符变体均不得借型号透出',async()=>{
+  const h=fixture();
+  h.extensions.mvk_history.editions[0].entries.push({id:'pg_123',text:'私有底稿'});
+  const codes=['PG123','PG-123','AB-4321','CD789','EF999','GT500'];
+  const marked={...item,kind:'variable',textCodes:codes,data:{名称:'便签',列表:codes}};
+  await h.commit({...batch('check',[marked,mat('aB_4321','私有模板',{kind:'template',who:'乙'}),
+    mat('ef-999','私有对象',{who:'乙'})]),sharedTemplates:[
+    {id:'cd-789',publisher:'乙',collection:'物件',data:{名称:'私有共享'}}
+  ]});
+  for(const reload of [()=>{},h.reopen]){
+    reload();
+    assert.deepEqual(h.api.get(item.key).data.列表,['GT500']);
+    assert.deepEqual(h.begin().inspect('甲',3).variables.物件[item.key].列表,['GT500']);
+    assert.doesNotMatch(h.generate(),/PG-?123|AB-4321|CD789|EF999|私有/);
+  }
+});
+
+test('只放行完整拼写，不能从更长的编号或其他类型的记录借用声明',async()=>{
+  const h=fixture();
+  const textCodes=['RX100'],data={名称:'便签',列表:['RX100','RX100。','rx100','RX-100','RX1000','RX100A','RX100-123','RX100_X']};
+  for(const kind of ['template','sharedTemplate','summary'])
+    assert.throws(()=>h.begin().preview(batch('bad',[{...item,kind,textCodes}])),/正文型号/);
+  await h.commit(batch('ok',[{...item,data,textCodes}]));
+  assert.deepEqual(h.api.get(item.key).data.列表,['RX100','RX100。']);
+});

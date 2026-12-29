@@ -108,6 +108,11 @@ export function appendBatch(ledger, batch, floor, config, entries, {replay = fal
           '发现缺少来源、人物或有效时间');
         if (row.entry !== undefined) requireThat(entries.has(row.entry), '史料引用无效');
         requireThat(row.refs === undefined || Array.isArray(row.refs) && row.refs.every(id));
+        if (row.textCodes !== undefined) {
+          requireThat(['archive','variable','entry'].includes(row.kind) && Array.isArray(row.textCodes) &&
+            row.textCodes.every(v => typeof v === 'string' && /^[A-Z]{2,8}-?\d{3,4}$/.test(v)) &&
+            new Set(row.textCodes).size === row.textCodes.length, '正文型号应逐项列出且不可重复');
+        }
         if (row.kind === 'summary') {
           requireThat(typeof row.text === 'string');
         } else if (row.kind === 'sharedTemplate') {
@@ -136,30 +141,66 @@ export function appendBatch(ledger, batch, floor, config, entries, {replay = fal
   return true;
 }
 
+// 卡端逐条确认的短型号只豁免正文字符串，不参与编号授权。真实对象和已配置前缀优先。
+const comparable = key => key.replace(/[-_]/g,'').toUpperCase();
+function reservedCodes(config,ledger,entries) {
+  const reserved = new Set();
+  const reserve = key => { if (typeof key === 'string' && UID_LIKE.test(key)) reserved.add(comparable(key)); };
+  // 底稿即使从未被引用也占用编号。只查锁定版本的键，不读取正文。
+  for (const key of entries.keys()) reserve(key);
+  for (const c of config.collections) if (c.uid) {
+    for (const prefix of [c.uid.prefix,...Object.values(c.uid.by?.map ?? {})]) reserved.add(prefix.toUpperCase());
+  }
+  for (const row of ledger.discoveries) {
+    reserve(row.key);
+    reserve(row.who);
+    reserve(row.id);
+  }
+  for (const {batch} of ledger.batches) {
+    reserve(batch.id);
+    reserve(batch.observer);
+  }
+  for (const name of ['sharedTemplates','intervals','events','consequences']) {
+    for (const row of ledger[name] || []) {
+      reserve(row.id);
+      reserve(row.publisher);
+      reserve(row.subject);
+    }
+  }
+  return reserved;
+}
+
 // 先裁字段及未见过的编号，再建立名称、反向索引和关联。归属必须是明确的编号，禁止同名猜测。
-function prune(value, visible) {
+function prune(value, visible, codes) {
   if (typeof value === 'string') {
-    const ids = value.match(/[A-Za-z]{2,}[-_]?\d{3,}/g) || [];
-    return ids.every(k => visible.has(k)) ? value : undefined;
+    for (const {0:key,index} of value.matchAll(/[A-Za-z]{2,}[-_]?\d{3,}/g)) {
+      if (visible.has(key)) continue;
+      // 只给整段型号例外。RX100A、RX100-123 等不能从 RX100 借用许可。
+      if (!codes?.has(key) || /[\w-]/.test(value.charAt(index-1)) ||
+          /[\w-]/.test(value.charAt(index+key.length))) return undefined;
+    }
+    return value;
   }
   if (Array.isArray(value)) {
-    const kept = value.map(x => prune(x,visible)).filter(x => x !== undefined);
+    const kept = value.map(x => prune(x,visible,codes)).filter(x => x !== undefined);
     return value.length && !kept.length ? undefined : kept;
   }
   if (!object(value)) return value;
   const out = {};
   for (const [k,v] of Object.entries(value)) {
     if (k.startsWith('_') || prune(k,visible) === undefined) continue;
-    const kept = prune(v,visible);
+    const kept = prune(v,visible,codes);
     if (kept !== undefined) out[k] = kept;
   }
   return Object.keys(value).length && !Object.keys(out).length ? undefined : out;
 }
 
-function material(row, config, visible) {
+function material(row, config, visible, reserved) {
   const col = config.collections.find(c => c.id === row.collection);
   const allowed = new Set([row.key,...(row.refs || []).filter(ref=>visible.has(ref))]);
-  const data = prune(stripHidden(col,row.data),allowed);
+  const codes = row.textCodes && new Set(row.textCodes.filter(code =>
+    !reserved.has(comparable(code)) && !reserved.has(code.match(/^[A-Z]+/)[0])));
+  const data = prune(stripHidden(col,row.data),allowed,codes);
   if (!data) return null;
   // 不让名称匹配绕过明确的指向，特别是重名的物主和模板。
   for (const field of [col.ownerField || config.recall.ownerField,col.commonField].filter(Boolean)) {
@@ -173,7 +214,7 @@ function material(row, config, visible) {
   return {col,data};
 }
 
-export function projectKnowledge(config, ledger, who, at) {
+export function projectKnowledge(config, ledger, who, at, entries) {
   const latest = ledger.batches.at(-1)?.batch;
   requireThat(id(who) && time(at) && latest && at <= latest.time, '尚无可用的已确认视角');
   const rows = new Map();
@@ -191,11 +232,12 @@ export function projectKnowledge(config, ledger, who, at) {
   }
   // 一条资料若裁完后没有任何内容，它也不能在别人的字段里留下编号或空标题。
   const materials = new Map();
+  const reserved = Array.from(rows.values()).some(r=>r.textCodes?.length) ? reservedCodes(config,ledger,entries) : null;
   let changed;
   do {
     changed = false;
     for (const key of visible) {
-      const item = material(rows.get(key),config,visible);
+      const item = material(rows.get(key),config,visible,reserved);
       if (item) materials.set(key,item);
       else {
         visible.delete(key);
