@@ -166,6 +166,24 @@ export function assignUids({ config, stat, store, commands, floor }) {
   return out;
 }
 
+/** 过滤掉同轮已分配、但后续字段保护已经删掉的对象编号。 */
+export function survivingCreated({ config, commands, assigned = [] }) {
+  if (!Array.isArray(assigned) || !Array.isArray(commands)) return [];
+  const out = [];
+  for (const item of assigned) {
+    const col = config?.collections?.find(c => c.id === item.collection);
+    if (!col || typeof item.uid !== 'string') continue;
+    const base = splitPath(col.path);
+    const kept = commands.some(c => {
+      if (!isObj(c) || ['delete', 'remove'].includes(c.type)) return false;
+      const target = commandTarget(c);
+      return Array.isArray(target) && target.length > base.length && base.every((s, i) => target[i] === s) && target[base.length] === item.uid;
+    });
+    if (kept) out.push(item.uid);
+  }
+  return out;
+}
+
 /**
  * 引用校验（第 18 条，参考规范 §4.3「指向不存在的编号就丢弃」）：这一轮指令写进去的值里，长得像编号（某个编号集合的前缀 + 5 位数字）、
  * 但变量里、仓库里都没有、这一轮也没新建的，是模型编出来或抄错的编号。
@@ -216,8 +234,30 @@ export function checkReferences({ config, stat, store, commands, created = [] })
     const last = fieldPath.at(-1);
     return fields.some(f => f === full || f === last);
   };
+  const declaredRule = (col, fieldPath) => {
+    const parts = Array.isArray(fieldPath) ? fieldPath : splitPath(fieldPath);
+    const match = (rules, rel) => {
+      if (!isObj(rules)) return null;
+      let best = null, score = -1;
+      for (const [pattern, rule] of Object.entries(rules)) {
+        const p = splitPath(pattern);
+        if (p.length !== rel.length || p.some((x, i) => x !== '*' && x !== rel[i])) continue;
+        const s = p.filter(x => x !== '*').length;
+        if (s > score) { score = s; best = rule; }
+      }
+      return best;
+    };
+    const top = match(config?.fieldRules, parts);
+    if (top) return top;
+    if (!col) return null;
+    const base = splitPath(col.path);
+    const rel = base.every((s, i) => parts[i] === s) ? parts.slice(base.length + 1) : parts;
+    return match(col.fieldRules, rel);
+  };
   const isReferenceField = (col, fieldPath, inherited = false) => {
     const last = fieldPath.at(-1) || '';
+    const declared = declaredRule(col, fieldPath);
+    if (declared && typeof declared.reference === 'boolean') return declared.reference;
     if (fieldIs(col, col?.textFields, fieldPath)) return false;
     if (fieldIs(col, col?.referenceFields, fieldPath)) return true;
     if (col?.ownerField && last === col.ownerField) return true;
@@ -259,7 +299,7 @@ export function checkReferences({ config, stat, store, commands, created = [] })
     const target = commandTarget(c) || [];
     const col = colOf(target);
     const base = col ? splitPath(col.path).length + 1 : 0;
-    const fields = col && target.length > base ? target.slice(base) : target.slice(-1);
+    const fields = col && target.length > base ? target.slice(base) : target;
     if (bad(value) && isReferenceField(col, fields)) { out.dropped.push({ path: pathOf(c), value }); commands.splice(i, 1); continue; }
     if (!isObj(value) && !Array.isArray(value)) continue;
     const before = out.pruned.length;
@@ -271,13 +311,26 @@ export function checkReferences({ config, stat, store, commands, created = [] })
 }
 
 // 只对安装新版全面向的卡执行，原生 MVU 卡和旧结构沿用自己的协议。
-export function guardFullCommands({stat,store,commands,created=[],meta}) {
+export function guardFullCommands({stat,store,commands,created=[],meta={},config=null}) {
   const rejected=[];
+  const diagnostics=[];
   if(!Array.isArray(commands))return rejected;
   let pending=created.slice();
+  const deleteAt = (value, relative) => {
+    if (!relative.length || !isObj(value)) return false;
+    let cur = value;
+    for (const key of relative.slice(0, -1)) {
+      if (!cur || typeof cur !== 'object' || !(key in cur)) return false;
+      cur = cur[key];
+    }
+    const key = relative.at(-1);
+    if (!cur || typeof cur !== 'object' || !(key in cur)) return false;
+    delete cur[key];
+    return true;
+  };
   // 新建被拒绝后，重新检查同轮其他指令对它的引用。
   for(;;){
-    const check=fieldGuard({stat,store,created:pending,meta:{...meta,upFull:!!meta.upFull}});
+    const check=fieldGuard({stat,store,created:pending,meta:{...meta,upFull:!!meta.upFull},declarations:config || meta?.declarations});
     let retry=false;
     for(let i=commands.length-1;i>=0;i--){
       const c=commands[i], path=commandTarget(c);
@@ -289,6 +342,23 @@ export function guardFullCommands({stat,store,commands,created=[],meta}) {
         if(path[0]==='角色' && path.length===2 && !remove && (stat.角色?.[path[1]]||(!pending.includes(path[1])&&store?.objects?.角色?.[path[1]])))throw Error('该角色已存在，请逐字段修改');
         check(path,value,{remove,delta:['add','delta'].includes(c.type)});
       }catch(e){
+        if (e.code === 'unknown-field') {
+          const raw = c.args.at(-1);
+          const parsed = parseValue(raw);
+          const relative = Array.isArray(e.relative) ? e.relative : [];
+          const rootWrite = c.type === 'insert' && c.args.length >= 3;
+          if (rootWrite && relative.length && isObj(parsed) && deleteAt(parsed, relative)) {
+            const next = typeof raw === 'string' ? JSON.stringify(parsed) : parsed;
+            c.args[c.args.length - 1] = next;
+            diagnostics.push({ path: e.path?.join('.') || path.join('.'), reason: '字段未登记，已跳过该字段并保留对象其余内容' });
+            retry = true;
+            continue;
+          }
+          rejected.push({command:c,reason:(e.message||'字段不存在')+'；请在卡的适配配置里声明字段规则'});
+          commands.splice(i,1);
+          if(c.type==='insert' && pending.includes(path.at(-1))){ pending=pending.filter(id=>id!==path.at(-1)); retry=true; }
+          continue;
+        }
         rejected.push({command:c,reason:e.message});
         commands.splice(i,1);
         if(c.type==='insert' && pending.includes(path.at(-1))){
@@ -297,6 +367,10 @@ export function guardFullCommands({stat,store,commands,created=[],meta}) {
         }
       }
     }
-    if(!retry)return rejected.reverse();
+    if(!retry){
+      const out = rejected.reverse();
+      if (diagnostics.length) out.diagnostics = diagnostics;
+      return out;
+    }
   }
 }

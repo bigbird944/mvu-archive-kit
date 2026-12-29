@@ -14,14 +14,82 @@ const invalidKey=k=>!k || /[./~[\]\\]|^(?:__proto__|constructor|prototype)$/.tes
 const byPath=(value,path)=>path.reduce((o,k)=>fullOwn(o,k)?o[k]:undefined,value);
 const sameValue=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=(id,domain)=>fullFields.prefixes[domain]?.some(p=>id.startsWith(p)&&/^\d{5,}$/.test(id.slice(p.length)));
-export function fieldGuard({stat,store={},created=[],meta={},writer='model'}) {
+const split = path => String(path ?? '').split('.').filter(Boolean);
+const patternMatch = (pattern, path) => {
+  const a = split(pattern), b = Array.isArray(path) ? path : split(path);
+  return a.length === b.length && a.every((x, i) => x === '*' || x === b[i]);
+};
+const findRule = (rules, path) => {
+  if (!rules || typeof rules !== 'object') return null;
+  let best = null, score = -1;
+  for (const [pattern, rule] of Object.entries(rules)) {
+    if (!patternMatch(pattern, path)) continue;
+    const s = split(pattern).filter(x => x !== '*').length;
+    if (s > score) { score = s; best = rule; }
+  }
+  return best;
+};
+const customRuleAt = (decl, parts) => {
+  const p = Array.isArray(parts) ? parts : split(parts);
+  let best = null, score = -1;
+  const top = decl?.fieldRules;
+  if (top && typeof top === 'object') {
+    const rule = findRule(top, p);
+    if (rule) { best = rule; score = split(Object.keys(top).find(k => patternMatch(k, p)) || '').filter(x => x !== '*').length; }
+  }
+  for (const col of (Array.isArray(decl?.collections) ? decl.collections : [])) {
+    const base = split(col.path);
+    if (p.length <= base.length || !base.every((x, i) => x === p[i])) continue;
+    const rel = p.slice(base.length + 1);
+    const rules = col.fieldRules;
+    if (!rules || typeof rules !== 'object') continue;
+    for (const [pattern, rule] of Object.entries(rules)) {
+      if (!patternMatch(pattern, rel)) continue;
+      const s = split(pattern).filter(x => x !== '*').length;
+      if (s > score) { score = s; best = rule; }
+    }
+  }
+  return best;
+};
+const checkCustomType = (type, value, path) => {
+  const fail = msg => { const e = Error(path.join('.') + ' ' + msg); e.code = 'field-type'; throw e; };
+  if (type && typeof type === 'object' && !Array.isArray(type) && Object.hasOwn(type, 'enum')) {
+    if (!type.enum.includes(value)) fail('值不在允许选项中');
+    return;
+  }
+  if (Array.isArray(type)) {
+    if (!Array.isArray(value)) fail('错误类型，应为列表');
+    if (type.length) value.forEach((x, i) => checkCustomType(type[0], x, [...path, String(i)]));
+    return;
+  }
+  if (type && typeof type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('错误类型，应为对象');
+    for (const [k, x] of Object.entries(value)) {
+      if (!Object.hasOwn(type, k)) fail(`字段不存在「${k}」`);
+      checkCustomType(type[k], x, [...path, k]);
+    }
+    return;
+  }
+  if (type === 'array' || type === '列表') { if (!Array.isArray(value)) fail('错误类型，应为列表'); return; }
+  if (type === 'object' || type === '对象') { if (!value || typeof value !== 'object' || Array.isArray(value)) fail('错误类型，应为对象'); return; }
+  const aliases = { 文字: 'string', 数字: 'number', 真假值: 'boolean', 布尔: 'boolean', 字符串: 'string' };
+  const wanted = aliases[type] || type;
+  if (wanted === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) fail('错误类型，应为数字');
+  else if (wanted === 'string' && typeof value !== 'string') fail('错误类型，应为文字');
+  else if (wanted === 'boolean' && typeof value !== 'boolean') fail('错误类型，应为真假值');
+};
+
+export function fieldGuard({stat,store={},created=[],meta={},writer='model',declarations=null,onUnknown=null}) {
   const known=(domain,key)=>key==='char00000' && domain==='角色' ||
     validId(key,domain) && (created.includes(key)||fullOwn(byPath(stat,domain.split('.')),key)||fullOwn(store.objects?.[domain],key));
   function inspect(path,value,{remove=false,delta=false}={}){
     const error=(parts,msg)=>{throw Error(parts.join('.')+' '+msg)};
     if(!path.length) error(path,'不能整表覆盖');
+    const rootPath = path.slice();
     function walk(type,parts,pattern,left,v,old){
       const name=pattern.join('.');
+      const declared = customRuleAt(declarations, parts);
+      if (!left.length && declared?.writable === false && writer !== 'phone') error(parts,'只读字段不能由模型写');
       if(meta.upFull===false && fullFields.phone.includes(name) ||
          meta.withRules===false && fullFields.rules.includes(name) ||
          meta.summaryMode==='keep-original' && /^记事\.(摘要|总结|大总结)$/.test(name))error(parts,'未启用');
@@ -53,8 +121,19 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model'}) {
           child=type['*'];field='*';
         } else {
           if(!type||typeof type!=='object'||!fullOwn(type,k)){
+            const custom = customRuleAt(declarations, [...parts, k]);
+            if (custom) {
+              if (custom.writable === false && writer !== 'phone') error([...parts, k], '只读字段不能由模型写');
+              if (custom.type === undefined) error([...parts, k], '字段规则缺少类型声明');
+              checkCustomType(custom.type, x, [...parts, k]);
+              return;
+            }
+            const handled = typeof onUnknown === 'function' && onUnknown({ path: [...parts, k], relative: [...parts, k].slice(rootPath.length), rootPath: rootPath.slice(), value: x });
+            if (handled === true) return;
             const hint=typeof type==='object'&&Object.keys(type).find(f=>f.length===k.length&&[...f].filter((c,i)=>c!==k[i]).length===1);
-            error([...parts,k],'字段不存在'+(hint?'，请核对「'+hint+'」':''));
+            const e = Error([...parts,k].join('.')+' 字段不存在'+(hint?'，请核对「'+hint+'」':''));
+            e.code = 'unknown-field'; e.path = [...parts, k]; e.relative = [...parts, k].slice(rootPath.length);
+            throw e;
           }
           child=type[k];
         }

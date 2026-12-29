@@ -44,6 +44,47 @@ const UID_LIKE = /^[A-Za-z]{2,}[-_]?\d{3,}$/; // 形如 char00057 的编号，�
 export { UID_LIKE };
 
 /**
+ * 卡作者可以给插件补充「全面向」没有收录的字段。规则只描述写入边界，
+ * 不会覆盖内置字段表的只读保护。值可以是类型字符串，也可以是
+ * { type, reference, writable, readable }。
+ */
+function normalizeFieldRules(value, label, errors) {
+  if (value === undefined || value === null) return {};
+  if (!isObj(value)) { errors.push(`${label} 应为 { 字段路径: 类型或规则 }`); return {}; }
+  const out = {};
+  for (const [path, raw] of Object.entries(value)) {
+    if (!path || typeof path !== 'string') { errors.push(`${label} 里的字段路径不能为空`); continue; }
+    let rule = raw;
+    if (typeof raw === 'string' || Array.isArray(raw)) rule = { type: clone(raw) };
+    else if (isObj(raw)) rule = clone(raw);
+    else { errors.push(`${label}.${path} 应写类型或规则对象`); continue; }
+    if (rule.permission !== undefined) {
+      if (['只读', 'readonly', 'read-only'].includes(rule.permission)) { rule.writable = false; rule.readable = true; }
+      else if (['只写', 'writeonly', 'write-only'].includes(rule.permission)) { rule.writable = true; rule.readable = false; }
+      else if (['读写', '可写', 'readwrite', 'read-write'].includes(rule.permission)) { rule.writable = true; rule.readable = true; }
+      delete rule.permission;
+    }
+    if (rule.type === undefined && rule.writable === undefined && rule.readable === undefined && rule.reference === undefined) {
+      errors.push(`${label}.${path} 缺少 type（字段类型）`); continue;
+    }
+    if (rule.type !== undefined && typeof rule.type !== 'string' && !Array.isArray(rule.type) && !isObj(rule.type)) {
+      errors.push(`${label}.${path}.type 应为 string、数组或对象`); continue;
+    }
+    for (const key of ['reference', 'writable', 'readable']) {
+      if (rule[key] !== undefined && typeof rule[key] !== 'boolean') errors.push(`${label}.${path}.${key} 应为 true 或 false`);
+    }
+    out[path] = rule;
+  }
+  return out;
+}
+const mergeFieldRuleSources = (base, types, permissions) => {
+  const out = isObj(base) ? clone(base) : {};
+  if (isObj(types)) for (const [path, type] of Object.entries(types)) out[path] = { ...(isObj(out[path]) ? out[path] : {}), type: clone(type) };
+  if (isObj(permissions)) for (const [path, permission] of Object.entries(permissions)) out[path] = { ...(isObj(out[path]) ? out[path] : {}), permission: clone(permission) };
+  return out;
+};
+
+/**
  * 去掉 `$` 开头的字段（一层层往下都去）：MVU 卡常用 `$meta` 这类字段放给脚本看的东西，模型不用看（驾驶员 12-11 定，第 22 条）。
  * 返回新的一份，不改原来的
  */
@@ -132,6 +173,7 @@ export function normalizeConfig(raw) {
 
   const seenIds = new Set();
   const seenPaths = [];
+  const topFieldRules = normalizeFieldRules(mergeFieldRuleSources(raw.fieldRules, raw.fieldTypes, raw.fieldPermissions), 'fieldRules', errors);
   const collections = (cols || []).map((c, i) => {
     const at = `collections[${i}]`;
     if (!isObj(c)) { errors.push(`${at} 必须是对象`); return null; }
@@ -198,6 +240,10 @@ export function normalizeConfig(raw) {
     };
     const referenceFields = fieldList(c.referenceFields ?? c.refFields, `${at}.referenceFields`);
     const textFields = fieldList(c.textFields, `${at}.textFields`);
+    const fieldRules = normalizeFieldRules(mergeFieldRuleSources(c.fieldRules ?? c.fields, c.fieldTypes, c.fieldPermissions), `${at}.fieldRules`, errors);
+    for (const [field, rule] of Object.entries(fieldRules)) {
+      if (rule.readable === false && !hiddenFields.includes(field)) hiddenFields.push(field);
+    }
     let aliasFields = [];
     if (Array.isArray(c.aliasField)) {
       if (c.aliasField.some(f => typeof f !== 'string')) errors.push(`${at}.aliasField 应为字段名或字段名数组`);
@@ -265,6 +311,7 @@ export function normalizeConfig(raw) {
       hiddenFields,
       referenceFields,
       textFields,
+      ...(Object.keys(fieldRules).length ? { fieldRules } : {}),
       uid: uidRule,
     };
   }).filter(Boolean);
@@ -281,6 +328,7 @@ export function normalizeConfig(raw) {
     version: 1,
     name: typeof raw.name === 'string' ? raw.name : '',
     collections,
+    ...(Object.keys(topFieldRules).length ? { fieldRules: topFieldRules } : {}),
     // 旧配置里的 snapshotKeep（每个对象留几份快照）已作废：存档改成完整的轨迹，不再按份数删（规格书 §9.20）。写了也不报错
     checkpointEvery: Math.max(1, num(raw.checkpointEvery, DEFAULTS.checkpointEvery, 'checkpointEvery')),
     backupInterval: num(raw.backupInterval, DEFAULTS.backupInterval, 'backupInterval'),

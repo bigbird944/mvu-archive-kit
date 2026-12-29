@@ -29,6 +29,9 @@ const SECTION_KEYS = {
   归属字段: ['ownerField'],
   引用字段: ['referenceFields'],
   普通文字字段: ['textFields'],
+  字段规则: ['fieldRules', 'fieldRules'],
+  字段类型: ['fieldTypes', 'fieldTypes'],
+  字段权限: ['fieldPermissions', 'fieldPermissions'],
   活跃字段: ['presence.field'],
   离场值: ['presence.absentValues'],
   离场例外字段: ['presence.exceptField'],
@@ -78,6 +81,9 @@ const PLUGIN_GROUPS = {
     每轮全量存: ['mirror', 'bool'], 移出时机: ['sweep', { 离场满层数: 'rounds', 玩家发消息时: 'user' }],
     原卡摘要: ['summary.mode', { 停用原卡的: 'replace-original', 停用本插件的: 'keep-original', 融合: 'merge' }],
     补足字段: ['fillFields', 'bool'],
+    字段规则: ['fieldRules', 'fieldRules'],
+    字段类型: ['fieldTypes', 'fieldTypes'],
+    字段权限: ['fieldPermissions', 'fieldPermissions'],
   } },
 };
 const TEMPLATE_KEYS = { 名字: 'name', 关键词: 'keywords', 版块: 'collection', 典型值: 'data', 填写建议: 'hints' };
@@ -186,6 +192,45 @@ export function parseKitEntries({ entries, parse, variables = null }) {
       } else setPath(target, key, clone(v));
     }
   }
+  // 兼容分开写的字段类型 / 字段权限。它们最后合并为 fieldRules，
+  // 这样运行时只需要一套校验入口。
+  const normalizeRuleText = value => {
+    if (!isObj(value)) return value;
+    const outRules = {};
+    for (const [path, raw] of Object.entries(value)) {
+      if (!isObj(raw)) { outRules[path] = raw; continue; }
+      const r = clone(raw);
+      for (const [zh, en] of [['类型','type'], ['引用','reference'], ['可写','writable'], ['可读','readable'], ['权限','permission']]) {
+        if (Object.hasOwn(r, zh) && !Object.hasOwn(r, en)) r[en] = r[zh];
+        delete r[zh];
+      }
+      if (r.permission !== undefined) {
+        const p = r.permission;
+        if (['只读', 'readonly', 'read-only'].includes(p)) { r.writable = false; r.readable = true; }
+        else if (['只写', 'writeonly', 'write-only'].includes(p)) { r.writable = true; r.readable = false; }
+        else if (['读写', '可写', 'readwrite', 'read-write'].includes(p)) { r.writable = true; r.readable = true; }
+        delete r.permission;
+      }
+      outRules[path] = r;
+    }
+    return outRules;
+  };
+  const mergeRules = (target, types, permissions) => {
+    const base = isObj(target) ? normalizeRuleText(target) : {};
+    if (isObj(types)) for (const [path, type] of Object.entries(types)) base[path] = { ...(isObj(base[path]) ? base[path] : {}), type: clone(type) };
+    if (isObj(permissions)) for (const [path, permission] of Object.entries(permissions)) base[path] = { ...(isObj(base[path]) ? base[path] : {}), permission: clone(permission) };
+    return base;
+  };
+  for (const col of collections) {
+    const rules = mergeRules(col.fieldRules, col.fieldTypes, col.fieldPermissions);
+    if (Object.keys(rules).length) col.fieldRules = rules;
+    else delete col.fieldRules;
+  }
+  const topRules = mergeRules(raw.fieldRules, raw.fieldTypes, raw.fieldPermissions);
+  if (Object.keys(topRules).length) raw.fieldRules = topRules;
+  else delete raw.fieldRules;
+  delete raw.fieldTypes;
+  delete raw.fieldPermissions;
   if (out.errors.length) return out;
   const checked = normalizeConfig(raw);
   if (checked.errors.length) { out.errors.push(...checked.errors.map(m => `检查没通过：${m}`)); return out; }
