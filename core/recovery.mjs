@@ -1,4 +1,5 @@
-import {getPath, latestOf, recordObject, SUMMARY_BACKUP_KEY, UID_LIKE, presetPlayer, PLAYER_ID} from './core.mjs';
+import {fieldRuleAt, referenceAt} from './field-rules.mjs';
+import {splitPath, getPath, latestOf, recordObject, SUMMARY_BACKUP_KEY, UID_LIKE, presetPlayer, PLAYER_ID} from './core.mjs';
 import {same} from './history.mjs';
 import {stringHash} from './vector.mjs';
 import {messageSig, replyId} from './reply.mjs';
@@ -90,13 +91,21 @@ function check(input, target) {
       if ((entry && !old) || (old && !same(old.data,value)) || (live !== undefined && !same(live,value))) conflicts.push(id);
       else if (old) report.unchanged++;
       else add.push({section,id,value});
-      // 只认编号，不从自然语言或普通名字推断引用。
-      const walk = (v,owner=false) => {
-        if (typeof v === 'string' && (UID_LIKE.test(v) || (owner && /^[a-z]+\d+$/i.test(v)))) refs.push([id,v]);
-        else if (Array.isArray(v)) v.forEach(x=>walk(x,owner));
-        else if (record(v)) for (const [field,child] of Object.entries(v)) walk(child,field===(col.ownerField || config.recall.ownerField));
+      // 旧卡未声明的编号仍需核对，明确为文本的字段不参与。
+      const checkRef = (v, active) => {
+        if (typeof v === 'string' && active !== false && (UID_LIKE.test(v) || (active && /^[a-z]+\d+$/i.test(v)))) refs.push([id,v]);
       };
-      walk(value);
+      const walk = (v,path,parent) => {
+        const active = referenceAt(config,path,parent);
+        if (Array.isArray(v) || record(v)) {
+          const keys = fieldRuleAt(config,path)?.referenceKeys ?? active;
+          for (const [field,child] of Object.entries(v)) {
+            if (keys) checkRef(field,true);
+            walk(child,[...path,field],active);
+          }
+        } else checkRef(v,active);
+      };
+      walk(value,[...splitPath(col.path),id],null);
     }
   }
   for (const [from,to] of refs) if (!owners.has(to)) missing.push({from,to});

@@ -1,0 +1,183 @@
+{
+  "name": "",
+  "collections": [
+    {
+      "id": "总结",
+      "path": "记事.总结",
+      "nameField": "名称",
+      "aliasField": "关键词",
+      "inbox": true,
+      "uidPrefix": "sum"
+    },
+    {
+      "id": "大总结",
+      "path": "记事.大总结",
+      "nameField": "名称",
+      "aliasField": "别称",
+      "inbox": true,
+      "uidPrefix": "evt"
+    },
+    {
+      "id": "未了结",
+      "path": "记事.未了结",
+      "nameField": "名称",
+      "presence": {
+        "field": "活跃"
+      },
+      "keepRounds": 0,
+      "uidPrefix": "open"
+    },
+    {
+      "id": "经历",
+      "path": "记事.经历",
+      "nameField": "名称",
+      "inbox": true,
+      "uidPrefix": "exp"
+    },
+    {
+      "id": "角色",
+      "path": "角色",
+      "nameField": "名称",
+      "aliasField": [
+        "公开名号",
+        "私人称呼"
+      ],
+      "presence": {
+        "field": "活跃"
+      },
+      "keepRounds": 0,
+      "uidPrefix": "char"
+    },
+    {
+      "id": "技能",
+      "path": "技能",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "presence": {
+        "field": "活跃"
+      },
+      "ownerField": "归属",
+      "keepRounds": 0,
+      "dupByOwner": true,
+      "uidPrefix": "skill"
+    },
+    {
+      "id": "物品",
+      "path": "物品",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "presence": {
+        "field": "活跃"
+      },
+      "ownerField": "归属",
+      "keepRounds": 0,
+      "dupByOwner": true,
+      "uidPrefix": "item"
+    },
+    {
+      "id": "事项",
+      "path": "事项",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "presence": {
+        "field": "活跃"
+      },
+      "keepRounds": 0,
+      "uidPrefix": "task"
+    },
+    {
+      "id": "地点",
+      "path": "地点",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "dupByOwner": true,
+      "uidPrefix": "loc",
+      "onDemand": true
+    },
+    {
+      "id": "势力",
+      "path": "势力",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "uidPrefix": "fac",
+      "onDemand": true
+    },
+    {
+      "id": "据点",
+      "path": "据点",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "uidPrefix": "base",
+      "onDemand": true
+    },
+    {
+      "id": "群组",
+      "path": "群组",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "uidPrefix": "grp",
+      "onDemand": true
+    },
+    {
+      "id": "载具",
+      "path": "载具",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "presence": {
+        "field": "活跃"
+      },
+      "ownerField": "归属",
+      "keepRounds": 0,
+      "dupByOwner": true,
+      "uidPrefix": "veh"
+    },
+    {
+      "id": "特定名词",
+      "path": "特定名词",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "uidPrefix": "term"
+    },
+    {
+      "id": "传闻",
+      "path": "传闻",
+      "nameField": "名称",
+      "aliasField": "公开名号",
+      "uidPrefix": "rumor",
+      "onDemand": true
+    }
+  ],
+  "notes": {
+    "path": "记事",
+    "experience": "经历",
+    "eventCollections": [
+      "事项"
+    ],
+    "skipRecent": 10,
+    "showSummaries": 10,
+    "mergeAt": 20,
+    "mergeMax": 30,
+    "showDigests": 5,
+    "showEvents": 5,
+    "recallSummaries": 20,
+    "recallDigests": 10,
+    "openWarn": 12
+  },
+  "backupInterval": 20,
+  "backupKeep": 3,
+  "sweep": "user",
+  "mirror": true,
+  "onDemand": {
+    "keepPaths": [
+      "当前场景.当前地点",
+      "主角.归属",
+      "当前场景.我方",
+      "当前场景.敌方"
+    ],
+    "keepOwner": "主角",
+    "herePath": "当前场景.当前地点",
+    "locationField": "所在地",
+    "limit": 10,
+    "remind": 10
+  }
+}

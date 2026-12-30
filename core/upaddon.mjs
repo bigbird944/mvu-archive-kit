@@ -59,7 +59,7 @@ export async function readUpAddonFiles(readFile, { extras = false, withRules = f
   if (extras) out.ext = { kit: await readFile(`${UP_DIR}/扩展/适配.yaml`), rules: await readFile(`${UP_DIR}/扩展/规则.md`), initVar: await readFile(`${UP_DIR}/扩展/初始变量.json`) };
   if (extras && withRules) {
     out.play = [];
-    for (const id of UP_PLAY) out.play.push({ id, text: await readFile(`预设/版块/通用规则/玩法/${id}.md`) });
+    for (const id of UP_PLAY) out.play.push({ id, text: await readFile(`${UP_DIR}/扩展/玩法/${id}.md`) });
   }
   return out;
 }

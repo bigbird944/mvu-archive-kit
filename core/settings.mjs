@@ -66,8 +66,8 @@ export const SETTING_NOTES = Object.freeze({
     ],
   },
   mvuPreset: {
-    label: '给没有 MVU 的卡装上变量结构',
-    note: '可选，默认不装。只给原本没有 MVU 的卡装。安装从不改原卡：先让酒馆复制一份，只改副本，并给副本单独建一本世界书。会往副本里加入 MVU 本体、一套预设的变量结构、初始变量、更新规则和三条整理显示的正则；撤回时一起去掉。撤回、用备份还原只对本插件自己的副本开放。装好后要开新聊天才有变量，第一次打开需要联网加载 MVU。',
+    label: '安装记事四件套',
+    note: '没有 MVU 的卡可以复制一份，给副本安装摘要、总结、大总结和未了结。会另建世界书，加入 MVU 脚本、初始变量、记事规则和四条正则。没有角色、战斗或生活预设。首次加载需要联网，启用脚本后请开新聊天。撤回和还原只对插件副本开放。',
     options: [
       { value: '', label: '不装', note: '保持原卡的样子。原卡没有编号、「活跃」开关、记事这三样时，本插件不会自动存档。' },
       // 预设清单只在 mvupreset.mjs 里维护一份；不能装的标 disabled，并在备注里写原因
@@ -76,7 +76,7 @@ export const SETTING_NOTES = Object.freeze({
   },
   mvuRules: {
     label: '附带通用规则（检定、熟练度、升级）',
-    note: '四类预设都有。一份不挑世界观的最小规则：什么时候检定、怎么算、技能怎么涨熟练度、怎么升级；战斗向另带战斗回合、受伤与消耗两条，生活向另带生理变化一条，全面向三条都带，还会给主角加经验、属性点，技能加经验，势力加声望。骰子由酒馆每次生成前给出真随机数，不需要额外脚本。卡里或世界书里已经有自己的规则时建议关掉，免得两套规则打架。装上以后也可以随时在世界书里停用其中几条。',
+    note: '预设接口保留。记事四件套不附带玩法规则。',
     options: [
       { value: true, label: '装', note: '默认。' },
       { value: false, label: '不装', note: '只要变量结构，判定和成长全交给卡自己的规则或模型自由发挥。' },
@@ -84,7 +84,7 @@ export const SETTING_NOTES = Object.freeze({
   },
   statusPanel: {
     label: '变量面板（只读，看此刻的变量）',
-    note: '本插件自带的一个展示页，按分区显示当前变量。给卡装了本插件自带的预设时默认打开，因为预设不带状态栏；检查到这张卡自己就有 MVU 变量结构时默认关闭，免得和卡原生的状态栏重复或冲突。两种情况都可以手动改。只是开关显示，不改卡、不改变量。',
+    note: '本插件自带的一个展示页，按分区显示当前变量。装了记事四件套或旧预设时默认打开；检查到这张卡自己就有 MVU 变量结构时默认关闭，免得和卡原生的状态栏重复或冲突。两种情况都可以手动改。只是开关显示，不改卡、不改变量。',
     options: [
       { value: true, label: '打开', note: '在控制台和聊天界面提供「变量面板」入口。' },
       { value: false, label: '关闭', note: '不提供入口。卡自己有状态栏、或者用小手机看变量时选这个。' },
@@ -92,7 +92,7 @@ export const SETTING_NOTES = Object.freeze({
   },
   archive: {
     label: '自动存档',
-    note: '打开后，插件在每次变量更新结束时工作：变量里的每个对象，一出现就整份存下，有变化就换成最新的；离场的对象（预设里是「活跃」改成否的）在你发出下一条消息时从变量里移出，不再占提示词；剧情再提到它们时，把存档放进提示词，模型一写更新指令数据就自动回来。这张卡有适配配置（写明了角色、物品这些对象放在哪）时默认打开；没有配置时默认关闭。关掉以后插件不再碰变量，已有的存档还在，查看页照常能看。',
+    note: '打开后，插件在每次变量更新结束时工作：变量里的每个对象，一出现就整份存下，有变化就换成最新的；离场的对象（例如「活跃」改成否的未了结）在你发出下一条消息时从变量里移出，不再占提示词；剧情再提到它们时，把存档放进提示词，模型一写更新指令数据就自动回来。这张卡有适配配置（写明了角色、物品这些对象放在哪）时默认打开；没有配置时默认关闭。关掉以后插件不再碰变量，已有的存档还在，查看页照常能看。',
     options: [
       { value: true, label: '打开', note: '按这张卡的适配配置存档、移出、读回。' },
       { value: false, label: '关闭', note: '插件不改变量、不往提示词里加东西。' },
@@ -122,7 +122,7 @@ export const SETTING_NOTES = Object.freeze({
     note: '模型偶尔会漏写结束标签（比如 </JSONPatch>），MVU 就不认这一轮的变量更新，这一轮的摘要也跟着丢。插件在每条回复写完时检查：思维链以外有 <UpdateVariable>，而里面的 <Analysis> 或 <JSONPatch> 有开头没结尾，就算写坏了。打开后，插件让正文模型在后台补写一个完整的更新块，把原来从 <UpdateVariable> 起到结尾的内容换掉，再让 MVU 按新的更新块更新这一层的变量、插件照常存档。默认关，因为补写要调用一次模型（用的是正文的接口，会算钱）。注意：不是每次更新变量都会调用，只有检查到更新块的标签没闭合（写坏了）时才会调用，平时不多花一次。关着时只弹提醒，也可以点「补写最后一层」手动补一次。自动补的只有最后一层；中间楼层里没写完的，下面会列出来，点「补写第 N 层」手动补：模型只看到那一层为止的聊天，补好后插件把那一层的变化重演到最后一层（最后一层的变量和存档跟着变，中间各层的变量、存档不改写，那一层补出来的摘要按楼层插进存档）；MVU 的「自动清理变量」清掉了那一层之前的变量时，只能修文字。思维链里写的标签不算：默认排除 <think> <thinking> <thought> <COT> <chain_of_thought>，模型用别的标签写思维链时，在下面的框里加上标签名（不用写尖括号，多个用逗号隔开）。用额外模型更新变量的卡：打开后（或点「重试最后一层的额外模型解析」）插件像点 MVU 面板里的「重试额外模型解析」一样让 MVU 重试，会再调用一次额外模型；中间楼层不用补（正文里的更新块不影响变量）。',
   },
   fillFields: {
-    label: '按预设粒度补足原卡变量字段',
+    label: '补足原卡变量字段',
     note: '默认不勾。目前只会列出原卡每组对象还缺哪种字段、缺了会少什么功能，不会改卡。',
   },
   update: {
@@ -178,7 +178,7 @@ export function resolveStatusPanel(profile, inspection, { pendingPreset = '', la
   const preset = pendingPreset || (inspection && inspection.installed && inspection.installed.mvuPreset) || '';
   let defaultValue = false;
   let reason = '这张卡没有 MVU 变量，没有内容可以显示。';
-  if (preset) { defaultValue = true; reason = `这张卡用的是本插件自带的预设「${labelOf(preset)}」，预设不带状态栏，所以默认打开。`; }
+  if (preset) { defaultValue = true; reason = `这张卡用的是「${labelOf(preset)}」，没有自带状态栏，所以默认打开。`; }
   else if (inspection && inspection.hasMvu) reason = '这张卡自己带有 MVU 变量结构，通常也有自己的状态栏，所以默认关闭，免得重复或冲突。';
   const chosen = readSetting(profile && profile.config, 'statusPanel');
   if (typeof chosen === 'boolean') return { enabled: chosen, source: 'user', defaultValue, reason: chosen === defaultValue ? reason : `你手动${chosen ? '打开' : '关闭'}了它。${reason}` };

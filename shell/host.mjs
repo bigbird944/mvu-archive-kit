@@ -7,13 +7,13 @@
 //     聊天变量放在 聊天元数据.variables。
 //   - SillyTavern 1.18.0（public/scripts/st-context.js）：getContext() 提供 chat、characters、characterId、chatMetadata。
 
-import { MVU_PRESETS } from '../core/mvupreset.mjs';
+import { NOTES_ID, presetById } from '../core/mvupreset.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 /** 预设给人看的名字（和安装下拉框一致）。卡里装的是第 27 条拿掉的旧预设时，显示旧名字加「（旧）」；别的认不出的照原样 */
-const OLD_PRESET_LABELS = Object.freeze({ 简易: '基础', 仅记录: '仅记录', 重型: '重型', UniPhone: 'UniPhone 结构', 联动: '重型 + UniPhone 联动', 通用骨架: '通用骨架' });
-export const presetLabel = id => (MVU_PRESETS[id] && MVU_PRESETS[id].label) || (OLD_PRESET_LABELS[id] ? `${OLD_PRESET_LABELS[id]}（旧）` : id);
+const OLD_PRESET_LABELS = Object.freeze({ 必装: '必装', 战斗向: '战斗向', 生活向: '生活向', 全面向: '全面向', 简易: '基础', 仅记录: '仅记录', 重型: '重型', UniPhone: 'UniPhone 结构', 联动: '重型 + UniPhone 联动', 通用骨架: '通用骨架' });
+export const presetLabel = id => presetById(id)?.label || (OLD_PRESET_LABELS[id] ? `${OLD_PRESET_LABELS[id]}（旧）` : id);
 
 export const EXTENSION_ID = 'mvu-archive-kit';
 /** 仓库（存档、图鉴、备份）在聊天变量里的名字。自动存档打开时，shell/runtime.mjs 算出的结果由 index.js 存到这里。 */
@@ -107,9 +107,10 @@ export function describeInspection(inspection) {
   if (!inspection) return ['还没有选中角色卡。'];
   const lines = [];
   const preset = inspection.installed && inspection.installed.mvuPreset;
-  if (preset) lines.push(`这张卡装了本插件自带的预设「${presetLabel(preset)}」。`);
+  if (preset === NOTES_ID) lines.push('这张卡已安装记事四件套。');
+  else if (preset) lines.push(`这张卡装了本插件自带的预设「${presetLabel(preset)}」。`);
   else if (inspection.hasMvu) lines.push('这张卡自己带有 MVU 变量结构。要让插件给它存档，先在下面「原生 MVU 卡：适配」里写一份适配配置（让模型写、勾选要保存的对象或手改），存好后自动存档默认打开；要插件的核心记事，选下面的③「用智能助手改成适配的结构」。');
-  else lines.push('这张卡没有 MVU 变量。可以在下面给它的副本装一套本插件自带的预设。');
+  else lines.push('这张卡没有 MVU 变量。可以在下面给它的副本安装记事四件套。');
   if (inspection.installed && !preset) lines.push('这张卡已经装过本插件的组件。');
   const sum = inspection.summary;
   const likely = sum && Array.isArray(sum.findings) ? sum.findings.filter(f => f.confidence === 'high').length : 0;

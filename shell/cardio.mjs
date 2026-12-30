@@ -17,7 +17,7 @@
 //   public/scripts/world-info.js 的 convertCharacterBook；ST-UniPhone 提交 54bf570 的 injectIntoCharacter（同样的世界书做法）。
 
 import { inspectCard, planInjection, removeInjection, makeBackup, restoreBackup, META_KEY, ENTRY_MARK } from '../core/cardkit.mjs';
-import { MVU_PRESETS, buildMvuComponents, checkMvuInjection, readPresetFiles } from '../core/mvupreset.mjs';
+import { presetById, buildMvuComponents, checkMvuInjection, readPresetFiles } from '../core/mvupreset.mjs';
 import { presetBackup } from '../core/dex.mjs';
 import { inspectUp, readUpAddonFiles, buildUpAddon, ADDON_KEY, UP_ADDON_VERSION } from '../core/upaddon.mjs';
 import { findSchemaScripts, readReworkFiles, extractNotesBlock, checkRework, mergeReworkConfig, buildReworkComponents, REWORK_VERSION, REWORK_SCRIPT_ID, REWORK_SCRIPT_NAME } from '../core/rework.mjs';
@@ -207,7 +207,10 @@ export async function previewInstall(io, { avatar, presetId }) {
   const inspection = inspectCard(base, { extraEntries: world.linkedEntries || undefined });
   const check = checkMvuInjection(inspection, presetId);
   const prev = metaOf(card);
-  if (prev && prev.mvuPreset) check.warnings.push(`这张卡已经装过预设「${prev.mvuPreset}」，这次会替换掉它。`);
+  if (prev && prev.mvuPreset !== presetId) {
+    check.ok = false;
+    check.reasons.push('已有副本使用其他结构。为保留原有数据，请从无 MVU 的原卡安装记事四件套。');
+  } else if (prev) check.warnings.push('将在副本上重装记事四件套。');
   return {
     card, base, inspection, check, world,
     reinstall: !!prev,
@@ -223,18 +226,15 @@ export async function previewInstall(io, { avatar, presetId }) {
  *          backup 是副本改动前的备份（要不要存成文件由界面决定）
  */
 export async function installPreset(io, { avatar, presetId, withRules = true, upFull = false, summaryMode = '', now = '' } = {}) {
-  const preset = MVU_PRESETS[presetId];
+  const preset = presetById(presetId);
   if (!preset) throw new Error(`不认识的预设：${presetId}`);
   const pre = await previewInstall(io, { avatar, presetId });
   if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
   if (pre.needSummaryMode && !summaryMode) throw new Error('原卡自带摘要/总结功能，需要先选择处理方式（停用原卡的 / 保留原卡的 / 两边都保留）');
 
   const extensions = pre.card?.data?.extensions;
-  if (upFull && (extensions?.tw_uniphone_suite || extensions?.sotoba_uniphone?.source === 'card' || extensions?.mvk_up_addon)) {
-    throw new Error('这张卡已经带有 UP 套件或专用手机，请保留原有模式，避免重复安装。');
-  }
   const files = await readPresetFiles(presetId, io.readFile, { upFull });
-  // 按版块组装的预设（必装起）：作者参数写成 [mvu_kit] 条目，装之前用酒馆的 YAML 解析核对一遍
+  // 按版块组装的组件：作者参数写成 [mvu_kit] 条目，装之前用酒馆的 YAML 解析核对一遍
   const built = buildMvuComponents(presetId, files, { personal: Object.hasOwn(extensions || {}, 'mvk_history'), withRules, summaryMode: pre.needSummaryMode ? summaryMode : '', parseYaml: typeof io.parseYaml === 'function' ? io.parseYaml : null });
 
   // 到这里为止没有改过任何东西。下面开始写。
@@ -256,8 +256,6 @@ export async function installPreset(io, { avatar, presetId, withRules = true, up
   });
   const after = plan.card;
   const ext = after.data.extensions;
-  if (presetId === '全面向') Object.assign(ext[META_KEY], { fieldVersion: 1, withRules });
-  if (upFull) ext[META_KEY].upFull = true;
   const worldName = (oldShell && str(oldShell.world)) || worldNameFor(target);
   const versionBefore = oldShell ? (oldShell.versionBefore ?? null) : (typeof card.data.character_version === 'string' ? card.data.character_version : null);
   ext[META_KEY].shell = { world: worldName, previousWorld: pre.world.previousWorld, hadWorldKey: pre.world.hadWorldKey, versionBefore };
@@ -526,7 +524,7 @@ export async function installNativeRework(io, { avatar, code, nativeConfig, addA
   if (isObj(card.data.extensions) && isObj(card.data.extensions[ADDON_KEY])) throw new Error('这张卡装着 UP 附加，不能再改结构。');
   const world = await originalWorld(io, card);
   const inspection = inspectCard(card, { extraEntries: world.linkedEntries || undefined });
-  if (!inspection.hasMvu) throw new Error('这张卡没有 MVU 变量结构，用不着改结构：直接装一套预设。');
+  if (!inspection.hasMvu) throw new Error('这张卡没有 MVU 变量结构，用不着改结构：可以安装记事四件套。');
   const originals = findSchemaScripts(card);
   if (!originals.length) throw new Error('这张卡的脚本库最外层没找到注册变量结构（registerMvuSchema）的脚本，插件没法改。');
   const files = await readReworkFiles(io.readFile);

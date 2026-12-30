@@ -84,7 +84,7 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model',decl
     function walk(type,parts,pattern,left,v,old){
       const name=pattern.join('.');
       const declared = customRuleAt(declarations, parts);
-      if (!left.length && declared?.writable === false && writer !== 'phone') error(parts,'只读字段不能由模型写');
+      if (declared?.writable === false && writer !== 'phone') error(parts,'只读字段不能由模型写');
       if(meta.upFull===false && fullFields.phone.includes(name) ||
          meta.withRules===false && fullFields.rules.includes(name) ||
          meta.summaryMode==='keep-original' && /^记事\.(摘要|总结|大总结)$/.test(name))error(parts,'未启用');

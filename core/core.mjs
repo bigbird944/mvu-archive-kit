@@ -7,7 +7,7 @@ import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry,
 export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 
-export const CORE_VERSION = '0.9.0';
+export const CORE_VERSION = '0.9.5';
 export const PLAYER_ID = 'char00000';
 
 // 只识别自带结构显式声明的主角。旧卡和自定义集合已有的零号不能被冒领。
@@ -249,6 +249,13 @@ export function normalizeConfig(raw) {
     for (const [field, rule] of Object.entries(fieldRules)) {
       if (rule.readable === false && !hiddenFields.includes(field)) hiddenFields.push(field);
     }
+    // 卡级路径包含集合路径及对象键，保留精确到单个对象的限制。
+    const base = splitPath(path);
+    const readLocks = Object.entries(topFieldRules).flatMap(([pattern,rule]) => {
+      const parts = splitPath(pattern);
+      if (rule.readable !== false || !base.every((x,i) => parts[i] === '*' || parts[i] === x)) return [];
+      return [{key:parts[base.length] || '*', field:parts.slice(base.length+1).join('.') || '*'}];
+    });
     let aliasFields = [];
     if (Array.isArray(c.aliasField)) {
       if (c.aliasField.some(f => typeof f !== 'string')) errors.push(`${at}.aliasField 应为字段名或字段名数组`);
@@ -314,6 +321,7 @@ export function normalizeConfig(raw) {
       recallFields,
       briefFields,
       hiddenFields,
+      ...(readLocks.length ? { readLocks } : {}),
       referenceFields,
       textFields,
       ...(requiredFields.length ? { requiredFields } : {}),
@@ -584,7 +592,7 @@ function addLog(store, floor, level, message) {
  * 回退：丢弃楼层号 ≥ floor 的全部记录。
  * 删楼、swipe、重新生成第 floor 层时调用；onUpdateEnded 开头也会自动调用。
  */
-export function rollback(store, floor) {
+export function rollback(store, floor, config) {
   repairStore(store);
   // 具名：对象第一次出现的那一层被撤销，具名跟着没了。玩家改过、刷新过的内容不跟楼层走（12-12 起刷新也算玩家改的，不限次数；
   // 旧版「刷新一次」存的 refreshed 在撤销范围里就撤掉）。
@@ -607,7 +615,21 @@ export function rollback(store, floor) {
   }
   for (const [colId, entries] of Object.entries(store.objects)) {
     for (const [key, entry] of Object.entries(entries)) {
+      const history = Array.isArray(entry?.nodes) ? entry.nodes : entry?.snapshots;
+      const changed = Array.isArray(history) && history.at(-1)?.floor >= floor;
       if (!isObj(entry) || !truncateEntry(entry, floor)) { delete entries[key]; continue; } // 丢掉这一层及以后的节点，从整份存底重算最新的一份
+      const node = entry.nodes.at(-1);
+      const col = config?.collections?.find(c => c.id === colId);
+      if (changed && (col || entry.indexFields)) {
+        entry.name = key;
+        entry.aliases = [];
+        indexSnapshot(entry, col || entry.indexFields, key, entry.head);
+      }
+      // 没开全量存档时，取回或删除桩可能没有新增快照。用解除楼层判断是否还要恢复桩。
+      if (node.stubUntil >= floor || (changed && node.stubUntil == null && node.reason === 'absent' && col?.stubFields && isObj(entry.head))) {
+        (store.stubs[colId] ||= {})[key] = node.floor;
+        delete node.stubUntil;
+      }
       if (entry.renamedTo && (latest(entry) || {}).reason !== 'renamed') delete entry.renamedTo; // 改名那一层被撤掉了（第 28 条）
     }
     if (!Object.keys(entries).length) delete store.objects[colId];
@@ -648,7 +670,7 @@ export function rollback(store, floor) {
  * @param sigs  现在每一层消息的标识（下标就是楼层号）
  * @returns {{ from: number, to: number } | null}  回退了第 from–to 层；没动返回 null
  */
-export function alignToChat(store, sigs, chatLength) {
+export function alignToChat(store, sigs, chatLength, config) {
   repairStore(store);
   if (!Array.isArray(sigs) || !isNonNegInt(chatLength)) return null;
   const recorded = Object.entries(store.floorSigs).map(([f, s]) => [Number(f), s]).filter(([f, s]) => isNonNegInt(f) && typeof s === 'string' && s);
@@ -656,7 +678,7 @@ export function alignToChat(store, sigs, chatLength) {
   if (to < chatLength) return null;
   const inside = recorded.filter(([f]) => f < chatLength);
   if (!inside.length || inside.some(([f, s]) => sigs[f] !== s)) return null;
-  rollback(store, chatLength);
+  rollback(store, chatLength, config);
   return { from: chatLength, to };
 }
 
@@ -675,7 +697,7 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   repairStore(store);
   const recorded = Object.entries(store.floorSigs).map(([f, s]) => [Number(f), s])
     .filter(([f, s]) => isNonNegInt(f) && typeof s === 'string' && s).sort((a, b) => a[0] - b[0]);
-  const tail = () => { rollback(store, chatLength); return { mode: 'tail', deleted: [], summaries: [] }; };
+  const tail = () => { rollback(store, chatLength, config); return { mode: 'tail', deleted: [], summaries: [] }; };
   if (!recorded.length || !Array.isArray(sigs)) return tail();
   const where = new Map();
   sigs.forEach((s, i) => { if (typeof s === 'string' && s && !where.has(s)) where.set(s, i); });
@@ -687,7 +709,7 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   const middle = gone.filter(f => f < maxSurv);
   if (!middle.length && surv.every(([f, n]) => f === n)) return tail();
 
-  rollback(store, maxSurv + 1); // 末尾被删的照旧撤销
+  rollback(store, maxSurv + 1, config); // 末尾被删的照旧撤销
   const survMap = new Map(surv);
   const goneSet = new Set(middle);
   // 被删的经历不能挪到幸存的上一楼，否则会误认来源。
@@ -721,6 +743,12 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   for (const t of Object.values(store.tracking)) mapRec(t);
   for (const t of Object.values(store.stubs)) mapRec(t);
   for (const t of Object.values(store.seen)) mapRec(t);
+  const remapSummary = s => {
+    if (!isObj(s) || !isNonNegInt(s.floor)) return;
+    if (goneSet.has(s.floor)) s.gone = true;
+    s.floor = map(s.floor);
+  };
+  for (const b of store.backups) for (const s of Object.values(b.data?.[SUMMARY_BACKUP_KEY] || {})) remapSummary(s);
   store.backups = dedupeByFloor(store.backups.map(b => ({ ...b, floor: map(b.floor) })));
   for (const l of store.log) if (isObj(l) && isNonNegInt(l.floor)) l.floor = map(l.floor);
   for (const e of Object.values(store.dex)) if (isObj(e) && isNonNegInt(e.floor)) e.floor = map(e.floor);
@@ -736,8 +764,8 @@ export function reconcileFloors(store, sigs, chatLength, config) {
   if (isObj(store.notes)) {
     if (Array.isArray(store.notes.summaries)) for (const s of store.notes.summaries) {
       if (!isObj(s) || !isNonNegInt(s.floor)) continue;
-      if (goneSet.has(s.floor)) { s.gone = true; if (s.id) goneSummaries.push(s.id); }
-      s.floor = map(s.floor);
+      if (goneSet.has(s.floor) && s.id) goneSummaries.push(s.id);
+      remapSummary(s);
     }
     if (Array.isArray(store.notes.marks)) store.notes.marks = dedupeByFloor(store.notes.marks.map(m => ({ ...m, floor: map(m.floor) })));
     if (Array.isArray(store.notes.pending)) for (const p of store.notes.pending) if (isObj(p)) { if (isNonNegInt(p.from)) p.from = map(p.from); if (isNonNegInt(p.to)) p.to = map(p.to); }
@@ -765,11 +793,7 @@ export function isAbsent(col, item) {
   return !(ef && col.presence.exceptValues.some(a => a === item[ef]));
 }
 
-function saveSnapshot(store, config, col, key, data, floor, reason) {
-  const entries = (store.objects[col.id] ||= {});
-  const entry = (entries[key] ||= { name: '', aliases: [], nodes: [] });
-  const seen = ((store.seen ||= {})[col.id] ||= {}); // 第一次见到这个对象是在第几层（大总结找事件起点用）
-  if (!(key in seen)) seen[key] = floor;
+function indexSnapshot(entry, col, key, data) {
   if (isObj(data)) {
     const nm = col.nameField ? data[col.nameField] : undefined;
     entry.name = typeof nm === 'string' && nm ? nm : (entry.name || key);
@@ -784,6 +808,16 @@ function saveSnapshot(store, config, col, key, data, floor, reason) {
       entry.aliases = Array.from(new Set(all)).filter(a => a !== entry.name);
     }
   } else if (!entry.name) entry.name = key;
+}
+
+function saveSnapshot(store, config, col, key, data, floor, reason) {
+  const entries = (store.objects[col.id] ||= {});
+  const entry = (entries[key] ||= { name: '', aliases: [], nodes: [] });
+  const seen = ((store.seen ||= {})[col.id] ||= {}); // 第一次见到这个对象是在第几层（大总结找事件起点用）
+  if (!(key in seen)) seen[key] = floor;
+  // 直接调用 rollback 时可能没有卡配置，保留重建索引所需的字段名。
+  entry.indexFields = { nameField:col.nameField, aliasFields:col.aliasFields || (col.aliasField ? [col.aliasField] : []) };
+  indexSnapshot(entry, col, key, data);
   // 轨迹上记一个节点：live（还在变量里时的变化）只记改了哪几项；离场、删除、投递口这些关键时刻存整份
   return recordNode(entry, { floor, reason, data, forceFull: reason !== 'live', checkpointEvery: config.checkpointEvery });
 }
@@ -804,8 +838,10 @@ function isStub(store, col, key) {
   return !!(store.stubs && store.stubs[col.id] && key in store.stubs[col.id]);
 }
 export { isStub };
-function clearStub(store, col, key) {
+function clearStub(store, col, key, floor) {
   if (!store.stubs[col.id]) return;
+  const node = store.objects[col.id]?.[key]?.nodes?.at(-1);
+  if (node) node.stubUntil = floor;
   delete store.stubs[col.id][key];
   if (!Object.keys(store.stubs[col.id]).length) delete store.stubs[col.id];
 }
@@ -860,7 +896,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
   if (!isNonNegInt(floor)) throw new Error('floor 必须是非负整数');
   const readSet = new Set((Array.isArray(readBack) ? readBack : []).filter(r => r && r.collection && r.key).map(r => `${r.collection}\u0000${r.key}`));
   repairStore(store);
-  rollback(store, floor);
+  rollback(store, floor, config);
   retain?.(store);
   if (typeof sig === 'string' && sig) store.floorSigs[floor] = sig;
   const result = { archived: [], evict: [], merge: [], backedUp: false, mirrored: 0 };
@@ -877,7 +913,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     for (const key of Object.keys(bItems)) {
       if (key in aItems) continue;
       if (isStub(store, col, key)) { // 被删的只是桩，完整数据早已在仓库里，不能用桩去覆盖
-        clearStub(store, col, key);
+        clearStub(store, col, key, floor);
         delete tracking[key];
         addLog(store, floor, 'info', `${col.id}/${key} 的桩被删除，仓库里的存档保留`);
         continue;
@@ -914,7 +950,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
       if (stub) {
         const pure = isObj(item) && Object.keys(item).every(k => (col.stubFields || []).includes(k));
         if (pure && isAbsent(col, item)) continue; // 仍是原样的桩：不计层数、不重复存档
-        clearStub(store, col, key);
+        clearStub(store, col, key, floor);
       }
       const wanted = stub || (!(key in bItems) && snap && config.lateRestore !== 'off'
         && (config.lateRestore === 'all' || snap.reason === 'absent' || snap.reason === 'overflow' || snap.reason === 'ondemand'));
@@ -1307,10 +1343,11 @@ export function scanTriggers({ store, config, variables, text, presetDex, all = 
       if (!snap) continue;
       if (snap.reason === 'removed' && liveNames.has(entry.name)) continue;
       if (snap.reason === 'renamed') continue; // 改了名的（第 28 条）：新名字的那份在变量里，旧的不再提
-      const words = [entry.name, ...(entry.aliases || [])];
+      const {name,aliases} = visibleNames(col,key,entry.name,entry.aliases || []);
+      const words = [name,...aliases];
       if (col.matchKey || UID_LIKE.test(key)) words.push(key);
       const matched = best(words);
-      if (matched) archive.push({ kind: 'archive', collection: col.id, key, name: entry.name || key, matched, _floor: snap.floor });
+      if (matched) archive.push({ kind: 'archive', collection: col.id, key, name: name || key, matched, _floor: snap.floor });
     }
   }
   archive.sort((a, b) => b.matched.length - a.matched.length || b._floor - a._floor);
@@ -1350,8 +1387,8 @@ export function formatIndex(hits) {
 export const BRIEF_GUESS = Object.freeze(['身份', '类型', '现状', '状态', '状况', '阶段', '概要']);
 
 /** 这个对象「简要」一档带哪几个字段：集合写了 briefFields（或旧的 recallFields）用它，没写按 BRIEF_GUESS 找 */
-export function briefFieldsOf(col, data) {
-  const hidden = new Set(hiddenTop(col));
+export function briefFieldsOf(col, data, key) {
+  const hidden = new Set(hiddenTop(col, key));
   if (col && Array.isArray(col.briefFields) && (col.briefFields.length || col.briefSet)) return col.briefFields.filter(f => !hidden.has(f));
   return BRIEF_GUESS.filter(f => isObj(data) && f in data && !hidden.has(f));
 }
@@ -1362,10 +1399,24 @@ export function briefFieldsOf(col, data) {
  * - `*.真属性`：各层叫这个名字的字段都删（最外层也算）；
  * - `装备.真属性`：照路径删，某一段写 `*` 表示这一层的每个键（`装备.*.真属性`）。
  */
-const hiddenList = col => (col && Array.isArray(col.hiddenFields) ? col.hiddenFields : []);
+function hiddenList(col, key) {
+  const fields = new Set(col?.hiddenFields || []);
+  for (const [field,rule] of Object.entries(col?.fieldRules || {}))
+    if (rule.readable === false) fields.add(field);
+  for (const lock of col?.readLocks || [])
+    if (key == null || lock.key === '*' || lock.key === key) fields.add(lock.field);
+  return [...fields];
+}
 /** 最外层要藏的字段名（简要字段、面板排除用） */
-export function hiddenTop(col) {
-  return hiddenList(col).map(f => (f.startsWith('*.') && !f.slice(2).includes('.') ? f.slice(2) : f)).filter(f => !f.includes('.'));
+export function hiddenTop(col, key) {
+  return hiddenList(col, key).map(f => (f.startsWith('*.') && !f.slice(2).includes('.') ? f.slice(2) : f)).filter(f => !f.includes('.'));
+}
+// 标题与别名来自索引，并不在裁剪后的对象里，需单独执行同样的可见性限制。
+export function visibleNames(col, key, name, aliases = []) {
+  const hidden = new Set(hiddenTop(col,key));
+  const hideName = hidden.has('*') || hidden.has(col?.nameField);
+  const hideAliases = hideName || col?.aliasFields?.some(f => hidden.has(f));
+  return {name:hideName ? key : name, aliases:hideAliases ? [] : aliases};
 }
 function dropDeep(v, name) {
   if (Array.isArray(v)) { v.forEach(x => dropDeep(x, name)); return; }
@@ -1378,16 +1429,20 @@ function dropPath(v, segs) {
   const [s, ...rest] = segs;
   const keys = s === '*' ? (isObj(v) ? Object.keys(v) : Array.isArray(v) ? v.map((_, i) => i) : []) : [s];
   for (const k of keys) {
-    if (v == null || typeof v !== 'object' || !(k in v)) continue;
-    if (!rest.length) { if (Array.isArray(v)) continue; delete v[k]; } else dropPath(v[k], rest);
+    if (v == null || typeof v !== 'object' || !Object.hasOwn(v,k)) continue;
+    if (!rest.length) {
+      if (Array.isArray(v)) v[k] = null; // 保留下标，避免其他字段错位
+      else delete v[k];
+    } else dropPath(v[k], rest);
   }
 }
 
 /** 去掉不给模型读的字段：`$` 开头的（各层）和这个集合标了「只写不读」的（写法见上）。返回新的对象，不改传进来的 */
-export function stripHidden(col, data) {
+export function stripHidden(col, data, key) {
   const clean = stripPrivate(clone(data));
   if (!isObj(clean)) return clean;
-  for (const f of hiddenList(col)) {
+  for (const f of hiddenList(col, key)) {
+    if (f === '*') return {};
     if (!f.includes('.')) delete clean[f];
     else if (f.startsWith('*.') && !f.slice(2).includes('.')) dropDeep(clean, f.slice(2));
     else dropPath(clean, f.split('.'));
@@ -1412,11 +1467,11 @@ const isEmptyValue = x => x === '' || x === null || x === undefined || (Array.is
  * 按档位取一个对象要给出去的内容（都去掉 `$` 开头的字段）：
  * full = 全部字段；brief = 简要字段；anchor = 不带内容（只给名称、编号、公开名号），返回 null
  */
-export function shapeData(col, data, tier = 'full') {
+export function shapeData(col, data, tier = 'full', key) {
   if (tier === 'anchor') return null;
-  const clean = stripHidden(col, data);
+  const clean = stripHidden(col, data, key);
   if (tier !== 'brief' || !isObj(clean)) return clean;
-  return Object.fromEntries(briefFieldsOf(col, clean).filter(f => f in clean).map(f => [f, clean[f]]));
+  return Object.fromEntries(briefFieldsOf(col, clean, key).filter(f => f in clean).map(f => [f, clean[f]]));
 }
 
 /** 名称后面带编号：「守卫（char00057）」；名称就是编号时只写一次 */
@@ -1432,13 +1487,14 @@ const sourceLabel = it => (it.source === 'variables' ? '当前' : it.source === 
  * it.data 是还没按档位取过的原始内容；col 给了才认得简要字段
  */
 export function formatObjectLine(it, col) {
+  it = {...it,...visibleNames(col,it.key,it.name,it.aliases)};
   const tier = it.tier || 'full';
   const via = it.semantic ? '｜没被点名，意思和眼下的话相近' : it.via ? `｜和 ${it.via} 有关` : '';
   if (tier === 'anchor') {
     const aka = Array.isArray(it.aliases) && it.aliases.length ? `｜又称：${it.aliases.join('、')}` : '';
     return `${titleOf(it)}${aka}${via}｜${it.source === 'variables' ? '当前在变量里' : it.source === 'dex' ? '图鉴' : '已存档'}`;
   }
-  const body = compactEmpty(shapeData(col, it.data, tier));
+  const body = compactEmpty(shapeData(col, it.data, tier, it.key));
   const empty = tier === 'brief' && isObj(body) && !Object.keys(body).length; // 简要字段一个都没有：不写空的 {}
   return `${titleOf(it)}${via}｜${sourceLabel(it)}${tier === 'brief' ? '（简要）' : ''}${empty ? '' : `：${JSON.stringify(body)}`}`;
 }
@@ -1457,7 +1513,7 @@ export function formatRecall(items, config) {
     const col = cols.get(it.collection);
     const prefix = col?.matchKey && !col.uid ? '【' + col.path + '】' : '';
     return prefix + (config.recall.mode === 'index'
-      ? formatIndex([{ ...it, kind: 'archive' }])
+      ? formatIndex([{ ...it,...visibleNames(col,it.key,it.name,it.aliases), kind: 'archive' }])
       : formatObjectLine({ source: 'archive', ...it }, col));
   });
   if (config.recall.mode === 'index') return lines.join('\n');

@@ -218,12 +218,15 @@ test('隔离运行时：仅经历，取消、归档失败、重开补收、同�
   assert.equal(query().matched,2);
 });
 test('隔离运行时：请求缺尾不推进，完整材料写库失败可补交，切回恢复合并范围',()=>{
-  for(const clipped of [true,false]) {
+  for(const kind of ['clipped','full','parts','separate']) {
+    const clipped=kind==='clipped'||kind==='separate';
     const {f,rt,send,chat}=isolated();
     backlog(f,35);
     for(const s of f.store.notes.summaries)s.floor=0;
     const prompt=rt.onGenerate();
-    rt.confirmPrompt([{content:clipped ? prompt.text.slice(0,-20) : prompt.text}]);
+    const parts=[{text:prompt.text.slice(0,10)},{text:prompt.text.slice(10)}];
+    rt.confirmPrompt(kind==='separate'?parts.map(p=>({content:p.text})):
+      [{content:kind==='parts'?parts:clipped?prompt.text.slice(0,-20):prompt.text}]);
     f.fail=true;
     send(s=>{s.记事.总结.sum00001={名称:'总结',内容:'经过'};s.记事.摘要.push('第36条')});
     assert.equal(f.store.notes.marks?.length||0,0);

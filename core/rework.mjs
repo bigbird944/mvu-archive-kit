@@ -29,7 +29,7 @@ export function findSchemaScripts(card) {
   return list.filter(s => isObj(s) && s.enabled !== false && !str(s.id).startsWith(ID_PREFIX) && /registerMvuSchema\s*\(/.test(str(s.content)));
 }
 
-/** 从「核心」版块的结构文件里取出记事那一段（插件三套结构里一字不差的那段），给模型原样放进去 */
+/** 从「核心」版块的结构文件里取出记事那一段（含原生卡使用的经历字段），给模型原样放进去 */
 export function extractNotesBlock(coreSchema) {
   const t = nl(str(coreSchema));
   const a = t.indexOf(NOTES_BEGIN);

@@ -15,7 +15,7 @@ const raw = {人物:{char00999:{名称:'私有姓名'}},幕后:'私有变量'};
 const message = n=>({send_date:n,mes:'铜扣',swipe_id:0,variables:[{stat_data:copy(raw)},{stat_data:copy(raw)}]});
 const book = {schema:1,work:'demo',current:'a',editions:[{version:'a',entries:[
   {id:'doc',title:'私有署名',translations:['私有译文']},{id:'ceremony',text:'庆典'}]}]};
-function fixture() {
+function fixture(visibleFloors=[]) {
   const extensions = {mvk_history:copy(book),mvu_archive_policy:{}};
   const c = {characters:[{avatar:'demo.png',data:{extensions}}],characterId:0,chat:[message(1)],
     chatMetadata:{},chatId:'A',getCurrentChatId:()=>c.chatId,
@@ -32,7 +32,7 @@ function fixture() {
   store.notes={summaries:[{id:'s',text:'私有摘要',floor:0,uids:['char00999']}]};
   const h = {c,extensions,config,store,writes:0,reviews:[],logs:[]};
   const host = {context:()=>c,getConfig:()=>config,getStat:()=>statAt(c.chat,c.chat.length-1),
-    getMessages:()=>c.chat.map(r=>r.mes), getVisibleFloors:()=>[], getFloor:()=>c.chat.length-1,
+    getMessages:()=>c.chat.map(r=>r.mes), getVisibleFloors:()=>visibleFloors, getFloor:()=>c.chat.length-1,
     findFloorByText:text=>c.chat.findIndex(x=>x.mes===text),
     readSnapshotStore:()=>h.broken?null:copy(store),readStore:()=>copy(store),
     readCardDex:()=>({named:{人物:{铜扣:{name:'铜扣',data:{名称:'私有初见'}}}}}),
@@ -405,9 +405,9 @@ test('保存期间不给出半成品，换回复后拒绝宣告成功',async()=>
 
 test('选择个人资料的预设不生成整份变量宏，旧预设不变',async()=>{
   const parseYaml=createRequire(import.meta.url)('yaml').parse;
-  const files=await readPresetFiles('必装',p=>readFileSync(new URL('../'+p,import.meta.url),'utf8'));
+  const files=await readPresetFiles('记事',p=>readFileSync(new URL('../'+p,import.meta.url),'utf8'));
   for (const personal of [true,false]) {
-    const {components}=buildMvuComponents('必装',files,{parseYaml,personal});
+    const {components}=buildMvuComponents('记事',files,{parseYaml,personal});
     const current=components.entries.find(e=>e.comment==='[存档插件]当前变量');
     assert.equal(current.content.includes('{{format_message_variable::stat_data}}'),!personal);
     const echo=components.regexes.find(r=>r.id==='mvk-var-echo');
@@ -680,4 +680,91 @@ test('只放行完整拼写，不能从更长的编号或其他类型的记录�
     assert.throws(()=>h.begin().preview(batch('bad',[{...item,kind,textCodes}])),/正文型号/);
   await h.commit(batch('ok',[{...item,data,textCodes}]));
   assert.deepEqual(h.api.get(item.key).data.列表,['RX100','RX100。']);
+});
+
+test('04 候选从一条到两条再到一条，重开、删前一条和分支分别取自己的记录',async()=>{
+  const h=fixture(),r=h.c.chat[0];
+  r.swipes=[r.mes];r.swipe_info=[{send_date:1}];
+  await h.commit(batch('A',[item]));
+  r.swipes.push(r.mes);r.swipe_info.push({send_date:1});r.swipe_id=1;
+  assert.equal(h.api.get(item.key),null);
+  await h.commit(batch('B'));
+  h.reopen();
+  const row=h.c.chat[0],ids=()=>h.begin().read().batches.map(b=>b.batch.id);
+  assert.deepEqual(ids(),['B']);
+  row.swipe_id=0;
+  assert.deepEqual(ids(),['A']);
+  row.swipes.shift();row.swipe_info.shift();row.variables.shift();
+  assert.deepEqual(ids(),['B']);
+  h.c.chatId='branch';h.rt.reload();
+  assert.deepEqual(ids(),['B']);
+  assert.equal(h.api.get(item.key),null);
+});
+test('04 保存失败不留下候选标记，重复标记时暂停读取',async()=>{
+  const h=fixture(),r=h.c.chat[0];
+  r.swipes=[r.mes];r.swipe_info=[{send_date:1,extra:{other:true}}];r.extra={other:true};
+  const before=copy(r);
+  h.fail=true;
+  await assert.rejects(h.commit(batch('A',[item])));
+  assert.deepEqual(r,before);
+  h.fail=false;
+  await h.commit(batch('A',[item]));
+  r.swipes.push(r.mes);r.swipe_info.push(copy(r.swipe_info[0]));
+  assert.equal(h.api.knowledge.visible().status,'unavailable');
+});
+test('16 跨连续文本块清理旧视角和图鉴，保留前后文与图片',async()=>{
+  const h=fixture();await h.commit(batch('A',[item]));
+  const media={type:'image_url',image_url:{url:'example'}};
+  const parts=[{content:[{text:'前<mvk_'},{text:'view>旧视角内容'},{text:'</mvk_view>后'},media,
+    {text:'<图鉴>'},{text:'\n旧图鉴'},{text:'</图鉴>尾'}]}];
+  h.rt.confirmPrompt(parts);
+  const output=parts[0].content.map(x=>x.text).join('');
+  assert.doesNotMatch(output,/旧视角|旧图鉴/);
+  assert.match(output,/^前.*铜扣.*后尾$/s);
+  assert.equal(parts[0].content[3],media);
+  const plain=[{content:['前<图鉴>','\n旧图鉴','</图鉴>后']}];
+  h.rt.confirmPrompt(plain);
+  assert.deepEqual(plain[0].content,['前','','后']);
+});
+test('17 普通请求沿用拦截后的范围，额外解析和下一轮各自计算',async()=>{
+  const h=fixture([0,1]);
+  await h.commit(batch('A',[mat('note00001','',{kind:'summary',text:'看见红月'})]));
+  h.c.chat.push({...message(2),mes:'现在做什么？',is_user:true});
+  h.rt.onIntercept([h.c.chat[1]],'normal',m=>h.c.chat.indexOf(m));
+  const out=h.prompt;
+  assert.match(out,/红月/);
+  assert.doesNotMatch(h.rt.filterPrompt(out,{extra:true,history:2}),/红月/);
+  assert.match(h.rt.filterPrompt(out),/红月/);
+  h.generate();
+  assert.doesNotMatch(h.rt.filterPrompt(out),/红月/);
+});
+test('18 只有隐藏嵌套字段的发现不留编号、关联、时点，有效零值仍展示',async()=>{
+  for(const 详情 of [{底稿:'机密'},[{底稿:'机密'}],{深层:{底稿:'机密'}}]){
+    const h=fixture();
+    await h.commit(batch('A',[mat('char00001','',{kind:'entry',data:{详情}}),
+      {...item,refs:['char00001'],data:{名称:'铜扣',归属:'char00001'}},
+      mat('char00002','',{kind:'entry',data:{详情:{分数:0,公开:false}}})]));
+    const pages=h.api.knowledge.visible().pages;
+    assert.equal(pages.length,1);assert.equal(pages[0].data.详情.分数,0);
+    assert.doesNotMatch(h.generate(),/char00001|机密/);
+  }
+});
+
+test('04 未标记的旧候选保留唯一记录，出现同时间候选时不猜归属',async()=>{
+  const {stringHash}=await import('../core/vector.mjs');
+  const h=fixture(),row=h.c.chat[0];
+  row.swipes=[row.mes];row.swipe_info=[{send_date:1}];
+  await h.commit(batch('A',[item]));
+  const [key]=Object.keys(row.mvk_knowledge);
+  const legacy=stringHash(JSON.stringify(['1|a',null,row.mes]))+'-'+key.split('-')[1];
+  row.mvk_knowledge={[legacy]:row.mvk_knowledge[key]};
+  delete row.extra.mvk_knowledge_id;
+  delete row.swipe_info[0].extra.mvk_knowledge_id;
+  assert.equal(h.begin().read().batches[0].batch.id,'A');
+  row.swipes.push(row.mes);row.swipe_info.push({send_date:1});
+  for(const swipe of [0,1]){
+    row.swipe_id=swipe;
+    assert.throws(()=>h.begin(),/归属不明确/);
+    assert.equal(h.generate(),'');
+  }
 });

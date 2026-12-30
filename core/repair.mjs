@@ -60,15 +60,14 @@ export function thinkRanges(text, extra) {
   const s = typeof text === 'string' ? text : '';
   const out = [];
   for (const tag of thinkTagsOf(extra)) {
-    const re = openRe(tag);
-    let m;
-    while ((m = re.exec(s))) {
-      const after = m.index + m[0].length;
-      const c = closeRe(tag).exec(s.slice(after));
-      const end = c ? after + c.index + c[0].length : s.length;
-      out.push([m.index, end]);
-      re.lastIndex = end;
+    const tags = new RegExp(openRe(tag).source + '|' + closeRe(tag).source, 'gi');
+    let start = 0, depth = 0;
+    for (const match of s.matchAll(tags)) {
+      if (match[0].startsWith('</')) {
+        if (depth && --depth === 0) out.push([start,match.index + match[0].length]);
+      } else if (depth++ === 0) start = match.index;
     }
+    if (depth) out.push([start,s.length]);
   }
   out.sort((a, b) => a[0] - b[0]);
   const merged = [];
@@ -96,13 +95,16 @@ export function inspectUpdate(text, extra) {
   let m;
   while ((m = re.exec(s))) if (!inside(ranges, m.index)) start = m.index;
   if (start < 0) return { armed: false, broken: false, missing: [] };
-  const rest = s.slice(start);
+  const rest = stripThinking(s.slice(start), extra);
   const end = closeRe('UpdateVariable').exec(rest);
   const seg = end ? rest.slice(0, end.index) : rest;
   const missing = [];
   for (const tag of TRACKED_TAGS) {
-    const o = openRe(tag).exec(seg);
-    if (o && !closeRe(tag).test(seg.slice(o.index + o[0].length))) missing.push(tag);
+    const tags = new RegExp(openRe(tag).source + '|' + closeRe(tag).source, 'gi');
+    let depth = 0;
+    for (const [token] of seg.matchAll(tags))
+      depth = token.startsWith('</') ? Math.max(0, depth-1) : depth+1;
+    if (depth) missing.push(tag);
   }
   return { armed: true, start, closed: !!end, broken: missing.length > 0, missing };
 }

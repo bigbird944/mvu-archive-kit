@@ -6,7 +6,7 @@
 //    前 depthFull 层给完整、再 depthBrief 层给简要、更远只给名称和编号；每档按条数限制，多出来的只记总数，不截断内容。
 // 全部只读：不改变量、不改存档。纯逻辑，不碰酒馆。
 
-import { getPath, latestOf, isStub, scanTriggers, makeMatcher, shapeData, formatObjectLine, UID_LIKE, PLAYER_ID, presetPlayer } from './core.mjs';
+import { getPath, latestOf, isStub, scanTriggers, makeMatcher, shapeData, visibleNames, formatObjectLine, UID_LIKE, PLAYER_ID, presetPlayer } from './core.mjs';
 import { allTemplates } from './dex.mjs';
 import {pageRows, retrievalOptions} from './retrieval.mjs';
 
@@ -30,7 +30,7 @@ function namesOf(col, data, entry, key) {
   if (entry?.name && entry.name !== name) aliases.add(entry.name);
   for (const f of col.aliasFields || []) for (const a of textsOf(isObj(data) ? data[f] : null)) if (a) aliases.add(a);
   aliases.delete(name);
-  return { name, aliases: [...aliases] };
+  return visibleNames(col,key,name,[...aliases]);
 }
 
 /**
@@ -77,10 +77,10 @@ export function resolve(ctx, id, collection = null) {
       let data = clone(items[id]);
       const stub = isStub(ctx.store, col, id);
       if (stub && snap && isObj(snap.data) && isObj(data)) data = { ...clone(snap.data), ...data }; // 桩里现有的值优先
-      found = { collection: col.id, key: id, ...namesOf(col, data, entry, id), source: stub && snap ? 'archive' : 'variables', floor: stub && snap ? snap.floor : null, data };
+      found = { collection: col.id, key: id, ...namesOf(col, data, entry, id), source: stub && snap ? 'archive' : 'variables', floor: stub && snap ? snap.floor : null, data:shapeData(col,data,'full',id) };
       break;
     }
-    if (snap) { found = { collection: col.id, key: id, ...namesOf(col, snap.data, entry, id), source: 'archive', floor: snap.floor, data: clone(snap.data) }; break; }
+    if (snap) { found = { collection: col.id, key: id, ...namesOf(col, snap.data, entry, id), source: 'archive', floor: snap.floor, data: shapeData(col,snap.data,'full',id) }; break; }
   }
   if (!found && collection === null) {
     const t = templatesOf(ctx)[id];
@@ -177,8 +177,8 @@ export function relatedOf(ctx, o) {
 export function view(ctx, o, tier = 'full') {
   if (!o) return null;
   const t = tierOf(tier);
-  const v = { collection: o.collection, key: o.key, name: o.name, aliases: o.aliases.slice(), source: o.source, floor: o.floor, tier: t };
-  if (t !== 'anchor') v.data = shapeData(colOf(ctx, o.collection), o.data, t);
+  const v = { collection: o.collection, key: o.key, ...visibleNames(colOf(ctx,o.collection),o.key,o.name,o.aliases.slice()), source: o.source, floor: o.floor, tier: t };
+  if (t !== 'anchor') v.data = shapeData(colOf(ctx, o.collection), o.data, t, o.key);
   return v;
 }
 

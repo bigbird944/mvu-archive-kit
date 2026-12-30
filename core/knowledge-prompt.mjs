@@ -47,32 +47,57 @@ export function knowledgePrompt(snapshot, messages, sent, extra = false) {
   return {text:block,recalled:count};
 }
 
-// 只处理插件拥有的段。标签被裁到一半时丢掉该文本块，不把残余内容当作可用资料。
+// 只清理插件拥有的段落。若结束标签落到下一块，继续清理到对应结尾。
 export function replaceKnowledgeBlocks(messages, block, extra = false) {
   let inserted = false, pending = '';
-  function clean(s) {
-    if (pending) {
-      const end = s.indexOf(pending);
-      if (end < 0) return '';
-      s = s.slice(end + pending.length);
-      pending = '';
+  // 把连续文字作为一个段落识别标签，再按原始位置写回各块，保留媒体与块上的其他属性。
+  function clean(parts) {
+    const s = parts.map(p=>p.text).join('');
+    const edits = [];
+    let at = 0;
+    const tags = /<(mvk_view|status_current_variables)>|<(存档资料|图鉴|记事|演变史)>\r?\n|<\/(mvk_view|status_current_variables)>/g;
+    while (at < s.length) {
+      tags.lastIndex = at;
+      const match = pending ? null : tags.exec(s);
+      if (!pending && !match) break;
+      if (match?.[3]) { edits.push([at,tags.lastIndex,'']); at=tags.lastIndex; continue; }
+      const start = match?.index ?? at;
+      if (match) pending = '</'+(match[1] || match[2])+'>';
+      const end = s.indexOf(pending,match ? tags.lastIndex : at);
+      at = end < 0 ? s.length : end + pending.length;
+      const insert = match?.[1] && end >= 0 && !inserted;
+      edits.push([start,at,insert ? block : '']);
+      if (insert) inserted = true;
+      if (end >= 0) pending = '';
     }
-    if (typeof s !== 'string') return s;
-    // “记事”等标签也会出现在规则说明里，只处理插件实际生成的段落。
-    const own = s.replace(/<(存档资料|图鉴|记事|演变史)>\r?\n[\s\S]*?<\/\1>/g,'');
-    const rest = own.replace(/<(mvk_view|status_current_variables)>[\s\S]*?<\/\1>/g,'');
-    const start = rest.match(/<(mvk_view|status_current_variables)>|<(存档资料|图鉴|记事|演变史)>\r?\n/);
-    if (start) pending = '</'+(start[1] || start[2])+'>';
-    if (pending || /<\/(mvk_view|status_current_variables)>/.test(rest)) return '';
-    return own.replace(/<(mvk_view|status_current_variables)>[\s\S]*?<\/\1>/g,() => {
-      if (inserted) return '';
-      inserted = true;
-      return block;
-    });
+    let offset = 0;
+    for (const part of parts) {
+      const limit = offset + part.text.length;
+      let pos = offset, text = '';
+      for (const [start,end,replacement] of edits) {
+        if (start >= limit || end <= offset) continue;
+        if (start >= offset) text += s.slice(pos,start) + replacement;
+        pos = Math.min(limit,end);
+      }
+      part.text = text + s.slice(pos,limit);
+      offset = limit;
+    }
   }
   for (const m of messages) {
-    if (typeof m?.content === 'string') m.content = clean(m.content);
-    else if (Array.isArray(m?.content)) for (const p of m.content) if (typeof p?.text === 'string') p.text = clean(p.text);
+    if (typeof m?.content === 'string') {
+      const part = {text:m.content};
+      clean([part]);
+      m.content = part.text;
+    } else if (Array.isArray(m?.content)) {
+      let group = [];
+      const parts = m.content.map(p=>typeof p === 'string' ? {text:p} : p);
+      for (const p of parts) {
+        if (typeof p?.text === 'string') group.push(p);
+        else { clean(group); group = []; }
+      }
+      clean(group);
+      for (const [i,p] of parts.entries()) if (typeof m.content[i] === 'string') m.content[i] = p.text;
+    }
   }
   if (extra && block && !inserted) messages.splice(Math.max(messages.length-1,0),0,{role:'system',content:block});
 }

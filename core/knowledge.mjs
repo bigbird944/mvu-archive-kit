@@ -84,7 +84,7 @@ export function appendBatch(ledger, batch, floor, config, entries, {replay = fal
           Object.keys(row).every(k => ['id','publisher','collection','data'].includes(k)), '共享模板发布格式不符');
         // 重开时按现有配置重新裁剪，收紧隐藏范围不会使整个旧档失效。
         if (!replay) {
-          requireThat(!hasInternalField(row.data) && same(stripHidden(col,row.data),row.data),
+          requireThat(!hasInternalField(row.data) && same(stripHidden(col,row.data,row.id),row.data),
             '共享模板不能发布隐藏或内部字段');
           requireThat(typeof row.data[col.nameField] === 'string' && row.data[col.nameField].trim(),
             '共享模板必须有公开名称');
@@ -171,7 +171,7 @@ function reservedCodes(config,ledger,entries) {
 }
 
 // 先裁字段及未见过的编号，再建立名称、反向索引和关联。归属必须是明确的编号，禁止同名猜测。
-function prune(value, visible, codes) {
+function prune(value, visible, codes, original = value) {
   if (typeof value === 'string') {
     for (const {0:key,index} of value.matchAll(/[A-Za-z]{2,}[-_]?\d{3,}/g)) {
       if (visible.has(key)) continue;
@@ -182,17 +182,17 @@ function prune(value, visible, codes) {
     return value;
   }
   if (Array.isArray(value)) {
-    const kept = value.map(x => prune(x,visible,codes)).filter(x => x !== undefined);
+    const kept = value.map((x,i) => x === null && original[i] !== null ? undefined : prune(x,visible,codes,original[i])).filter(x => x !== undefined);
     return value.length && !kept.length ? undefined : kept;
   }
   if (!object(value)) return value;
   const out = {};
   for (const [k,v] of Object.entries(value)) {
     if (k.startsWith('_') || prune(k,visible) === undefined) continue;
-    const kept = prune(v,visible,codes);
+    const kept = prune(v,visible,codes,original[k]);
     if (kept !== undefined) out[k] = kept;
   }
-  return Object.keys(value).length && !Object.keys(out).length ? undefined : out;
+  return Object.keys(original).length && !Object.keys(out).length ? undefined : out;
 }
 
 function material(row, config, visible, reserved) {
@@ -200,7 +200,7 @@ function material(row, config, visible, reserved) {
   const allowed = new Set([row.key,...(row.refs || []).filter(ref=>visible.has(ref))]);
   const codes = row.textCodes && new Set(row.textCodes.filter(code =>
     !reserved.has(comparable(code)) && !reserved.has(code.match(/^[A-Z]+/)[0])));
-  const data = prune(stripHidden(col,row.data),allowed,codes);
+  const data = prune(stripHidden(col,row.data,row.key),allowed,codes,row.data);
   if (!data) return null;
   // 不让名称匹配绕过明确的指向，特别是重名的物主和模板。
   for (const field of [col.ownerField || config.recall.ownerField,col.commonField].filter(Boolean)) {
@@ -274,7 +274,7 @@ export function projectKnowledge(config, ledger, who, at, entries) {
       bag[key] = data;
     }
     if (kind === 'entry') {
-      Object.assign(data,stripHidden(col,{消息截至:asOf}));
+      Object.assign(data,stripHidden(col,{消息截至:asOf},key));
       pages.push({key,collection,asOf,data});
       (store.named[collection] ||= {})[key] = {floor,original:data};
     }

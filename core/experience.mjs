@@ -95,8 +95,8 @@ export function collectExperiences({store,config,stat,before,floor,sig='',result
   for (const {collection,field} of nc.changes || []) {
     const c = config.collections.find(x=>x.id===collection);
     for (const [id,row] of Object.entries(getPath(stat,c.path)||{})) {
-      const a = getPath(stripHidden(c,getPath(before,c.path)?.[id]),field);
-      const b = getPath(stripHidden(c,row),field);
+      const a = getPath(stripHidden(c,getPath(before,c.path)?.[id],id),field);
+      const b = getPath(stripHidden(c,row,id),field);
       if (a == null || b == null || typeof a === 'object' || typeof b === 'object' || same(a,b)) continue;
       accept(nextUid({config,stat,store,collection:col.id}),
         {对象:id,来源:'剧情',名称:field+'变化',结果:String(a)+' → '+String(b)},true);
@@ -119,7 +119,7 @@ export function experiences({store,config,variables={},floor=Infinity}, id, opti
   for (const [key,entry] of Object.entries(store.objects[col.id] || {})) {
     const s = latestOf(entry);
     if (!s || s.floor>floor || s.data?.对象!==id) continue;
-    const d = stripHidden(col,s.data);
+    const d = stripHidden(col,s.data,key);
     if (!d.对象 || !d.名称) continue;
     if (s.data._reply && store.floorSigs?.[s.floor] !== s.data._reply) { unresolved++; continue; }
     if (s.data.更正) superseded.add(s.data.更正);

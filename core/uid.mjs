@@ -41,12 +41,16 @@ export function commandTarget(c) {
 }
 
 // 仅用于插件已解析的 MVU 指令，不修改原消息正文。
-function transformCommand(config, command, transform) {
+function transformCommand(config, command, transform, collision, literal) {
   if (!isObj(command) || !Array.isArray(command.args)) return;
   const keyReference = parts => {
     const col=collectionAt(config,parts);
-    if(col && parts.length===splitPath(col.path).length+1)return true;
     const parent=parts.slice(0,-1),rule=fieldRuleAt(config,parent);
+    if(col && parts.length===splitPath(col.path).length+1){
+      if(col.uid || rule?.referenceKeys===true)return true;
+      if(!rule && literal)literal(normalizeTempKey(parts.at(-1)));
+      return false;
+    }
     if(typeof rule?.referenceKeys==='boolean')return rule.referenceKeys;
     let active=null;
     for(let n=1;n<=parent.length;n++)active=referenceAt(config,parent.slice(0,n),active,{temporary:true});
@@ -83,9 +87,16 @@ function transformCommand(config, command, transform) {
     if (typeof value === 'string') return active !== false && isTemp(value) ? transform(normalizeTempKey(value)) : value;
     if (Array.isArray(value)) return value.map((v, i) => walk(v, [...parts, String(i)], active));
     if (!isObj(value)) return value;
-    const keys = fieldRuleAt(config, parts)?.referenceKeys ?? (active !== false);
+    const root = config.collections.find(c => {
+      const base = splitPath(c.path);
+      return base.length === parts.length && base.every((x,i)=>x===parts[i]);
+    });
+    const keys = !!root?.uid || (fieldRuleAt(config, parts)?.referenceKeys ?? (!root && active !== false));
+    const seen = new Set();
     return Object.fromEntries(Object.entries(value).map(([key, v]) => {
       const next = keys && isTemp(key) ? transform(normalizeTempKey(key)) : key;
+      if (seen.has(next)) collision([...parts,next]);
+      seen.add(next);
       return [next, walk(v, [...parts, next], active)];
     }));
   };
@@ -207,15 +218,28 @@ function priorHints(col,fields,stat,store,floor) {
 export function assignUids({ config, stat, store, commands, floor, onIssue, excluded = new Set() }) {
   const out = { assigned: [], dangling: [], conflicts: [] };
   if (!config?.collections?.some(c=>c.uid) || !Array.isArray(commands) || !commands.length) return out;
+  const collisions=new Map();
+  const clash=(c,path)=>collisions.set(c,{code:'key-collision',path,
+    reason:'临时编号转换后字典键重复，请合并同一对象的字段再提交'});
   const mentions=new Map(), encountered=new Set();
   for(const c of commands){
     const keys=new Set();
-    transformCommand(config,c,k=>{keys.add(k);encountered.add(k);return k;});
+    transformCommand(config,c,k=>{keys.add(k);encountered.add(k);return k;},path=>clash(c,path),k=>encountered.add(k));
     mentions.set(c,keys);
   }
   const found=records(config,commands,isTemp);
   const invalid=new Map(), unique=new Map();
-  for(const [temp,rec] of found){
+  // 显式新建的正式编号也参与同轮重名检查，但不参与发号。
+  const candidates=new Map(found);
+  for(const [id,rec] of records(config,commands,k=>!isTemp(k))){
+    const {col,rows}=rec;
+    if(!col.uniqueName || !col.nameField || !rows.some(r=>!r.tail.length && operation(r.command)==='insert'))continue;
+    if(![col.uid.prefix,...Object.values(col.uid.by?.map||{})].some(p=>p && id.startsWith(p) && /^\d{5,}$/.test(id.slice(p.length))))continue;
+    if(Object.hasOwn(getPath(stat,col.path)||{},id) || Object.hasOwn(store?.objects?.[col.id]||{},id))continue;
+    candidates.set(id,rec);
+    for(const {command} of rows)mentions.get(command).add(id);
+  }
+  for(const [temp,rec] of candidates){
     const {col,roots,targets}=rec, info=creation(rec);
     let reason=info.reason,code='incomplete-creation';
     const explicit=info.fields.get('uid') || info.fields.get('编号');
@@ -250,76 +274,82 @@ export function assignUids({ config, stat, store, commands, floor, onIssue, excl
     out.dangling.push(temp);
     invalid.set(temp,{code:'undeclared-temp',temp,reason:temp+' 未声明，请在同轮编号集合里建档或改用已核对的正式编号'});
   }
-  // 冲突或拒收可能连带移除另一份新档。只在新增无效临时号时重查，循环互引本身合法。
-  let changed;
-  do{
-    changed=false;
-    for(let i=commands.length-1;i>=0;i--){
-      const c=commands[i], issue=[...mentions.get(c)].map(k=>invalid.get(k)).find(Boolean);
-      if(!issue)continue;
-      const path=commandTarget(c)||[];
-      // 旧卡允许在无编号的自由字典中使用同形文字键。仅作提示，不把它当作声明。
-      const plain=collectionAt(config,path);
-      if(issue.code==='undeclared-temp' && plain && !plain.uid && path.length===splitPath(plain.path).length+1 &&
-        path.at(-1)===issue.temp && mentions.get(c).size===1)continue;
-      const detail={...issue,path};
-      (out.rejected??=[]).push(detail);
-      onIssue?.({command:c,issue:detail});
-      commands.splice(i,1);
-    }
-    const kept=records(config,commands,isTemp);
-    for(const [temp,rec] of found)if(!invalid.has(temp)){
-      const after=kept.get(temp);
-      if(!after || rec.roots>after.roots || creation(after).reason){
-        invalid.set(temp,{code:'filtered-creation',temp,reason:temp+' 的建档依赖已失效，请修正冲突或缺失的临时编号'});
-        changed=true;
+  for (;;) {
+    out.assigned = [];
+    // 冲突或拒收可能连带移除另一份新档。只在新增无效临时号时重查，循环互引本身合法。
+    let changed;
+    do{
+      changed=false;
+      for(let i=commands.length-1;i>=0;i--){
+        const c=commands[i], issue=collisions.get(c) || [...mentions.get(c)].map(k=>invalid.get(k)).find(Boolean);
+        if(!issue)continue;
+        const path=commandTarget(c)||[];
+        const detail={path,...issue};
+        (out.rejected??=[]).push(detail);
+        onIssue?.({command:c,issue:detail});
+        commands.splice(i,1);
       }
+      const kept=records(config,commands,isTemp);
+      for(const [temp,rec] of found)if(!invalid.has(temp)){
+        const after=kept.get(temp);
+        if(!after || rec.roots>after.roots || creation(after).reason){
+          invalid.set(temp,{code:'filtered-creation',temp,reason:temp+' 的建档依赖已失效，请修正冲突或缺失的临时编号'});
+          changed=true;
+        }
+      }
+    }while(changed);
+    // 同一新档的根声明晚于子字段时，只重排该档占用的槽位，避免根写入覆盖前面的字段。
+    const positions=new Map(commands.map((c,i)=>[c,i]));
+    const surviving=records(config,commands,isTemp);
+    for(const rec of surviving.values()){
+      const root=rec.rows.findIndex(r=>!r.tail.length);
+      if(root<=0)continue;
+      const slots=rec.rows.map(r=>positions.get(r.command));
+      const ordered=rec.rows.map(r=>r.command);
+      ordered.unshift(...ordered.splice(root,1));
+      slots.forEach((slot,i)=>{commands[slot]=ordered[i];});
     }
-  }while(changed);
-  // 同一新档的根声明晚于子字段时，只重排该档占用的槽位，避免根写入覆盖前面的字段。
-  const positions=new Map(commands.map((c,i)=>[c,i]));
-  const surviving=records(config,commands,isTemp);
-  for(const rec of surviving.values()){
-    const root=rec.rows.findIndex(r=>!r.tail.length);
-    if(root<=0)continue;
-    const slots=rec.rows.map(r=>positions.get(r.command));
-    const ordered=rec.rows.map(r=>r.command);
-    ordered.unshift(...ordered.splice(root,1));
-    slots.forEach((slot,i)=>{commands[slot]=ordered[i];});
-  }
-  const next = {};
-  // 混用显式根 insert 和自动编号时，不能占用已明确声明给其他对象的号。
-  const reserved = new Set();
-  for (const c of commands) {
-    const path=commandTarget(c);
-    if(!path || c.type!=='insert')continue;
-    const col=collectionAt(config,path);
-    if(col?.uid && path.length===splitPath(col.path).length+1 && !isTemp(path.at(-1)))reserved.add(path.at(-1));
-  }
-  const temps = [...surviving].filter(([temp])=>!invalid.has(temp)).sort(([a], [b]) => Number(a.slice(2)) - Number(b.slice(2)));
-  const map = new Map();
-  for (const [temp, rec] of temps) {
-    const {col}=rec, {type}=creation(rec);
-    const prefix = col.uid.by && Object.hasOwn(col.uid.by.map,type) ? col.uid.by.map[type] : col.uid.prefix;
-    if (!prefix) continue;
-    if (next[prefix] === undefined) next[prefix] = usedMax(config, stat, store, prefix, floor);
-    do { next[prefix] += 1; } while(reserved.has(prefix+pad(next[prefix])));
-    const uid = `${prefix}${pad(next[prefix])}`;
-    map.set(temp, uid);
-    out.assigned.push({ temp, uid, collection: col.id });
-  }
-  if (!map.size) return out;
+    const next = {};
+    // 混用显式根 insert 和自动编号时，不能占用已明确声明给其他对象的号。
+    const reserved = new Set();
+    for (const c of commands) {
+      const path=commandTarget(c);
+      if(!path || c.type!=='insert')continue;
+      const col=collectionAt(config,path);
+      if(col?.uid && path.length===splitPath(col.path).length+1 && !isTemp(path.at(-1)))reserved.add(path.at(-1));
+    }
+    const temps = [...surviving].filter(([temp])=>!invalid.has(temp)).sort(([a], [b]) => Number(a.slice(2)) - Number(b.slice(2)));
+    const map = new Map();
+    for (const [temp, rec] of temps) {
+      const {col}=rec, {type}=creation(rec);
+      const prefix = col.uid.by && Object.hasOwn(col.uid.by.map,type) ? col.uid.by.map[type] : col.uid.prefix;
+      if (!prefix) continue;
+      if (next[prefix] === undefined) next[prefix] = usedMax(config, stat, store, prefix, floor);
+      do { next[prefix] += 1; } while(reserved.has(prefix+pad(next[prefix])));
+      const uid = `${prefix}${pad(next[prefix])}`;
+      map.set(temp, uid);
+      out.assigned.push({ temp, uid, collection: col.id });
+    }
+    if (!map.size) return out;
 
-  // 三、路径、引用值、引用字典键使用同一份映射。
-  for (const c of commands) transformCommand(config, c, key => map.get(key) || key);
-  // full_match 只用于显示原指令，保留旧的诊断行为，不作为写入数据。
-  for (const c of commands) if (typeof c?.full_match === 'string')
-    c.full_match = c.full_match.replace(TEMP_KEY, key => map.get(normalizeTempKey(key)) || key);
+    // 先在指令副本上试换号。若又发现碰撞，剔除指令和依赖，再从原序号重算。
+    const trial = commands.map(c => {
+      if (!Array.isArray(c?.args)) return c;
+      const draft = {...c,args:c.args.slice()};
+      transformCommand(config,draft,key=>map.get(key)||key,path=>clash(c,path));
+      return draft;
+    });
+    if (commands.some(c=>collisions.has(c))) continue;
+    commands.forEach((c,i)=>{ if (c !== trial[i]) c.args=trial[i].args; });
+    // full_match 只用于显示原指令，保留旧的诊断行为，不作为写入数据。
+    for (const c of commands) if (typeof c?.full_match === 'string')
+      c.full_match = c.full_match.replace(TEMP_KEY, key => map.get(normalizeTempKey(key)) || key);
 
-  // 四、通用骨架这类结构里有 元信息.序号：推进它
-  const counter = getPath(stat, '元信息.序号');
-  if (isObj(counter)) for (const [prefix, n] of Object.entries(next)) if (!(counter[prefix] >= n)) counter[prefix] = n;
-  return out;
+    // 四、通用骨架这类结构里有 元信息.序号：推进它
+    const counter = getPath(stat, '元信息.序号');
+    if (isObj(counter)) for (const [prefix, n] of Object.entries(next)) if (!(counter[prefix] >= n)) counter[prefix] = n;
+    return out;
+  }
 }
 
 /** 过滤掉同轮已分配、但后续字段保护已经删掉的对象编号。 */
@@ -412,13 +442,17 @@ export function checkReferences({ config, stat, store, commands, created = [], o
     const col = collectionAt(config, target);
     const fields = target;
     // 数组下标、关系键等直接写法必须继承父引用字段的语义。
-    let inherited = null;
-    for (let n = 1; n < fields.length; n++) inherited = referenceAt(config, fields.slice(0, n), inherited);
-    const keyRule = fieldRuleAt(config, fields.slice(0, -1));
-    const keyReference = keyRule?.referenceKeys ?? inherited;
-    if (keyReference && bad(fields.at(-1))) {
-      note('dropped', pathOf(c), fields.at(-1), fields); commands.splice(i, 1); continue;
+    let inherited = null, invalidKey = false;
+    for (let n = 1; n < fields.length; n++) {
+      const parent=fields.slice(0,n);
+      inherited=referenceAt(config,parent,inherited);
+      if ((fieldRuleAt(config,parent)?.referenceKeys ?? inherited) && bad(fields[n])) {
+        note('dropped',pathOf(c),fields[n],fields.slice(0,n+1));
+        invalidKey=true;
+        break;
+      }
     }
+    if (invalidKey) { commands.splice(i,1); continue; }
     if (bad(value) && referenceAt(config, fields, inherited)) { note('dropped', pathOf(c), value, fields); commands.splice(i, 1); continue; }
     if (!isObj(value) && !Array.isArray(value)) continue;
     const before = out.pruned.length;

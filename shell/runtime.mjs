@@ -209,7 +209,7 @@ export function createRuntime(host) {
       core.repairStore(store);
       // 刚打开这段聊天（或换聊天后第一次用）：仓库记到的楼层比聊天还多（从别的聊天分出来的分支、检查点），多出来的那段回退掉
       const sigs = typeof host.getChatSigs === 'function' ? host.getChatSigs() : null;
-      const cut = Array.isArray(sigs) ? core.alignToChat(store, sigs, sigs.length) : null;
+      const cut = Array.isArray(sigs) ? core.alignToChat(store, sigs, sigs.length, host.getConfig()) : null;
       if (cut) {
         host.writeStore(store);
         aligned = cut;
@@ -225,7 +225,8 @@ export function createRuntime(host) {
       return null;
     }
   };
-  const clearPrompt = () => { proposal = delivered = null; if (prompted) { prompted = false; host.setPrompt(''); } };
+  let scopedRange = null;
+  const clearPrompt = () => { scopedRange = null; proposal = delivered = null; if (prompted) { prompted = false; host.setPrompt(''); } };
   const knowledge = createKnowledge(host, () => {
     if (knowledge.active()) clearPrompt();
     host.invalidateView?.();
@@ -235,7 +236,8 @@ export function createRuntime(host) {
   function scopedPrompt(extra = false, sent) {
     try {
       const snap = knowledge.snapshot();
-      const result = knowledgePrompt(snap,host.getMessages(),sent || predictSent(snap.config),extra);
+      const result = knowledgePrompt(snap,host.getMessages(),sent ?? predictSent(snap.config),extra);
+      if (!extra && Array.isArray(sent)) scopedRange = {sent:sent.slice(),valid:snap.valid};
       last.error = '';
       return result;
     } catch (e) {
@@ -246,7 +248,9 @@ export function createRuntime(host) {
     }
   }
   function filterRequest(messages, extra, n) {
-    const sent = extra && Number.isInteger(n) && n > 0 ? host.getVisibleFloors?.()?.slice(-n) : null;
+    const sent = extra
+      ? (Number.isInteger(n) && n > 0 ? host.getVisibleFloors?.()?.slice(-n) : null)
+      : (scopedRange?.valid() ? scopedRange.sent : null);
     const result = scopedPrompt(extra,sent);
     replaceKnowledgeBlocks(messages,result.text,extra);
     return result;
@@ -932,6 +936,15 @@ export function createRuntime(host) {
           let error = '';
           try { reply = String(await host.generateRaw(ask) || ''); } catch (e) { error = e && e.message ? e.message : String(e); }
           if (store !== s) break; // 换了聊天
+          // 请求期间可能切换候选、关闭自动存档或改用原卡摘要。迟到的回包不能写入新状态。
+          const active = host.getConfig();
+          if (scoped() || !active?.notes || active.summary?.mode === 'keep-original' ||
+              !(active.notes.eventAsk > 0) || active.notes.event !== config.notes.event ||
+              active.notes.open !== config.notes.open || active.notes.path !== config.notes.path) break;
+          if (!s.notes?.pending?.includes(p)) {
+            host.log('info', `${p.name}（${p.open}）的大总结回来时，这件事已经撤销了，不记`);
+            break;
+          }
           const data = error ? null : parseEventReply(reply);
           const r = data ? recordEvent({ store: s, config, pending: p, data, stat: host.getStat ? host.getStat() : null }) : null;
           if (r && r.ok) {
@@ -1019,9 +1032,23 @@ export function createRuntime(host) {
         if (Array.isArray(messages)) filterRequest(messages,false);
         return;
       }
-      const contents = Array.isArray(messages) ? messages.flatMap(m=>Array.isArray(m.content) ?
-        m.content.map(part=>part.text) : [m.content]) : [messages];
-      delivered = proposal && contents.some(x=>typeof x==='string' && x.includes(proposal.text)) ? proposal.batch : null;
+      // 同一条消息的连续文本分块可以拼回，不能跨消息或图片拼出一份“已送达”的材料。
+      const contains = content => {
+        if (typeof content === 'string') return content.includes(proposal.text);
+        if (!Array.isArray(content)) return false;
+        let run = '';
+        for (const part of content) {
+          if (typeof part?.text === 'string') run += part.text;
+          else {
+            if (run.includes(proposal.text)) return true;
+            run = '';
+          }
+        }
+        return run.includes(proposal.text);
+      };
+      const sent = proposal && (Array.isArray(messages)
+        ? messages.some(m => contains(m?.content)) : contains(messages));
+      delivered = sent ? proposal.batch : null;
     },
     onExtraRequest(messages, n) {
       if (scoped() && Array.isArray(messages)) return filterRequest(messages,true,n);
@@ -1122,7 +1149,7 @@ export function createRuntime(host) {
           host.notify?.('warning',last.commit);
           return null;
         }
-        core.rollback(s, floor);
+        core.rollback(s, floor, host.getConfig());
         if (gate && atFloor.length) repairNotes(s).summaries.push(...atFloor.filter(n => n.gone));
         if (target?.floor === floor && target.read() && host.getConfig().notes) restoreNotes(s, target);
         host.writeStore(s);

@@ -4,7 +4,7 @@ import { browseHistory, mountHistory } from './ui/player-history.mjs';
 //   1. 在酒馆「扩展」页里放一个控制台：版本与更新、当前角色卡的检查结果、变量面板开关、两个只读页面的入口。
 //   2. 打开页面时检查一次有没有新版本，有就提示。
 //   3. 在聊天界面的魔法棒菜单里放「变量面板」入口（开关打开时才显示）。
-//   4. （第二步）给卡装预设、撤回、导出备份、用备份还原。安装从不改原卡：先复制一份，只改副本。写卡逻辑在 shell/cardio.mjs。
+//   4. （第二步）给卡装记事、撤回、导出备份、用备份还原。安装从不改原卡：先复制一份，只改副本。写卡逻辑在 shell/cardio.mjs。
 //   5. （第三步）自动存档：接 MVU 的事件做存档、移出、读回，生成前把被提到的存档放进提示词，仓库存进聊天变量。逻辑在 shell/runtime.mjs。
 //   6. 楼层里的入口条：回复下面直接有「变量面板」「存档」两个入口，最新一层带变量的回复下面直接展开变量面板。界面在 ui/inline.mjs。
 //   7. 控制台的说明文字默认收起（「说明」「检查结果」点开才看），版面只露出状态和操作。
@@ -52,7 +52,7 @@ import { extractNotesBlock } from './core/rework.mjs';
 import { inspectUp } from './core/upaddon.mjs';
 import { mountDexPage } from './ui/dexpage.mjs';
 import { renderDupes } from './ui/dupes.mjs';
-import { MVU_PRESETS, readPresetFiles, assembleSections, presetHasRules } from './core/mvupreset.mjs';
+import { NOTES_ID, NOTES_KIT, presetById, readPresetFiles, assembleSections } from './core/mvupreset.mjs';
 import { fullPhoneApps } from './ui/upfull-apps.mjs';
 import { phoneDisplay, isFullPhone } from './core/upfull.mjs';
 import { createModelCaller, MODES, storableModelSettings } from './shell/model.mjs';
@@ -736,8 +736,8 @@ function describeHideStatus() {
 
 async function panelLayout() {
   const preset = state.inspection && state.inspection.installed && state.inspection.installed.mvuPreset;
-  // 卡自己的变量结构、第 27 条拿掉的旧预设（基础、重型……）：没有排版，面板按形状自动排
-  if (!preset || !MVU_PRESETS[preset]) return null;
+  // 旧副本和原生卡直接按实际变量排版。
+  if (!presetById(preset)) return null;
   try {
     // 面板由各版块的 面板.json 拼出来
     const { upFull, summaryMode } = state.inspection.installed;
@@ -1257,27 +1257,9 @@ function buildPage() {
     el('div', 'mvk-con-h2', notes.archive.label), ui.archiveReason, notes.archive.note,
   ]));
 
-  // 四、给卡装预设
+  // 四、给无 MVU 的卡安装记事四件套
   const presets = section(notes.mvuPreset.label);
-  const options = settings.describeSetting('mvuPreset', null).options.filter(x => x.value);
   ui.installWhy = el('div', 'mvk-con-line');
-  ui.presetSelect = el('select', 'text_pole mvk-con-select');
-  ui.presetSelect.setAttribute('aria-label', '选一套预设');
-  for (const o of options.filter(x => !x.disabled)) {
-    const opt = el('option', '', o.label);
-    opt.value = o.value;
-    ui.presetSelect.append(opt);
-  }
-  ui.presetSelect.value = '必装';
-  ui.presetSelect.addEventListener('change', renderConsole);
-  ui.presetNotes = Object.fromEntries(options.map(o => [o.value, o.note]));
-  ui.presetNote = el('div', 'mvk-con-note');
-  const rules = check(notes.mvuRules.label);
-  ui.rulesLabel = rules.label;
-  ui.rulesToggle = rules.input;
-  ui.rulesToggle.checked = true;
-  ui.fullPhone = check('UP 联动（试验）· 加入手机专属变量和规则。需要适配版手机才能接管原生应用，请勿直接自动搭桥。');
-  ui.rulesNote = el('div', 'mvk-con-note', notes.mvuRules.note);
   ui.summaryBox = el('div', 'mvk-con-summary');
   ui.summarySelect = el('select', 'text_pole mvk-con-select');
   ui.summarySelect.setAttribute('aria-label', '原卡自带摘要或总结时怎么处理');
@@ -1304,10 +1286,7 @@ function buildPage() {
   cardRow.append(ui.installBtn, ui.uninstallBtn, ui.backupBtn, ui.restoreBtn);
   ui.result = el('div', 'mvk-con-result');
   ui.result.setAttribute('aria-live', 'polite');
-  presets.append(ui.installWhy, ui.presetSelect, ui.rulesLabel, ui.fullPhone.label, ui.summaryBox, ui.backupLabel, cardRow, ui.result,
-    help([el('div', 'mvk-con-h2', '选中的这套'), ui.presetNote, ui.rulesNote, el('div', 'mvk-con-h2', '安装会做什么'), notes.mvuPreset.note]));
-  const blocked = options.filter(o => o.disabled);
-  if (blocked.length) presets.append(help(blocked.map(o => `${o.label}：${o.note}`), `暂时不能装的预设（${blocked.length} 套）`));
+  presets.append(ui.installWhy, ui.summaryBox, ui.backupLabel, cardRow, ui.result, help([notes.mvuPreset.note]));
 
   const pane = (...nodes) => { const box = el('div', 'mvk-con-pane'); box.append(...nodes.filter(Boolean)); return box; };
   ui.noCardNote = el('div', 'mvk-con-line', '还没有选中角色卡：先在上面选一张卡；要改所有卡共用的默认，到「通用 · 默认设置」。');
@@ -1820,33 +1799,23 @@ function renderConsole() {
     stat: v.current && !scopedChat() ? state.stat : null, config: v.profile ? settings.effectiveConfig(v.profile) : null,
     entries: v.card && v.card.data && v.card.data.character_book && Array.isArray(v.card.data.character_book.entries) ? v.card.data.character_book.entries : [],
   });
-  const canInstall = !!v.cardId && !!bare && !bare.hasMvu && !busy;
-  const preset = MVU_PRESETS[ui.presetSelect.value];
+  const legacy = ours && v.inspection.installed.mvuPreset !== NOTES_ID;
+  const canInstall = !!v.cardId && !!bare && !bare.hasMvu && !busy && !legacy && !up?.isUp;
   ui.installBtn.textContent = ours ? '在这张副本上重装' : '复制一份并安装';
   ui.installBtn.hidden = !canInstall;
   ui.uninstallBtn.hidden = !ours || busy;
   ui.restoreBtn.hidden = !ours || busy;
   ui.backupBtn.hidden = !v.cardId || busy;
-  ui.presetSelect.disabled = !canInstall;
-  const hasRules = presetHasRules(preset);
-  ui.rulesLabel.hidden = !canInstall || !hasRules;
-  ui.fullPhone.label.hidden = !canInstall || ui.presetSelect.value !== '全面向';
-  if (ui.fullPhone.avatar !== v.cardId) {
-    ui.fullPhone.avatar = v.cardId;
-    ui.fullPhone.input.checked = !!v.card?.data?.extensions?.mvk_archive?.upFull;
-  }
-  ui.rulesNote.hidden = !hasRules;
   ui.backupLabel.hidden = !canInstall;
-  ui.presetSelect.hidden = !canInstall;
-  ui.presetNote.textContent = (preset && ui.presetNotes[ui.presetSelect.value]) || '';
   const needSummary = !!(canInstall && bare.summary && bare.summary.found);
   ui.summaryBox.hidden = !needSummary;
   ui.summaryFound.textContent = needSummary ? `检查到：${bare.summary.findings.filter(f => f.confidence === 'high').map(f => f.name).join('、')}` : '';
   if (busy) ui.installWhy.textContent = '正在处理，请稍等…';
   else if (!v.cardId) ui.installWhy.textContent = '选中一张角色卡后才能安装。';
-  else if (ours) ui.installWhy.textContent = `这是本插件的副本${v.inspection.installed.mvuPreset ? `，现在装的是「${presetLabel(v.inspection.installed.mvuPreset)}」` : ''}。可以换一套重装、撤回，或用备份还原。`;
-  else if (up && up.isUp) ui.installWhy.textContent = '这是 UniPhone 做的卡，自己带 MVU 变量，不能装预设。要让插件给它存档，用上面的「UP 附加」。';
-  else if (bare.hasMvu) ui.installWhy.textContent = '这张卡自己带有 MVU 变量结构，不需要、也不能再装预设。要让插件给它存档，先在上面「原生 MVU 卡：适配」里写适配配置。';
+  else if (legacy) ui.installWhy.textContent = '这张副本保留原有结构。可继续使用、导出备份、撤回或还原。要单独安装记事四件套，请选择无 MVU 的原卡。';
+  else if (ours) ui.installWhy.textContent = '这张副本已安装记事四件套。可以重装、撤回或用备份还原。';
+  else if (up?.isUp) ui.installWhy.textContent = 'UniPhone 卡请使用上面的「UP 附加」。';
+  else if (bare.hasMvu) ui.installWhy.textContent = '这张卡已有 MVU 变量，请在「原生 MVU 卡」中设置适配。';
   else ui.installWhy.textContent = '这张卡没有 MVU 变量，可以装。会先复制一份，原卡不动。';
 }
 /** 选卡的下拉框：第一项跟着当前聊天，后面是酒馆里所有的角色卡（按名字排） */
@@ -1954,7 +1923,7 @@ async function guarded(work) {
 
 const doInstall = () => guarded(async () => {
   const avatar = view.cardId;
-  const presetId = ui.presetSelect.value;
+  const presetId = NOTES_ID;
   if (!avatar || !presetId) return false;
   const cardName = view.card ? view.card.name : '';
   if (stopIfDrift(avatar)) return false;
@@ -1962,24 +1931,21 @@ const doInstall = () => guarded(async () => {
   if (!pre.check.ok) throw new Error(pre.check.reasons.join('；'));
   const summaryMode = pre.needSummaryMode ? ui.summarySelect.value : '';
   if (pre.needSummaryMode && !summaryMode) throw new Error('这张卡自带摘要 / 总结功能，请先在上面选好怎么处理，再点安装。');
-  const label = MVU_PRESETS[presetId].label;
-  const upFull = presetId === '全面向' && ui.fullPhone.input.checked;
+  const label = NOTES_KIT.label;
   const yes = await confirmBox([
-    pre.reinstall ? `要在副本${cardTitle(cardName, avatar)}上重装预设「${label}」吗？` : `要给${cardTitle(cardName, avatar)}装上预设「${label}」吗？`,
+    pre.reinstall ? `要在副本${cardTitle(cardName, avatar)}上重装「${label}」吗？` : `要给${cardTitle(cardName, avatar)}装上「${label}」吗？`,
     pre.reinstall ? '会先去掉上次装的，再装这一套。' : '原卡不会被改动：酒馆会先复制一份，所有改动都只落在副本上。',
-    ...(upFull ? ['会加上手机联动版块。不会安装、升级或改动 UP 手机。'] :
-      pre.card?.data?.extensions?.mvk_archive?.upFull ? ['这次重装将移除手机联动版块。'] : []),
     ...pre.check.warnings,
   ]);
   if (!yes || stopIfDrift(avatar)) return false;
   const now = new Date().toISOString();
-  const r = await installPreset(io, { avatar, presetId, withRules: !!ui.rulesToggle.checked, upFull, summaryMode, now });
+  const r = await installPreset(io, { avatar, presetId, summaryMode, now });
   const c = ctx();
   const notes = [...r.notes];
   // 卡自带的正则要按卡放行才会生效；副本是新卡，不在名单里
   if (!Array.isArray(c.extensionSettings.character_allowed_regex)) c.extensionSettings.character_allowed_regex = [];
   if (!c.extensionSettings.character_allowed_regex.includes(r.target)) c.extensionSettings.character_allowed_regex.push(r.target);
-  notes.push('已经允许副本使用卡自带的正则（否则折叠变量块的三条正则不生效）。');
+  notes.push('已经允许副本使用卡自带的正则（否则整理变量显示的四条正则不生效）。');
   notes.push('第一次打开副本时，酒馆助手会问要不要启用这张卡自带的脚本，请选启用；没有弹窗的话，到酒馆助手的脚本库里把「角色脚本」打开。');
   if (r.duplicatedFrom) {
     const all = profiles();
@@ -1987,7 +1953,7 @@ const doInstall = () => guarded(async () => {
   } else notes.push('这张卡正开着的话，请刷新一下酒馆页面，新的脚本和世界书才会生效。');
   saveSettings();
   if (ui.backupToggle.checked) { saveFile(backupName(r.target, now), JSON.stringify(r.backup, null, 2)); notes.push('备份文件已交给浏览器下载。'); }
-  showResult(`装好了：预设「${label}」`, notes);
+  showResult(`装好了：「${label}」`, notes);
   toast('success', r.duplicatedFrom ? '装好了。改的是复制出来的副本，原卡没动。' : '重装好了。');
   return true;
 });
@@ -2086,7 +2052,7 @@ const doUninstall = () => guarded(async () => {
   if (!view.cardId || stopIfDrift()) return false;
   const avatar = view.cardId;
   const cardName = view.card ? view.card.name : '';
-  const yes = await confirmBox([`要撤回副本${cardTitle(cardName, avatar)}上的预设吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
+  const yes = await confirmBox([`要撤回副本${cardTitle(cardName, avatar)}上的插件组件吗？`, '插件加的脚本、正则、世界书条目会去掉，插件给它建的那本世界书会删除。聊天记录不动。']);
   if (!yes || stopIfDrift(avatar)) return false;
   const r = await uninstallPreset(io, { avatar });
   showResult('撤回好了', [...r.notes, '这张卡正开着的话，请刷新一下酒馆页面。']);

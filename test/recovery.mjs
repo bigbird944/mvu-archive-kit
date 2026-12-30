@@ -85,3 +85,30 @@ test('A06 文件意外改变、未知版本、缺失短编号和旧式仓库均�
   assert.deepEqual(broken.report.missing,[{from:'item00001',to:'p9'}]);
   assert.equal(broken.copy,undefined);
 });
+
+test('11 编号形状的文字字段按声明处理，归属、引用键仍核对',()=>{
+  const f=fixture(),col=f.config.collections[1];
+  col.fieldRules={型号:{reference:false},授权:{reference:false,referenceKeys:true}};
+  col.textFields=['货号'];
+  const data=f.store.backups[1].data.物.item00001;
+  Object.assign(data,{型号:'AB12345',货号:'XY54321'});
+  assert.equal(recoverCopy(exportCheckpoint(f,2),f).report.status,'ready');
+  data.授权={char99999:'只读'};
+  assert.equal(recoverCopy(exportCheckpoint(f,2),f).report.status,'blocked');
+  delete data.授权;data.归属='char99999';
+  assert.equal(recoverCopy(exportCheckpoint(f,2),f).report.status,'blocked');
+});
+
+test('10 删楼后再导出并预览到空仓，摘要不回到旧位置',async()=>{
+  const {reconcileFloors}=await import('../core/core.mjs');
+  const f=fixture();
+  f.store.floorSigs={0:'10|a',1:'11|a',2:'12|a'};
+  f.chat[0].send_date=10;
+  f.chat.splice(1,1);
+  reconcileFloors(f.store,['10|a','12|a'],2,f.config);
+  const file=exportCheckpoint(f,1);
+  const {copy,report}=recoverCopy(file,{...f,store:createStore()});
+  assert.equal(report.status,'ready');
+  assert.equal(copy.notes.summaries[0].floor,0);
+  assert.equal(copy.notes.summaries[0].gone,true);
+});

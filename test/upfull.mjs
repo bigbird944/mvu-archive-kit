@@ -3,51 +3,23 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { readPresetFiles, buildMvuComponents } from '../core/mvupreset.mjs';
 import { applyPhoneEdit, fullPhoneView } from '../core/upfull.mjs';
 import { fullPhoneApps } from '../ui/upfull-apps.mjs';
 import { adaptUpHost, adaptUpCharacters } from '../shell/upfull-host.mjs';
 
 const require = createRequire(import.meta.url);
-const z = require(process.env.MVK_TEST_ZOD || 'zod'), parseYaml = require('yaml').parse;
+const z = require(process.env.MVK_TEST_ZOD || 'zod');
 z.ZodType.prototype.prefault ??= z.ZodType.prototype.default;
 const read = path => readFileSync(new URL('../'+path,import.meta.url),'utf8');
-const preset = '全面向';
-async function build(upFull, withRules = true, summaryMode = '') {
-  const files = await readPresetFiles(preset, read, { upFull });
-  const {components:{scripts,entries}} = buildMvuComponents(preset, files, {withRules,summaryMode,parseYaml});
-  const body = scripts.find(s=>s.id==='mvk-mvu-schema').content
-    .replace(/^const \{ registerMvuSchema \} = await \(async \(\) => \{[\s\S]*?\n\}\)\(\);\n/m,'');
-  let schema;
-  new Function('z','registerMvuSchema','$',body)(z,s=>{schema=s;},f=>f());
-  const init = JSON.parse(entries.find(e=>e.comment.startsWith('[InitVar]')).content);
-  assert.deepEqual(schema.parse(init),init);
-  assert.equal(entries.filter(e=>e.comment.includes('手机联动')).length, upFull ? 1 : 0);
-  return {schema,init};
+// 旧联动卡的聊天快照，只验证插件仍提供的兼容读写。
+const snapshot=JSON.parse(read('test/样本/旧联动聊天.json'));
+const init=snapshot.init;
+const sample=()=>structuredClone(snapshot.sample);
+function profile() {
+  const s=sample();
+  s.角色.char00001=structuredClone(snapshot.profile);
+  return s;
 }
-const {schema,init} = await build(true);
-function sample() {
-  return schema.parse({...init,
-    主角:{名称:'青禾',当前载具:'veh00001'}, 当前场景:{当前世界:'world00001',当前地点:'loc00001',时间:'第3天 09:30'},
-    世界:{world00001:{名称:'东陆',适用法则:['law00001']}}, 世界法则:{law00001:{名称:'冬禁',内容:'冬季封航'}},
-    地点:{loc00001:{名称:'码头'}}, 角色:{
-      char00001:{名称:'林岚',身份:'医师',所在地:'loc00001',好感:20,手机联系:{是否在场:false}},
-      char00002:{名称:'林岚',身份:'船长',好感:10}},
-    载具:{veh00001:{名称:'青舟',驾驶者:'char00002',外观:'白色',内饰:'木制'}},
-    物品:{item00001:{名称:'包',归属:['char00000']},item00002:{名称:'书',归属:['item00001'],数量:3}},
-    据点:{base00001:{名称:'工厂',类型:'工厂'},base00002:{名称:'小楼',类型:'住宅',房间:{卧室:'床'}}},
-    事项:{task00001:{名称:'归还旧书',系统任务:{奖励:20}},task00002:{名称:'约会'}},
-    传闻:{rumor00001:{名称:'开航',类型:'新闻',内容:'开航了'}},
-    手机补充:{现金:0,存款:0,积分:0,编队:{char00001:{分工:'治疗'}}},
-  });
-}
-test('全面联动可选，通用规则与原卡摘要独立开关',async()=>{
-  for(const rules of [true,false]) for(const mode of ['','keep-original','merge']) {
-    assert.ok((await build(true,rules,mode)).init.手机补充);
-    assert.equal((await build(false,rules,mode)).init.手机补充,undefined);
-  }
-  await assert.rejects(readPresetFiles('必装',read,{upFull:true}));
-});
 test('主角、场景、同名角色、载具、据点与法则',()=>{
   const v=fullPhoneView(sample());
   assert.equal(Object.keys(v).length,16);
@@ -84,7 +56,6 @@ test('手机冻结独立于资料库活跃，冻结角色保留档案但退出�
   const archived=structuredClone(s);
   archived.角色.char00002.活跃=false;
   assert.equal(fullPhoneView(archived).角色档案['林岚（船长）'],undefined);
-  assert.deepEqual(schema.parse(thawed),thawed);
 });
 test('背包归属、系统任务和离场',()=>{
   const s=sample(),v=fullPhoneView(s);
@@ -109,7 +80,6 @@ test('资产应用整表迁移、删除、流水和容器保护',()=>{
   lib.流转记录.L001={时间:'09:30',操作:'迁移',物品:'书',去向:'随身'};
   const moved=applyPhoneEdit(s,['资产库'],lib);
   assert.deepEqual(moved.物品.item00002.归属,['char00000']);
-  assert.deepEqual(schema.parse(moved),moved);
   const after=fullPhoneView(moved).资产库;
   after.容器.随身=['I001'];
   delete after.物品.I002;
@@ -131,7 +101,6 @@ test('整表只改命中的字段，拒绝过期快照和夹带写入',()=>{
   assert.equal(n.角色.char00001.关系.char00000.好感,42);
   assert.equal(n.角色.char00002.关系.char00000.好感,10);
   assert.equal(n.当前场景.时间,'第3天 13:01');
-  assert.deepEqual(schema.parse(n),n);
   assert.throws(()=>applyPhoneEdit(n,[],v,{before}));
   v.近期事件.伪造={摘要:'事件'};
   assert.throws(()=>applyPhoneEdit(s,[],v,{before}));
@@ -160,7 +129,6 @@ test('退队不删除角色，摘要编辑、隐藏与阶段归档只影响手�
   assert.equal(fullPhoneView(n,[{floor:1,text:'离港'}]).近期事件.第1楼.摘要,'离港');
   assert.deepEqual(notes,snapshot);
   assert.deepEqual(n.记事,s.记事);
-  assert.deepEqual(schema.parse(n),n);
   assert.throws(()=>applyPhoneEdit(s,['近期事件','第9楼'],{事件id:'第9楼',摘要:'伪造'},opts));
   assert.throws(()=>applyPhoneEdit(s,path,{事件id:'别的楼',摘要:'伪造'},opts));
 });
@@ -177,7 +145,6 @@ test('九个扩展按当前聊天判断，隐藏编号并转义富文本',()=>{
 });
 function commit(s,path,v,opts) {
   const n=applyPhoneEdit(s,path,v,opts);
-  assert.deepEqual(schema.parse(n),n);
   return n;
 }
 test('系统任务按完整阶段和依据领奖，拒绝多领、重复领、孤儿和夹带改动',()=>{
@@ -280,31 +247,14 @@ test('衣柜换装、线上联系人、召唤、改名冲突与转账写回后�
   const renamed=commit(n,['角色档案','小青','姓名'],'青姐',{renameFrom:'小青'});
   assert.deepEqual(renamed.角色.char00003.公开名号,['小青']);
 });
-function profile() {
-  const s=sample();
-  Object.assign(s.角色.char00001,{
-    存在类型:'人类', 诞生时间:'1997年', 体态:{身高:'170 cm',体重:'60 kg',三围:'88/65/90 cm'},
-    外貌:'灰眼', 妆容:'淡妆', 备注:'档案记录', 性别认同:'女', 社会地位:'平民',
-    观念:[{类别:'职业伦理',名称:'先救伤者'}], 风格:[{类别:'语言',名称:'言简意赅'}],
-    亲密与性:{两性观念:'平等',边界:['独处']},
-    特异点:[{名称:'转生记忆',类型:'前世',触发条件:'入梦',活跃:false}],
-    关系:{char00000:{称谓:'同事',态度:['依赖','恐惧','依赖'],好感:-12,信任:0,依赖:80,恐惧:35},
-      char00002:{态度:['戒备'],敌意:150,说明:'不信任 char00002'}},
-  });
-  return schema.parse(s);
-}
 test('全面角色按需建档，保留零值、并存态度和角色之间的单向关系',async()=>{
   const s=profile(), c=s.角色.char00001;
-  assert.deepEqual(schema.parse(s),s);
   assert.deepEqual(c.关系.char00000.态度,['依赖','恐惧']);
   assert.equal(c.关系.char00000.信任,0);
   assert.equal(c.关系.char00002.敌意,100);
   assert.equal(s.角色.char00002.关系.char00001,undefined);
   assert.equal(c.特异点[0].活跃,false);
   assert.equal(c.活跃,true);
-  const bot=(await build(false,false)).schema.parse({角色:{char00003:{名称:'天枢',存在类型:'舰载智能'}}}).角色.char00003;
-  for(const key of ['性格特征','亲密与性','体态','好感','性格','喜好','习惯','生理性别','特异点']) assert.ok(!(key in bot));
-  assert.deepEqual(bot.关系,{});
   const v=fullPhoneView(s), x=v.角色档案['林岚（医师）'];
   assert.equal(x.好感度,-12);
   assert.equal(x.身高,'170 cm');
@@ -340,15 +290,7 @@ test('兼容旧卡顶层关系、字符串关系和喜好，旧版手机聊天�
   const changed=applyPhoneEdit(legacy,['角色档案','甲','好感度'],13);
   assert.equal(changed.角色.char00001.好感,13);
   assert.deepEqual(changed.角色.char00001.关系,{char00002:'姐姐'});
-  const parsed=schema.parse(legacy), c=parsed.角色.char00001;
-  assert.deepEqual(parsed,schema.parse(parsed));
   assert.deepEqual(old,before);
-  assert.deepEqual(c.关系.char00002,{称谓:'姐姐',态度:[]});
-  assert.deepEqual(c.关系.char00000,{称谓:'朋友',态度:[],好感:15});
-  assert.equal(c.性格特征[0].说明,'谨慎');
-  assert.deepEqual(c.偏好.map(x=>x.名称),['甜食','噪音']);
-  assert.equal(c.习惯[0].名称,'早起');
-  assert.equal(schema.parse({角色:{char00001:{...old,关系:{char00000:{好感:0}}}}}).角色.char00001.关系.char00000.好感,0);
 });
 const up=process.env.UPNEW;
 test('UP 1.2.8 原生结构校验及适配入口', {skip:!up},async()=>{
@@ -432,21 +374,11 @@ test('UP 实际图标表和初始法则与 1.2.8 一致', {skip:!up}, () => {
   assert.equal(Object.keys(catalog).length,11);
   assert.ok(Object.values(catalog).every(x=>x.开启===false && x.效果));
 });
-test('联动说明给正文和更新共用，关闭检定也在，普通卡不带手机',async()=>{
-  for (const upFull of [true,false]) {
-    const files=await readPresetFiles(preset,read,{upFull});
-    const {components:{entries}}=buildMvuComponents(preset,files,{withRules:false,parseYaml});
-    const current=entries.find(x=>x.comment==='[存档插件]当前变量');
-    assert.equal(current.content.includes('<UP手机>'),upFull);
-    if(upFull) assert.match(current.content,/金手指[\s\S]*ero_power[\s\S]*积分/);
-  }
-});
 test('世界演化、局部法则、民意按当前世界隔离',()=>{
   let s=sample();
   s.世界法则.law00001.局部=true;
   s=applyPhoneEdit(s,['世界演化','体系信任'],-47);
   s=applyPhoneEdit(s,['舆论新闻','民意值'],0);
-  s=schema.parse(s);
   const v=fullPhoneView(s);
   assert.equal(v.世界演化.体系信任,-47);
   assert.equal(v.舆论新闻.民意值,0);
@@ -459,7 +391,7 @@ test('世界演化、局部法则、民意按当前世界隔离',()=>{
 });
 test('旧空法则表不影响整表写入，开关后保存，已有自定义法则保留', {skip:!up}, async()=>{
   const code=adaptUpHost(readFileSync(join(up,'index.js'),'utf8'));
-  const ctx={chatMetadata:{},characters:[{data:{extensions:{mvk_archive:{installed:true,upFull:true,mvuPreset:preset}}}}],characterId:0};
+  const ctx={chatMetadata:{},characters:[{data:{extensions:{mvk_archive:{installed:true,upFull:true,mvuPreset:'全面向'}}}}],characterId:0};
   let data={stat_data:sample()};
   data.stat_data.手机补充.ero_power={};
   const win={SillyTavern:{getContext:()=>ctx},Mvu:{getMvuData:()=>data,replaceMvuData:async n=>{data=n;}},dispatchEvent(){}};
@@ -480,7 +412,7 @@ test('旧空法则表不影响整表写入，开关后保存，已有自定义�
   assert.deepEqual(data.stat_data.手机补充.ero_power,{});
   await assert.rejects(win.__isphVars.set([],next,{before}));
   await win.__isphVars.set(['ero_power','周围声学屏障','开启'],true);
-  assert.equal(schema.parse(data.stat_data).手机补充.ero_power.周围声学屏障.开启,true);
+  assert.equal(data.stat_data.手机补充.ero_power.周围声学屏障.开启,true);
   await win.__isphVars.set(['ero_power'],before.ero_power);
   assert.deepEqual(win.__isphStatBridge().ero_power,{});
   data.stat_data.手机补充.ero_power={无风:{开启:false,效果:'海面无风'}};
@@ -538,18 +470,6 @@ test('生成版两条请求路径执行相同的回复校验，切换聊天不�
   await assert.rejects(api.generate(req),/切换了聊天/);
 });
 
-test('全面向空白开局与显式零值相互独立',()=>{
-  for(const s of [schema.parse({}),init,schema.parse({角色:{char00001:{名称:'甲'}}})]) {
-    for(const p of [s.主角,...Object.values(s.角色)]) {
-      for(const k of ['等级','属性点','属性','经验','生理','资源']) assert.ok(!Object.hasOwn(p,k),k);
-    }
-    for(const k of ['现金','存款','积分']) assert.equal(s.手机补充[k],undefined);
-  }
-  const explicit=schema.parse({主角:{属性:{力量:0},生理:{精力:0}},手机补充:{积分:0}});
-  assert.equal(explicit.主角.属性.力量,0);
-  assert.equal(explicit.主角.生理.精力,0);
-  assert.equal(explicit.手机补充.积分,0);
-});
 test('图鉴独立保存三百条，当前楼层只保留开启项，历史快照不被编辑覆盖',()=>{
   const defs=JSON.parse(read('shell/up-powers.json'));
   const name=Object.keys(defs)[0];
@@ -687,12 +607,16 @@ test('全面向拒绝写错字段、错类型和无效关系，保留同轮合�
   assert.equal(bad.length,5);
   assert.match(bad[0].reason,/妆容/);
   assert.equal(commands.length,3);
-  for(const id of ['张三','item00001','char9','新#1'])assert.equal(schema.safeParse({角色:{[id]:{}}}).success,false);
 });
 test('联动宿主阻止直接改号、无效字段、失联和冻结群成员', {skip:!up},async()=>{
   const code=adaptUpHost(readFileSync(join(up,'index.js'),'utf8'));
   const ctx={chatMetadata:{},characters:[{data:{extensions:{mvk_archive:{installed:true,mvuPreset:'全面向',upFull:true}}}}],characterId:0,chatId:'test'};
-  let data={stat_data:schema.parse({角色:{char00001:{名称:'甲',手机联系:{可联系:false}},char00002:{名称:'乙',手机联系:{变量冻结:true}}}})};
+  const stat=sample();
+  stat.角色.char00001.名称='甲';
+  stat.角色.char00001.手机联系={可联系:false};
+  stat.角色.char00002.名称='乙';
+  stat.角色.char00002.手机联系={变量冻结:true};
+  let data={stat_data:stat};
   const win={SillyTavern:{getContext:()=>ctx},Mvu:{getMvuData:()=>data,replaceMvuData:async n=>{data=n}},dispatchEvent(){}};
   new Function('window','document','CustomEvent',code.slice(0,code.lastIndexOf('jQuery(initOnce);'))+'installHostBridges();})();')(win,{getElementById:()=>null},class{});
   const before=structuredClone(data);
@@ -704,15 +628,13 @@ test('联动宿主阻止直接改号、无效字段、失联和冻结群成员',
   await win.__isphVars.set(['角色档案','甲','好感度'],0);
   assert.equal(data.stat_data.角色.char00001.关系.char00000.好感,0);
 });
-test('法则删除后旧快照不能重建目录，关闭项和错误效果不能写入',()=>{
+test('法则删除后旧快照不能重建目录',()=>{
   const floor={甲:{开启:true,效果:'旧'}};
   const {saved}=editPowers({},{甲:'旧'},floor,{op:'delete',name:'甲'});
   assert.equal(powerBook({},saved,floor).length,0);
   const next=editPowers({},saved,floor,{op:'off',name:'甲'});
   assert.deepEqual(next.floor,{});
   assert.equal(powerBook({},next.saved,next.floor).length,0);
-  for(const x of [{开启:false,效果:'旧'},{开启:true,效果:123}])
-    assert.equal(schema.safeParse({手机补充:{ero_power:{甲:x}}}).success,false);
 });
 test('星探成长保留同名异类特征，支持小传回退',()=>{
   const data={source:'nr.1',name:'林',profile:{职业:'医生',风格:[{名称:'克制',类别:'语言'},{名称:'克制',类别:'穿搭'}]}};

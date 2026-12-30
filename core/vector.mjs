@@ -12,7 +12,7 @@
 //
 // 纯逻辑，不碰酒馆、不发请求。发请求、存向量在 shell/vectors.mjs。
 
-import { latestOf, briefFieldsOf, stripHidden } from './core.mjs';
+import { latestOf, briefFieldsOf, visibleNames, stripHidden } from './core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = v => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
@@ -161,11 +161,11 @@ export function vectorItems({ store, config }) {
   const entries = id => Object.entries((isObj(store.objects) && store.objects[id]) || {}).map(([key, e]) => ({ key, e, snap: latestOf(e) })).filter(x => x.snap && isObj(x.snap.data));
   if (nc) {
     for (const { key, snap } of entries(nc.digest)) {
-      const d = snap.data;
+      const d = stripHidden(config.collections.find(c=>c.id===nc.digest), snap.data, key);
       push('digest', key, [str(d.名称) || key, str(d.时间范围), list(d.关键词).join('、'), str(d.内容)].filter(Boolean).join('｜'));
     }
     for (const { key, snap } of entries(nc.event)) {
-      const d = snap.data;
+      const d = stripHidden(config.collections.find(c=>c.id===nc.event), snap.data, key);
       push('event', key, [str(d.名称) || key, list(d.别称).length ? `又叫：${list(d.别称).join('、')}` : '', str(d.起因), str(d.经过), str(d.结果), str(d.影响)].filter(Boolean).join('｜'));
     }
   }
@@ -174,11 +174,12 @@ export function vectorItems({ store, config }) {
     if (col.inbox || noteIds.has(col.id)) continue;
     for (const { key, e, snap } of entries(col.id)) {
       if (LIVE.has(snap.reason) || snap.reason === 'renamed') continue;
-      const data = stripHidden(col, snap.data);
+      const data = stripHidden(col, snap.data, key);
       const pub = str(data.公开名号);
       const brief = {};
-      for (const f of briefFieldsOf(col, data)) if (f in data) brief[f] = data[f];
-      const head = [e.name || key, ...list(e.aliases)].filter((x, i, a) => a.indexOf(x) === i).join('、');
+      for (const f of briefFieldsOf(col, data, key)) if (f in data) brief[f] = data[f];
+      const visible = visibleNames(col,key,e.name || key,list(e.aliases));
+      const head = [visible.name, ...visible.aliases].filter((x, i, a) => a.indexOf(x) === i).join('、');
       push('object', key, [head, pub && pub !== e.name ? `公开名号：${pub}` : '', flat(brief)].filter(Boolean).join('｜'), col.id);
     }
   }

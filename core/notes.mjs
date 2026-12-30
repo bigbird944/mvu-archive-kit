@@ -19,7 +19,7 @@
 // 摘要按楼层编号：id = f + 写它的那一层在「原来的楼层顺序」里的号（f00042；同一层有两条时第二条是 f00042-2）。
 // 删了中间楼层以后，楼层号会变，编号不变（offset 记着已经往前挪了几层）；那几层的摘要标 gone，编号断开的地方就是删掉的那一段。
 
-import { getPath, stripHidden, repairStore, makeMatcher, latestOf, amendLatest, isAbsent, recordObject, stripNonStory, presetPlayer } from './core.mjs';
+import { getPath, visibleNames, stripHidden, repairStore, makeMatcher, latestOf, amendLatest, isAbsent, recordObject, stripNonStory, presetPlayer } from './core.mjs';
 import { nextUid } from './uid.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -230,13 +230,17 @@ export function trackClosures({ store, config, before, floor }) {
 /** 编号 → 名字（在仓库里找；找不到就原样返回编号） */
 function namer(store, config) {
   const map = new Map();
-  for (const col of config.collections) for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && entry.name && entry.name !== key && !col.hiddenFields?.includes(col.nameField)) map.set(key, entry.name);
+  for (const col of config.collections) for (const [key, entry] of Object.entries(store.objects[col.id] || {})) if (entry && entry.name && entry.name !== key && visibleNames(col,key,entry.name).name !== key) map.set(key, entry.name);
   return uid => (map.has(uid) ? `${map.get(uid)}（${uid}）` : uid);
 }
 
-function entriesOf(store, id) {
+function entriesOf(store, config, id) {
+  const col = config.collections.find(c => c.id === id);
   return Object.entries(store.objects[id] || {})
-    .map(([key, entry]) => ({ key, entry, snap: last(entry) }))
+    .map(([key, entry]) => {
+      const snap = last(entry);
+      return { key, entry, snap: snap && {...snap, data:stripHidden(col,snap.data,key)} };
+    })
     .filter(x => x.snap && isObj(x.snap.data))
     .sort((a, b) => a.snap.floor - b.snap.floor || a.key.localeCompare(b.key));
 }
@@ -267,10 +271,11 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
   for (const col of config.collections) {
     if (col.inbox) continue;
     for (const [key, entry] of Object.entries(store.objects[col.id] || {})) {
-      const words = entry ? [entry.name, ...(entry.aliases || []), key] : [];
+      const visible = visibleNames(col,key,entry?.name,entry?.aliases || []);
+      const words = entry ? [visible.name, ...visible.aliases, key] : [];
       if (!matches(words)) continue;
       const snap = last(entry);
-      const names = [entry.name, ...(entry.aliases || [])].filter(w => typeof w === 'string' && w.length >= min); // 在摘要文字里找它时用（编号不会出现在文字里）
+      const names = [visible.name, ...visible.aliases].filter(w => typeof w === 'string' && w.length >= min); // 在摘要文字里找它时用（编号不会出现在文字里）
       mentioned.set(key, { names, latest: words.some(w => typeof w === 'string' && w.length >= min && hitLatest(w)), archived: !(snap && snap.reason === 'live') });
     }
   }
@@ -307,11 +312,11 @@ export function buildNotesBlock({ store, config, text = '', sent = null, latest 
   const older = rest.slice(0, rest.length - shown.length); // 固定部分之前的，按需调出时在这里找
   if (shown.length) { lines.push('【较早的摘要】（最近几轮的不在这里，看聊天记录）', ...shown.map(sumLine)); out.fixed.summaries = shown.length; }
 
-  const digests = entriesOf(store, nc.digest);
+  const digests = entriesOf(store, config, nc.digest);
   const fixedDigests = nc.showDigests ? digests.slice(-nc.showDigests) : [];
   if (fixedDigests.length) { lines.push('【总结】', ...fixedDigests.map(digestLine)); out.fixed.digests = fixedDigests.length; }
 
-  const events = entriesOf(store, nc.event);
+  const events = entriesOf(store, config, nc.event);
   const fixedEvents = nc.showEvents ? events.slice(-nc.showEvents) : [];
   const named = e => matches([str(e.snap.data.名称), ...list(e.snap.data.别称), e.key]);
   if (fixedEvents.length) {
@@ -437,6 +442,7 @@ function eventMaterials({ store, nc, from, to, digests, open }) {
   const range = all.map((s,i)=>[s,i]).filter(([s])=>isObj(s) && !s.gone && s.floor>=from && s.floor<=to);
   const linked = range.filter(([s])=>s.uids?.includes(open));
   const inRange = linked.length ? linked : range;
+  const eligible = new Set(inRange.map(([, i]) => i));
   const covered = new Set();
   const usedDigests = [];
   for (const d of digests) {
@@ -447,7 +453,9 @@ function eventMaterials({ store, nc, from, to, digests, open }) {
     const mark = notes.marks[at];
     if (mark.key && mark.key!==d.key) continue;
     const batch = all.map((s,i)=>[s,i]).filter(([s,i])=>mark.ids ? mark.ids.includes(s.id) : i>=lo && i<hi);
-    if (!batch.some(([s])=>inRange.some(([x])=>x===s)) || (linked.length && batch.some(([s])=>!s.uids?.includes(open)))) continue;
+    // 总结按整批写成，不能截掉事发前、已删楼层或其他事件的部分。混合批次退回逐条摘要。
+    if (!batch.length || batch.some(([, i]) => !eligible.has(i)) ||
+        (mark.ids && batch.length !== mark.ids.length)) continue;
     usedDigests.push(d);
     for (const [,i] of batch) covered.add(i);
   }
@@ -491,7 +499,7 @@ export function buildEventRequest({ store, config, pending: p, floorText = '', s
   const nc = config.notes;
   repairNotes(store);
   const name = namer(store, config);
-  const digests = entriesOf(store, nc.digest);
+  const digests = entriesOf(store, config, nc.digest);
   const sumLine = s => (s.gone ? `第 ${s.floor} 层附近（楼层已删除）｜${s.text}` : `第 ${s.floor} 层｜${s.text}`);
   const digestLine = d => `${str(d.snap.data.名称) || d.key}｜${str(d.snap.data.时间范围) ? `${d.snap.data.时间范围}：` : ''}${str(d.snap.data.内容)}`;
   const openCol = config.collections.find(c => c.id === (p.collection||nc.open));
@@ -500,12 +508,12 @@ export function buildEventRequest({ store, config, pending: p, floorText = '', s
   // 对象表：这条未了结的关键对象、材料里的摘要贴过的编号，写上名字，模型填关键对象时照着用。
   // 只列角色、物品、任务这类对象；摘要贴的编号里也有这一轮动过的总结、大总结、未了结，那些不是「对象」，不列（12-11 实机）
   const plain = plainKeys(store, config, stat);
-  const ids = new Set(openSnap && isObj(openSnap.data) ? list(stripHidden(openCol,openSnap.data).关键对象) : []);
+  const ids = new Set(openSnap && isObj(openSnap.data) ? list(stripHidden(openCol,openSnap.data,p.open).关键对象) : []);
   if (!mat.background) for (const s of mat.summaries) for (const u of s.uids || []) ids.add(u);
   const player = presetPlayer(stat, config, store);
   const table = [...ids].filter(u => plain.has(u)).map(u => u === player?.编号 ? `主角（${u}）` : name(u));
-  const lines = [`【这件事】${p.collection||"未了结"}「${p.name}」（${p.open}）从第 ${p.from} 层开始，在第 ${p.to} 层了结。`];
-  if (openSnap && isObj(openSnap.data)) lines.push('', '【这条未了结最后的样子】', JSON.stringify(stripHidden(openCol,openSnap.data)));
+  const lines = [`【这件事】${p.collection||"未了结"}「${visibleNames(openCol,p.open,p.name).name}」（${p.open}）从第 ${p.from} 层开始，在第 ${p.to} 层了结。`];
+  if (openSnap && isObj(openSnap.data)) lines.push('', '【这条未了结最后的样子】', JSON.stringify(stripHidden(openCol,openSnap.data,p.open)));
   if (mat.background) lines.push('以下仅有同期背景，未核实与此事的关联，不据此认定参与者。');
   if (mat.digests.length) lines.push('', `【材料·总结】（合并过第 ${p.from}–${p.to} 层这一段的）`, ...mat.digests.map(digestLine));
   if (mat.total) lines.push('', `【材料·摘要】（第 ${p.from}–${p.to} 层，共 ${mat.total} 条${mat.total > mat.summaries.length ? `，这里放了 ${mat.summaries.length} 条，另有 ${mat.merged} 条由总结覆盖，${mat.missing} 条因上限省略，缺失内容不要推测` : ''}）`, ...mat.summaries.map(sumLine));

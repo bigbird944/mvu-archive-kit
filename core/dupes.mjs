@@ -8,7 +8,8 @@
 // 处理（玩家在资料库「待处理」里点）：忽略、删除一方、合并（默认以老的为准，可选以新的为准、手写）、改名区分、加序号、以后再说。
 // 纯逻辑：给出改过的变量和要记的节点，写回变量、记节点由外壳和 runtime 做。
 
-import { getPath, latestOf, isStub } from './core.mjs';
+import { fieldRuleAt, referenceAt } from './field-rules.mjs';
+import { getPath, splitPath, latestOf, isStub } from './core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -201,42 +202,45 @@ export function mergeConflicts(keep, drop, prefix = '') {
   return out;
 }
 
-/** 把变量里所有写着 from 的地方（字符串值、列表里的项、小表的键）换成 to。返回改到的对象 [{ collection, key }]（会修改 stat） */
+/** 只改完整编号。旧卡未声明的引用沿用原行为，明确为文字的值或键保留。 */
 export function replaceRefs(config, stat, from, to) {
-  const touched = [];
-  const swap = v => {
-    if (typeof v === 'string') return v === from ? [to, true] : [v, false];
+  const touched = [], writes = [];
+  const swap = (v, path, parent = null) => {
+    const active = referenceAt(config, path, parent, {temporary:true});
+    if (typeof v === 'string') return active !== false && v === from ? to : v;
     if (Array.isArray(v)) {
-      let ch = false;
-      const out = [];
-      for (const x of v) { const [y, c] = swap(x); ch ||= c; if (!(c && out.includes(y))) out.push(y); }
-      return [out, ch];
+      const next = v.map((x,i) => swap(x,[...path,String(i)],active));
+      if (next.every((x,i) => x === v[i])) return v;
+      // 只消除本次替换引入的重复，保留其余列表的顺序和次数。
+      if (!next.some((x,i) => x === to && v[i] === from)) return next;
+      return next.filter((x,i) => x !== to || next.indexOf(to) === i);
     }
-    if (isObj(v)) {
-      let ch = false;
-      const out = {};
-      for (const [k, x] of Object.entries(v)) { const [y, c] = swap(x); const nk = k === from ? to : k; ch ||= c || nk !== k; out[nk] = y; }
-      return [out, ch];
-    }
-    return [v, false];
+    if (!isObj(v)) return v;
+    const keys = fieldRuleAt(config,path)?.referenceKeys ?? (active !== false);
+    if (keys && Object.hasOwn(v,from) && Object.hasOwn(v,to))
+      throw new Error(`「${path.join('.')}」同时含有 ${from} 和 ${to}，合并会覆盖其中一项，请先核对两份资料`);
+    let changed = false;
+    const rows = Object.entries(v).map(([k,x]) => {
+      const y = swap(x,[...path,k],active);
+      const key = keys && k === from ? to : k;
+      changed ||= key !== k || x !== y;
+      return [key,y];
+    });
+    return changed ? Object.fromEntries(rows) : v;
   };
-  const inCols = new Set();
+  const plan = (items,key,collection,path) => {
+    const data = swap(items[key],path);
+    if (data === items[key]) return;
+    writes.push(() => { items[key] = data; });
+    touched.push({collection,key});
+  };
   for (const col of config.collections) {
-    const items = getPath(stat, col.path);
-    if (!isObj(items)) continue;
-    inCols.add(col.path);
-    for (const [key, data] of Object.entries(items)) {
-      const [y, c] = swap(data);
-      if (c) { items[key] = y; touched.push({ collection: col.id, key }); }
-    }
+    const items = getPath(stat,col.path);
+    if (isObj(items)) for (const key of Object.keys(items)) plan(items,key,col.id,[...splitPath(col.path),key]);
   }
-  // 不属于任何集合的部分（当前场景、主角……）
   const top = splitTop(config);
-  for (const k of Object.keys(stat)) {
-    if (top.has(k)) continue;
-    const [y, c] = swap(stat[k]);
-    if (c) { stat[k] = y; touched.push({ collection: '', key: k }); }
-  }
+  for (const k of Object.keys(stat)) if (!top.has(k)) plan(stat,k,'',[k]);
+  for (const write of writes) write();
   return touched;
 }
 const splitTop = config => new Set(config.collections.map(c => String(c.path).split(/[./]/)[0]));
@@ -304,13 +308,25 @@ export function resolveDupe({ store, config, stat, id, action, target, keep, dro
       const list = textsOf(merged[af]);
       if (!list.includes(x.name)) merged[af] = [...list, x.name];
     }
+    // 在副本中检查合并后的所有引用。任何一个字典撞键，原变量和待处理都不动。
+    const draft = clone(stat);
+    const group = getPath(draft,k.col.path);
+    if (x.inVars) delete group[x.key];
+    if (isObj(group)) group[k.key] = merged;
+    let changed;
+    try { changed = replaceRefs(config,draft,x.key,k.key); }
+    catch (error) { return {...res,reason:error.message}; }
+    if (isObj(group)) merged = group[k.key];
     remove(x);
     put(k, merged);
     if (!k.inVars) { // 老的在存档里：调回变量，再并
       const items = getPath(stat, k.col.path);
       if (isObj(items)) { items[k.key] = merged; res.archiveWrites = res.archiveWrites.filter(w => w.key !== k.key); res.statChanged = true; res.changed.push({ collection: k.col.id, key: k.key }); }
     }
-    for (const t of replaceRefs(config, stat, x.key, k.key)) {
+    for (const t of changed) {
+      const col = config.collections.find(c => c.id === t.collection);
+      const dest = col ? getPath(stat,col.path) : stat;
+      dest[t.key] = (col ? getPath(draft,col.path) : draft)[t.key];
       res.statChanged = true;
       if (!res.changed.some(c => c.collection === t.collection && c.key === t.key)) res.changed.push(t);
     }

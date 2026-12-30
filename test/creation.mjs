@@ -7,7 +7,7 @@ import {assignUids,commandTarget,survivingCreated,checkReferences} from '../core
 import {prepareUpdate,UPDATE_CONTRACT} from '../core/update.mjs';
 import {createRuntime} from '../shell/runtime.mjs';
 import {parseKitEntries} from '../core/kitentry.mjs';
-import {MVU_PRESETS,readPresetFiles,buildMvuComponents} from '../core/mvupreset.mjs';
+import {NOTES_ID,readPresetFiles,buildMvuComponents} from '../core/mvupreset.mjs';
 const parseYaml=createRequire(import.meta.url)('yaml').parse;
 const set=(path,v)=>({type:'set',args:[path,JSON.stringify(v)]});
 const insert=(path,key,v)=>({type:'insert',args:[path,JSON.stringify(key),JSON.stringify(v)]});
@@ -21,9 +21,12 @@ const state=()=>({记事:{未了结:{}},物品:{},元信息:{序号:{open:4,item
 const run=(commands,options={})=>prepareUpdate({commands,config,stat:state(),store:createStore(),atomic:true,meta:{fieldVersion:1},...options});
 const values=commands=>commands.map(c=>JSON.parse(c.args.at(-1)));
 
-for(const name of Object.keys(MVU_PRESETS))test(name+' 实际预设拒绝临时号残档、单删和增减，保留有效逐字段建档',async()=>{
+test('四件套与自定义物品拒绝临时号残档、单删和增减，保留有效逐字段建档',async()=>{
+  const name=NOTES_ID;
   const files=await readPresetFiles(name,path=>readFileSync(new URL('../'+path,import.meta.url),'utf8'));
-  const cfg=normalizeConfig(buildMvuComponents(name,files,{parseYaml}).adapterConfig).config;
+  const raw=buildMvuComponents(name,files,{parseYaml}).adapterConfig;
+  raw.collections.push(base[1]);
+  const cfg=normalizeConfig(raw).config;
   for(const c of [set(open+'.新#1.进度','付清'),set(item+'.新#1.描述','备用'),remove(open+'.新#1'),
     {type:'delete',args:[open,'"新＃１"']},{type:'delta',args:[item+'.新#1.数量','2']}]){
     const stat=state(),commands=[structuredClone(c)];

@@ -5,6 +5,26 @@ import { stringHash } from '../core/vector.mjs';
 import { floorTarget } from './confirmed.mjs';
 
 const key = 'mvk_knowledge';
+const marker = 'mvk_knowledge_id';
+
+// 只在首次实际保存新候选时分配，旧记录沿用原来的路径，预览和失败不留标记。
+function markReply(row) {
+  const slot = row.swipe_id ?? 0, info = row.swipe_info?.[slot];
+  if (!Array.isArray(row.swipe_info) || info?.extra?.[marker]) return;
+  if (!info || typeof info !== 'object' || Array.isArray(info)) throw Error('候选信息不完整');
+  if (messageSig(info) !== messageSig(row) ||
+      [info.extra,row.extra].some(x=>x != null && (typeof x !== 'object' || Array.isArray(x))))
+    throw Error('候选信息无法核对');
+  const token = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  const previous = [info,row].map(x=>[x,x.extra,has(x,'extra')]);
+  for (const [x,extra] of previous) x.extra = {...extra,[marker]:token};
+  return () => {
+    for (const [x,extra,existed] of previous) if (x.extra?.[marker] === token) {
+      if (existed) x.extra = extra;
+      else delete x.extra;
+    }
+  };
+}
 const extensions = c => c.characters?.[c.characterId]?.data?.extensions;
 const has = (obj,k) => Object.hasOwn(obj || {},k);
 const hash = value => stringHash(JSON.stringify(value));
@@ -39,12 +59,25 @@ function load(c,config,meta = c.chatMetadata?.[key],readOnly = false) {
     const info = row.swipe_info;
     const stable = sig && Array.isArray(info) && messageSig(info[swipe]) === sig &&
       !info.some((x,i)=>i !== swipe && messageSig(x) === sig);
-    const reply = hash([sig,stable ? null : swipe,text]);
+    const token = info?.[swipe]?.extra?.[marker];
+    if (Array.isArray(info) && has(row,key) && !info[swipe]) throw Error('候选信息不完整');
+    if (token != null && (typeof token !== 'string' || !/^\d+(?:-\d+){3}$/.test(token) ||
+        !Array.isArray(info) || messageSig(info[swipe]) !== sig ||
+        info.some((x,i)=>i !== swipe && x?.extra?.[marker] === token)))
+      throw Error('候选标记重复或损坏，无法核对逐人资料');
+    const reply = hash([sig,token ?? (stable ? null : swipe),text]);
     parent = reply + '-' + hash([path,floor]);
     const all = row[key];
     if (has(row,key) && (!all || typeof all !== 'object' || Array.isArray(all) || !Object.keys(all).length ||
         Object.entries(all).some(([k,v])=>!/^\d+-\d+$/.test(k) || !Array.isArray(v) || !v.length)))
       throw Error('楼层记录损坏');
+    if (all && !token && Array.isArray(info)) {
+      // 旧记录没有标记，出现相同日期时不能把原先唯一的记录借给任一候选。
+      const prior = value => Object.keys(all).some(k=>k.startsWith(hash([sig,value,text])+'-'));
+      if ((!stable && (prior(null) || info.some((_,i)=>prior(i)))) ||
+          (stable && prior(null) && info.some((_,i)=>prior(i))))
+        throw Error('旧候选资料的归属不明确，请先核对原聊天');
+    }
     if (all && !has(all,parent) && Object.keys(all).some(k=>k.startsWith(reply+'-')))
       throw Error('前面的楼层或候选已变化，后续记录待核对');
     receipts = has(all,parent) ? all[parent] : [];
@@ -160,16 +193,19 @@ export function createKnowledge(host, invalidate) {
         if (typeof c.saveChat !== 'function') throw Error('无法保存聊天');
         const old = row[key], metadata = c.chatMetadata;
         const next = meta || {schema:1,pin:identity,run:Array.from(crypto.getRandomValues(new Uint32Array(4))),seed:structuredClone(seed ?? null)};
-        const parent = meta ? base.parent : load(c,config,next).parent;
-        const copy = {...old,[parent]:[...base.receipts,batch]};
+        let copy, undo;
         saving = true;
         try {
+          if (!base.receipts.length) undo = markReply(row);
+          const parent = load(c,config,next).parent;
+          copy = {...old,[parent]:[...base.receipts,batch]};
           reset();
           metadata[key] = next;
           row[key] = copy;
           if (await c.saveChat() === false) throw Error('宿主未保存本局资料');
         } catch (error) {
-          if (row[key] === copy) {
+          undo?.();
+          if (copy && row[key] === copy) {
             if (old === undefined) delete row[key];
             else row[key] = old;
           }

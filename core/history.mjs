@@ -174,19 +174,23 @@ export function truncateEntry(entry, floor) {
  */
 export function remapEntry(entry, mapFloor, checkpointEvery = 20) {
   const nodes = nodesOf(entry);
+  for (const n of nodes) if (Number.isInteger(n.stubUntil)) n.stubUntil = mapFloor(n.stubUntil);
   if (nodes.every(n => mapFloor(n.floor) === n.floor)) return false;
   const states = [];
   let data;
   for (const n of nodes) {
     data = hasFull(n) ? clone(n.full) : applyPatch(data, n.patch);
     const floor = mapFloor(n.floor);
-    const item = { floor, reason: n.reason, data };
+    const item = { floor, reason: n.reason, data, stubUntil:n.stubUntil };
     if (states.length && states[states.length - 1].floor === floor) states[states.length - 1] = item;
     else states.push(item);
   }
   entry.nodes = [];
   delete entry.head;
   delete entry.snapshots;
-  for (const s of states) recordNode(entry, { ...s, forceFull: s.reason !== 'live', checkpointEvery });
+  for (const s of states) {
+    recordNode(entry, { ...s, forceFull: s.reason !== 'live', checkpointEvery });
+    if (Number.isInteger(s.stubUntil)) entry.nodes.at(-1).stubUntil = s.stubUntil;
+  }
   return true;
 }
