@@ -351,3 +351,76 @@ test('无有效楼层仅通知，逐人模式不发普通诊断',()=>{
   assert.equal(api.inspectUpdate().status,'unavailable');
   assert.equal(api.preflightUpdate({commands:h.commands}).status,'unavailable');
 });
+
+const snapshot='<status_current_variable>\n{"场景":{}}\n{"物品":{}}\n</status_current_variable>';
+const patch='<UpdateVariable>\n<JSONPatch>[{"op":"replace","path":"/角色/char00001/名称","value":"新名"}]</JSONPatch>\n</UpdateVariable>';
+const placeholder='\n\n<StatusPlaceHolderImpl/>';
+function splitUpdate({block=snapshot,change=()=>{},source}={}){
+  const h=runtimeFixture(), row=h.c.chat[1], before=structuredClone(row.variables[0]);
+  row.mes='正文\n'+block+'\n\n'+patch;
+  change(row);
+  const vars=structuredClone(before), original=row.mes;
+  h.rt.onCommandParsed(vars,[set('角色.char00001.名称','新名')],source??original);
+  vars.stat_data.角色.char00001.名称='新名';
+  assert.equal(h.rt.onUpdateEnded(vars,before).pending,true);
+  row.mes=original.replace(block,'')+placeholder;
+  return {...h,row,vars,original};
+}
+test('分离更新只清除回抄快照，按实存值归档一次并保留本次诊断',()=>{
+  const h=splitUpdate();
+  h.rt.checkUpdate();
+  assert.equal(h.writes(),0,'清理文字不能代替变量写回');
+  h.row.variables[0]=structuredClone(h.vars);
+  h.rt.checkUpdate();
+  h.rt.checkUpdate();
+  assert.equal(h.writes(),1);
+  const d=h.rt.readApi().inspectUpdate({chatId:h.c.chatId,floor:1,swipeId:0});
+  assert.equal(d.stage,'archive');
+  assert.equal(d.executed,'observed-writeback');
+  assert.equal(d.persisted,'unknown');
+  assert.equal(d.items.length,1);
+  h.row.mes=h.original;
+  assert.equal(h.rt.inspectUpdate().status,'stale','回填快照不应再次匹配');
+});
+test('正文或指令有改动、目标变更、取消或非当前解析均不能借清理快照提交',()=>{
+  for(const change of [
+    h=>h.row.mes='新'+h.row.mes, h=>h.row.mes=h.row.mes.replace('新名','另一人'),
+    h=>h.row.mes=h.row.mes.replace('\n\n','\n'), h=>h.c.chat.push({mes:'下一楼'}),
+    h=>h.row.swipe_id=1, h=>h.c.chatId='新聊天',h=>h.row.send_date=3,
+    h=>h.c.chat[1]={...h.row}, h=>h.c.characters[0].avatar='新卡.png',
+    h=>h.rt.cancelUpdate(),
+  ]){
+    const h=splitUpdate();
+    h.row.variables[0]=structuredClone(h.vars);
+    change(h);h.rt.checkUpdate();
+    assert.equal(h.writes(),0,String(change));
+    assert.ok(['empty','stale'].includes(h.rt.inspectUpdate().status),String(change));
+  }
+  for(const options of [
+    {source:'其他解析'}, {change:r=>r.is_user=true}, {change:r=>r.is_system=true},
+    {change:r=>r.mes=patch+'\n'+r.mes}, {change:r=>r.mes=r.mes.replace('</JSONPatch>','')},
+    {change:r=>r.mes=r.mes.replace('正文\n','正文')}, {block:snapshot+snapshot}, {block:snapshot.split('</')[0]},
+    {block:'<status_current_variable>剧情</status_current_variable>'},
+    {block:'<status_current_variable>'+patch+'</status_current_variable>'},
+    {block:'<status_current_variable>{"备注":"<JSONPatch>"}</status_current_variable>'},
+  ]){
+    const h=splitUpdate(options);
+    h.row.variables[0]=structuredClone(h.vars);
+    h.rt.checkUpdate();
+    assert.equal(h.writes(),0,JSON.stringify(options));
+    assert.equal(h.rt.inspectUpdate().status,'stale');
+  }
+});
+
+test('清理缩进的快照后仍需核对实际变量，再编辑时旧任务失效',()=>{
+  const h=splitUpdate({block:'<status_current_variable>\n{\n  "场景": {}\n}\n</status_current_variable>'});
+  h.row.variables[0].stat_data.角色.char00001.名称='不相符';
+  h.rt.checkUpdate();
+  assert.equal(h.writes(),0);
+  assert.notEqual(h.rt.inspectUpdate().status,'stale');
+  h.row.variables[0]=structuredClone(h.vars);
+  h.row.mes+='修改正文';
+  h.rt.checkUpdate();
+  assert.equal(h.writes(),0);
+  assert.equal(h.rt.inspectUpdate().status,'stale');
+});

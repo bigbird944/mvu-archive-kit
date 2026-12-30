@@ -31,22 +31,59 @@ export function storyView(text, {exclude = []} = {}, warn) {
   return parts.join('') + text.slice(start);
 }
 
-// MVU 会在消息写回前追加状态栏占位符。只允许这一步自动排版。
-export function floorTarget(context, index) {
+// MVU 分离更新可能在本轮变量回写时删除更新块前的只读快照。
+// 从解析原文单向预测结果。正文、空白和完整指令均逐字保留，不对新旧文本做双向剥离。
+function cleanedReply(formatted) {
+  const open = '<status_current_variable>', close = '</status_current_variable>';
+  const start = formatted.indexOf(open), end = formatted.indexOf(close);
+  if (start < 0 || end < start || start !== formatted.lastIndexOf(open) || end !== formatted.lastIndexOf(close)) return;
+  const tail = formatted.slice(end + close.length);
+  if ((start && formatted[start-1] !== '\n') || !/^\s*<UpdateVariable>/.test(tail)) return;
+  const tags = formatted.match(/<\/?(?:UpdateVariable|JSONPatch)>/g);
+  if (tags?.join('') !== '<UpdateVariable><JSONPatch></JSONPatch></UpdateVariable>') return;
+  const data = formatted.slice(start + open.length, end).trim();
+  if (!data || data.includes('<')) return;
+  // 快照可以是一个缩进的 JSON 对象，也可以是按行分开的多个对象。
+  const isObject = line => {
+    const value = JSON.parse(line);
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  };
+  try {
+    if (!isObject(data)) return;
+  } catch {
+    try { if (!data.split(/\r?\n/).every(isObject)) return; }
+    catch { return; }
+  }
+  return formatted.slice(0, start) + tail;
+}
+
+export function floorTarget(context, index, parsedText) {
   const c = context(), length = c.chat.length, floor = index ?? length - 1, row = c.chat[floor];
   const id = c.getCurrentChatId?.(), avatar = c.characters?.[c.characterId]?.avatar;
   if (!id || !avatar || !row || c.groupId) return null;
-  const swipe = row.swipe_id ?? 0, date = row.send_date, text = row.mes;
+  const swipe = row.swipe_id ?? 0, date = row.send_date;
+  const text = row.mes;
   let identity = replyId(row);
   const formatted = typeof text === 'string' && !text.includes('<StatusPlaceHolderImpl/>')
     ? text + '\n\n<StatusPlaceHolderImpl/>' : text;
-  const valid = () => {
+  let accepted = [text, formatted];
+  const sameReply = () => {
     const now = context();
     return !now.groupId && now.getCurrentChatId?.() === id &&
       now.characters?.[now.characterId]?.avatar === avatar && now.chat.length === length &&
-      now.chat[floor] === row && (row.swipe_id ?? 0) === swipe && row.send_date === date && replyId(row) === identity &&
-      (row.mes === text || row.mes === formatted);
+      now.chat[floor] === row && (row.swipe_id ?? 0) === swipe && row.send_date === date && replyId(row) === identity;
   };
+  const valid = () => sameReply() && accepted.includes(row.mes);
+  // 只允许当前解析的助手末楼在等待写回期间前进一次。其他读档、预览、补写仍用原文。
+  const canClean = floor === length - 1 && !row.is_user && !row.is_system &&
+    typeof text === 'string' && parsedText === text && text.includes('<status_current_variable>');
+  function alignWriteback() {
+    if (valid()) return true;
+    if (!canClean || row.is_user || row.is_system || !sameReply() || typeof row.mes !== 'string' ||
+        row.mes !== cleanedReply(formatted)) return false;
+    accepted = [row.mes];
+    return true;
+  }
   const read = () => valid() ? statAt(context().chat, floor) : null;
   // 仅在写回已核对、候选槽明确时分配。预览、旧档读取和身份不明的消息不动。
   function identify() {
@@ -54,7 +91,7 @@ export function floorTarget(context, index) {
     if (identity != null) return true;
     const info = row.swipe_info?.[swipe];
     if (!Number.isInteger(swipe) || swipe < 0 || !Array.isArray(row.swipes) || !Array.isArray(row.swipe_info) ||
-        ![text, formatted].includes(row.swipes[swipe]) || typeof text !== 'string' ||
+        !accepted.includes(row.swipes[swipe]) || typeof text !== 'string' ||
         !row.variables?.[swipe]?.stat_data || !info || typeof info !== 'object' || Array.isArray(info) ||
         (info.extra != null && (typeof info.extra !== 'object' || Array.isArray(info.extra))) ||
         !row.extra || typeof row.extra !== 'object' || Array.isArray(row.extra) ||
@@ -96,7 +133,7 @@ export function floorTarget(context, index) {
       else row.mvk_archive_notes = all;
     };
   }
-  return {floor, valid, read, identify, remember, receipt, slot: () => valid() ? row.variables?.[swipe] : null};
+  return {floor, valid, alignWriteback, read, identify, remember, receipt, slot: () => valid() ? row.variables?.[swipe] : null};
 }
 
 // 正文和额外解析可能交错结束。只发布当前楼实际写回的那份，其他预览随之失效。
@@ -112,7 +149,8 @@ export function commitGate(host, publish, report, schedule, cancel) {
     if (!pending.size) return null;
     const config = host.getConfig();
     for (const job of pending) {
-      if (!job.target.valid() || !same(job.config, config) || policy(host.context()).confirmed === true) pending.delete(job);
+      if (!same(job.config, config) || policy(host.context()).confirmed === true ||
+          !job.target.alignWriteback()) pending.delete(job);
     }
     const actual = pending.values().next().value?.target.read();
     const job = [...pending].find(j => same(actual, j.expected));

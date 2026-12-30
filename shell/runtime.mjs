@@ -845,7 +845,7 @@ export function createRuntime(host) {
         if (!config) return stop(missingConfig());
         if (!isObj(stat)) return stop(missingStat());
         if (gate && !replay) {
-          const target = floorTarget(host.context);
+          const target = floorTarget(host.context, undefined, text);
           if (!target) return stop(missingTarget());
           Object.assign(processing, {target, variables, config:structuredClone(config), initial:target.read()});
           if (target.slot()?.stat_data === stat) return stop({status:'skipped',code:'live-variables',
