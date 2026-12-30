@@ -1324,7 +1324,7 @@ await test('预设清单暂停，记事单独提供，旧卡显示原名且拒�
   ok(readFileSync(plugin('.gitignore'), 'utf8').split(/\r?\n/).includes('归档/'), '开发归档、备份不进仓库（.gitignore 里有 归档/）');
   ok(/class="mvk-phone-app is-camp-studio"/.test(readFileSync(plugin('index.js'), 'utf8')), '手机资料库 APP 带 is-camp-studio（躲开 UniPhone 清零 margin、padding 的规则）');
   // v0.9 发布：扩展页抽屉里下载的两份给卡作者的文档在插件目录里
-  for (const f of ['文档/接口列表.md', '文档/用存档插件制卡.md']) ok(existsSync(plugin(f)) && readFileSync(plugin(f), 'utf8').includes('v0.9.5'), `${f} 在、写着 v0.9.5`);
+  for (const f of ['文档/接口列表.md', '文档/用存档插件制卡.md']) ok(existsSync(plugin(f)) && readFileSync(plugin(f), 'utf8').includes('v0.9.6'), `${f} 在、写着 v0.9.6`);
 });
 
 // 小手机系两套结构里照搬的那一段，以及在本机有 Zod 时把结构真跑起来
@@ -1565,7 +1565,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     // 假页面没有扩展版本服务。认得目录时会发起查询并收到 404，普通目录则不会查询。
     const inExtensions = /\/scripts\/extensions\/third-party\/[^/]+\/test\/run\.mjs$/.test(import.meta.url);
     const updateHint = inExtensions ? '检查更新失败' : '没法检查更新';
-    ok(texts().some(t => t.includes('当前版本 0.9.5') && t.includes(updateHint)), `模拟页面应显示版本号和「${updateHint}」`);
+    ok(texts().some(t => t.includes('当前版本 0.9.6') && t.includes(updateHint)), `模拟页面应显示版本号和「${updateHint}」`);
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     let wand = find(`${host.EXTENSION_ID}-wand`);
@@ -1818,7 +1818,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     ok(context.reloaded > 0 && context.worldsReloaded, '让酒馆重新读角色列表和世界书列表');
     ok(texts().some(t => t.startsWith('装好了')) && texts().some(t => t.includes('原卡没有被改动')) && texts().some(t => t.includes('酒馆助手')), '结果里说清楚改了哪张、还要手动做什么');
     ok(all(body).some(n => n.tag === 'a' && n.clicked && String(n.download).startsWith('存档插件备份-原卡_1-')), '备份文件交给浏览器下载');
-    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false]], '说明文字都收起来，点开才看（前三个在抽屉里：更新、入口、给卡作者的文档；第五个是原生卡适配那块的，第六个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；后面是字段分层、模型接口、向量化的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
+    eq([...all(con), ...all(pg)].filter(n => n.tag === 'details').map(n => [n.children[0].textContent, !!n.open]), [['说明', false], ['说明', false], ['说明', false], ['检查结果', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['说明', false], ['记事的数量', false], ['说明', false], ['说明', false], ['说明', false], ['预览本聊天将送给向量模型的资料（本地查看）', false], ['说明', false]], '说明文字都收起来，点开才看（前三个在抽屉里：更新、入口、给卡作者的文档；第五个是原生卡适配那块的，第六个是 UP 附加那块的；隐藏楼层、自动补写的说明在记事的数量前面；后面是字段分层、模型接口、向量化的）；第 27 条起没有暂时不能装的预设，不再单独列一块');
     ok(!all(pg).some(n => n.attrs?.['aria-label'] === '选一套预设') && texts().includes('安装记事四件套'), '安装区只提供独立记事入口');
     ok(!toasts.some(t => t.startsWith('错误')), `过程中没有报错：${toasts.join(' / ')}`);
 

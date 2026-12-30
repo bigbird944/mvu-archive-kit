@@ -285,6 +285,7 @@ export function authorRecord(profiles, cardId) {
 /** 作者参数变了时，玩家这几项不跟着换（加上 userKeys 里玩家改过的） */
 export const PLAYER_KEYS = Object.freeze(['archive', 'statusPanel', 'recall.mode', 'summary.mode']);
 const AREA_LABELS = Object.freeze({
+  views: '只读镜像',
   recall: '读取', notes: '记事', hide: '隐藏楼层', repair: '自动补写', dex: '图鉴',
   checkpointEvery: '存底间隔', backupInterval: '备份间隔', backupKeep: '备份份数', lateRestore: '迟到读回',
   mirror: '每轮全量存', sweep: '移出时机', summary: '原卡摘要', fillFields: '补足字段',

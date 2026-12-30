@@ -28,6 +28,7 @@ import { inspectUpdate } from '../core/repair.mjs';
 import { repairCardDex, dexOnUpdate, pickDex, templatesInText, formatDex, estimateTokens, DEX_HEAD } from '../core/dex.mjs';
 import { buildRecall, createReadApi, readContext, view } from '../core/read.mjs';
 import { pageRows, retrievalOptions } from '../core/retrieval.mjs';
+import { buildMirror } from '../core/mirror.mjs';
 import { experiences, collectExperiences } from '../core/experience.mjs';
 import { traceObject } from '../core/trace.mjs';
 import { onDemandPass, onDemandCols, formatRemind } from '../core/ondemand.mjs';
@@ -314,12 +315,12 @@ export function createRuntime(host) {
       host.log('warn','资料库检索配置无效，本轮未注入资料。');
       return {recalled:0,text:'',retrieval:last.retrieval};
     }
-    const recalled = text && !off ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest,
+    const recalled = text && !off && !config.views ? buildRecall({ store: getStore(), config, variables, card: getCard(), text, latest,
       semantic: semantic && semantic.objects, filter:options?.matches }) : { items: [], omitted: {}, total: 0, semantic: 0 };
     const items = recalled.items;
     const notes = buildNotesBlock({ store: getStore(), config, text, latest, semantic, sent: Array.isArray(sent) ? sent : predictSent(config) });
     last.semantic = (recalled.semantic || 0) + notes.semantic.summaries + notes.semantic.digests + notes.semantic.events;
-    const dex = config.dex && config.dex.enabled
+    const dex = !config.views && config.dex && config.dex.enabled
       ? formatDex(pickDex({ store: getStore(), config, card: getCard(), variables, text }), config)
       : { text: '', tokens: 0, over: false };
     if (dex.over) host.log('warn', `这一轮放进提示词的图鉴估算有 ${dex.tokens} token，超过了 ${config.dex.warnTokens}（只提醒，没有截断）`);
@@ -342,7 +343,7 @@ export function createRuntime(host) {
         tierOmitted:recalled.total-items.length, omitted:page.omitted, skipped:[]};
       if (page.omitted.tooLarge) last.retrieval.skipped.push('过长对象');
     } else {
-      recallText = recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages), hint);
+      recallText = config.views ? '' : recallBlock(core.formatRecall(recalled, config), config.recall.mode, remindText(config, variables, messages), hint);
     }
     const recallTokens = recallText ? estimateTokens(recallText) : 0;
     if (recallTokens > config.recall.warnTokens) host.log('warn', `这一轮放进提示词的存档资料估算有 ${recallTokens} token，超过了 ${config.recall.warnTokens}（只提醒，没有截断）`);
@@ -684,6 +685,17 @@ export function createRuntime(host) {
   }
   // 只有独立的纯逻辑调用不带聊天上下文，插件入口始终走核对。
   const gate = host.context ? commitGate(host, publish, report, setTimer, clearTimer) : null;
+  // 预览、索引和镜像只能读取已核对的当前分支。不能为了预览而触发回退或写入。
+  function currentReadSource(requireViews=false) {
+    if (scoped() || gate?.active() || last.commitState==='unverified') return null;
+    const config=host.getConfig();
+    if (!config || (requireViews && !config.views)) return null;
+    const snapshot=host.readSnapshotStore ? host.readSnapshotStore() : getStore();
+    if (!snapshot) return null;
+    const sigs=host.getChatSigs?.();
+    if (sigs && Object.entries(snapshot.floorSigs || {}).some(([f,s])=>s && sigs[f]!==s)) return null;
+    return {store:snapshot,config,variables:host.getStat?.() || {}};
+  }
 
   // 逐人模式使用独立的确认账本。MVU 解析、手改、重演都不能隐式发布资料。
   function reviewVariables(variables,before) {
@@ -1071,7 +1083,7 @@ export function createRuntime(host) {
         if (replaced) host.log('info', `额外模型那次请求：<记事> 按它实际带的最近 ${n} 层重算（第 ${sent[0]}–${sent[sent.length - 1]} 层），换了 ${replaced} 处`);
         // 图鉴：生成前挑的那些 + 这轮回复里写到名字的模板（§9.28.3 模板的第二个时机：额外模型写变量时能照着模板）
         let dexSwapped = 0;
-        if (config.dex && config.dex.enabled) {
+        if (!config.views && config.dex && config.dex.enabled) {
           const picked = pickDex({ store: getStore(), config, card: getCard(), variables: host.getStat() || {}, text: core.buildScanText(msgs, config.recall.scanDepth) });
           const found = templatesInText({ store: getStore(), config, card: getCard(), text: core.buildScanText(msgs, 1) });
           const have = new Set(picked.templates.map(t => t.id));
@@ -1179,7 +1191,15 @@ export function createRuntime(host) {
     /** 向量化（§9.30）：外壳在生成前找回来的结果交进来，接着拼提示词时和关键词命中的一起用；null = 这一轮不用 */
     setSemantic(picks) { semantic = picks && typeof picks === 'object' ? picks : null; },
     /** 向量化要的材料：这段聊天的仓库和配置。自动存档关着（没有配置）时给 null */
-    vectorSource() { if (scoped()) return null; return guard('读取存档时出错', () => { const config = host.getConfig(); return config ? { store: getStore(), config } : null; }); },
+    vectorSource() { return guard('读取存档时出错', () => currentReadSource()); },
+    mirror(floor) {
+      return guard('生成只读镜像时出错', () => {
+        const source=currentReadSource(true);
+        if (!source) return null;
+        const text = floor === undefined ? core.buildScanText(host.getMessages(),source.config.recall.scanDepth) : '';
+        return buildMirror({...source,text,semantic,floor});
+      }) ?? null;
+    },
 
     /** 最近一次干了什么（给控制台显示） */
     status() {

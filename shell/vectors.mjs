@@ -132,11 +132,17 @@ export function createVectorService(deps) {
     }
     if (!r.ok) throw new Error(`/embeddings 返回 ${r.status}：${(await r.text().catch(() => '')).slice(0, 200)}`);
     const j = await r.json();
-    const data = Array.isArray(j && j.data) ? j.data.slice().sort((a, b) => (a.index ?? 0) - (b.index ?? 0)) : [];
-    if (data.length !== texts.length || data.some(d => !Array.isArray(d.embedding))) throw new Error('/embeddings 返回的格式不对（要 data[].embedding）');
+    const data = Array.isArray(j && j.data) ? j.data.slice().sort((a, b) => (a?.index ?? 0) - (b?.index ?? 0)) : [];
+    const numbered = data.some(d => d?.index !== undefined);
+    if (data.length !== texts.length || data.some((d,i) =>
+      (numbered && d?.index !== i) || !Array.isArray(d?.embedding) ||
+      !d.embedding.length || d.embedding.length !== data[0].embedding.length ||
+      !d.embedding.every(Number.isFinite) || !d.embedding.some(x => x !== 0) ||
+      !Number.isFinite(d.embedding.reduce((n,x)=>n+x*x,0)) || !d.embedding.some(x=>x*x>0)))
+      throw new Error('/embeddings 返回无效向量，请检查序号、数值及维度');
     return data.map(d => d.embedding);
   };
-  const customCol = (s, col) => `${col}|${s.model}`;
+  const customCol = (s, col) => `${col}|${stringHash(trimSlash(s.url))}|${s.model}`;
 
   /** 找回来的候选再按重排序接口排一遍。没开、没填好、候选不到 2 条就原样（force = 试一下时不看候选条数） */
   const rerank = async (s, query, cands, signal, force = false) => {
@@ -151,52 +157,107 @@ export function createVectorService(deps) {
     if (!r.ok) throw new Error(`重排序返回 ${r.status}：${(await r.text().catch(() => '')).slice(0, 200)}`);
     const j = await r.json();
     const res = Array.isArray(j && j.results) ? j.results : Array.isArray(j && j.data) ? j.data : null;
-    if (!res) throw new Error('重排序返回的格式不对（要 results[].index）');
+    if (!res?.length || new Set(res.map(x=>x?.index)).size !== res.length ||
+        res.some(x => !Number.isInteger(x?.index) || x.index < 0 || x.index >= cands.length))
+      throw new Error('重排序返回的序号无效');
     return res.slice().sort((a, b) => (b.relevance_score ?? b.score ?? 0) - (a.relevance_score ?? a.score ?? 0))
       .map(x => cands[x.index]).filter(Boolean).slice(0, s.rerank.topN);
   };
 
-  let pending = null;
-  let running = null;
-  /** 把仓库里的条目和向量库对齐：新的算向量放进去，没了的删掉。同一时间只跑一个，跑的时候又要同步就跑完再来一遍 */
-  async function sync({ store, config, chatId }) {
-    pending = { store, config, chatId };
-    if (running) return running;
-    running = (async () => {
-      let result = null;
-      while (pending) {
-        const job = pending;
-        pending = null;
-        result = await syncOnce(job);
-      }
-      return result;
-    })().finally(() => { running = null; state.syncing = false; });
-    return running;
+  // 每次网络操作单独计时。即便对方没有响应中止信号，也要释放同步队列。
+  async function timed(run) {
+    const ac = new AbortController();
+    let timer;
+    try {
+      return await Promise.race([run(ac.signal), new Promise((_,reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('向量同步超时，请检查接口后重试'));
+          ac.abort();
+        }, deps.syncTimeoutMs ?? 60000);
+      })]);
+    } finally { clearTimeout(timer); }
   }
-  async function syncOnce({ store, config, chatId }) {
-    const s = settings();
-    if (vectorSettingsProblem(s)) return null;
+  const pending = new Map();
+  let running = false;
+  let confirmed = new Set();
+  let indexSettings = '';
+  /** 把仓库里的条目和向量库对齐：新的算向量放进去，没了的删掉。同一时间只跑一个，跑的时候又要同步就跑完再来一遍 */
+  function sync(job) {
+    const queued = pending.get(job.chatId);
+    if (queued) {
+      queued.job = {...job,rebuild:!!(job.rebuild || queued.job.rebuild)};
+      queued.settings = settings();
+      return queued.done;
+    }
+    const entry = { job,settings:settings() };
+    entry.done = new Promise(resolve=>{entry.finish=resolve;});
+    pending.set(job.chatId,entry);
+    if (!running) drain();
+    return entry.done;
+  }
+  async function drain() {
+    running = true;
+    try {
+      while (pending.size) {
+        const [id,entry] = pending.entries().next().value;
+        pending.delete(id);
+        try { entry.finish(await syncOnce(entry.job,entry.settings)); }
+        catch (e) { fail('向量材料准备失败',e); entry.finish(null); }
+      }
+    } finally { running=false; state.syncing=false; }
+  }
+  async function syncOnce({ store, config, chatId, variables, rebuild = false, valid },s) {
+    const stamp = JSON.stringify(s);
+    const current = () => (!valid || valid()) && JSON.stringify(settings())===stamp;
+    if (vectorSettingsProblem(s) || !current()) return null;
     const col = collectionIdOf(chatId);
     if (!col) return null;
     state.syncing = true;
-    const items = vectorItems({ store, config });
+    const report = {};
+    const items = vectorItems({store, config, variables, expanded:s.expanded, report});
+    state.coverage = report;
+    state.indexed = 0;
+    indexSettings = stamp;
+    confirmed = new Set();
+    const request = (path,body) => timed(signal => tavern(path,body,signal));
+    state.collection = col;
+    state.lastSync = null;
     state.total = items.length;
     try {
-      const saved = s.backend === 'custom' ? await rows.hashes(customCol(s, col)) : await tavern('list', tavernBody(s, { collectionId: col }));
+      if (rebuild) {
+        if (s.backend === 'custom') await rows.purge(`${col}|`);
+        else await request('purge', {collectionId:col});
+      }
+      const local = s.backend === 'custom' ? await rows.all(customCol(s,col)) : null;
+      if (!current()) return null;
+      const saved = local ? local.map(r=>r.hash) : await request('list', tavernBody(s, { collectionId: col }));
+      if (!Array.isArray(saved)) throw new Error('向量库未返回有效的索引列表');
       const d = diffIndex(items, saved);
+      const stale = new Set(d.remove);
+      let dimension = local?.find(r=>!stale.has(r.hash))?.vector?.length;
+      confirmed = new Set(saved.map(Number).filter(h=>!stale.has(h)));
+      state.indexed = confirmed.size;
+      if (!current()) return null;
       if (d.remove.length) {
         if (s.backend === 'custom') await rows.remove(customCol(s, col), d.remove);
-        else await tavern('delete', tavernBody(s, { collectionId: col, hashes: d.remove }));
+        else await request('delete', tavernBody(s, { collectionId: col, hashes: d.remove }));
       }
       for (let i = 0; i < d.insert.length; i += BATCH) {
+        if (!current()) return null;
         const part = d.insert.slice(i, i + BATCH);
         if (s.backend === 'custom') {
-          const vecs = await embed(s, part.map(x => x.text));
+          const vecs = await timed(signal=>embed(s, part.map(x => x.text),signal));
+          if (!current()) return null;
+          dimension ??= vecs[0].length;
+          if (dimension !== vecs[0].length) throw new Error('向量维度已变化，请重建本聊天的向量');
           await rows.put(customCol(s, col), part.map((x, j) => ({ hash: x.hash, vector: vecs[j] })));
         } else {
-          await tavern('insert', tavernBody(s, { collectionId: col, items: part.map((x, j) => ({ hash: x.hash, text: x.text, index: i + j })) }));
+          await request('insert', tavernBody(s, { collectionId: col, items: part.map((x, j) => ({ hash: x.hash, text: x.text, index: i + j })) }));
         }
+        for (const item of part) confirmed.add(item.hash);
+        state.indexed = confirmed.size;
       }
+      if (!current()) return null;
       state.indexed = items.length;
       state.lastSync = { at: Date.now(), inserted: d.insert.length, removed: d.remove.length, total: items.length };
       state.error = '';
@@ -212,7 +273,7 @@ export function createVectorService(deps) {
    * 生成前找一次。超时、出错都不抛，返回空的结果（这一轮就只用关键词）。
    * @returns {{ summaries, digests, events, objects, total, ms, error? }}
    */
-  async function query({ store, config, chatId, text }) {
+  async function query({ store, config, chatId, text, variables }) {
     const s = settings();
     const t0 = Date.now();
     if (vectorSettingsProblem(s) || !text) return { ...EMPTY_SEMANTIC };
@@ -221,18 +282,25 @@ export function createVectorService(deps) {
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = setTimeout(() => ac && ac.abort(), s.timeoutMs);
     try {
-      const items = vectorItems({ store, config });
+      const items = vectorItems({ store, config, variables, expanded:s.expanded });
+      if (!items.length) {
+        state.lastQuery = {collection:col,at:Date.now(),ms:0,candidates:0,found:0};
+        return { ...EMPTY_SEMANTIC };
+      }
       const byHash = new Map(items.map(i => [i.hash, i]));
       let hashes;
       if (s.backend === 'custom') {
         const [qv] = await embed(s, [text], ac && ac.signal);
-        hashes = rankByVector(qv, await rows.all(customCol(s, col)), s.topK, s.threshold).map(x => x.hash);
+        const valid = (await rows.all(customCol(s, col))).filter(r=>byHash.has(r.hash));
+        if (valid.some(r=>r.vector?.length !== qv.length)) throw new Error('向量维度不匹配，请重建本聊天的向量');
+        hashes = rankByVector(qv, valid, s.topK, s.threshold).map(x => x.hash);
       } else {
         const r = await tavern('query', tavernBody(s, { collectionId: col, searchText: text, topK: s.topK, threshold: s.threshold }), ac && ac.signal);
         // metadata 是过了门槛的（按相似度从高到低）；hashes 不看门槛，不用它
         hashes = (r && Array.isArray(r.metadata) ? r.metadata : []).map(m => Number(m.hash));
       }
       let cands = hashes.map(h => byHash.get(h)).filter(Boolean);
+      const candidates=cands.length;
       // 重排序出错不连累向量：照向量的顺序用，记一句（超时的话两样一起停，走下面的 catch）
       let reranked = false;
       let rerankError = '';
@@ -245,12 +313,13 @@ export function createVectorService(deps) {
         }
       }
       const picks = semanticPicks(cands.map(c => c.hash), items);
-      state.lastQuery = { at: Date.now(), ms: Date.now() - t0, found: picks.total, reranked, ...(rerankError ? { rerankError } : {}) };
+      state.lastQuery = { collection:col, at: Date.now(), ms: Date.now() - t0, candidates, found: picks.total,
+        hits:cands.map(c=>c.hash), reranked, ...(rerankError ? { rerankError } : {}) };
       return { ...picks, ms: Date.now() - t0 };
     } catch (e) {
       const msg = e && e.name === 'AbortError' ? `等了 ${s.timeoutMs / 1000} 秒还没回来，这一轮只用关键词` : errText(e);
       fail('生成前找相近内容没成功', msg);
-      state.lastQuery = { at: Date.now(), ms: Date.now() - t0, found: 0, error: state.error };
+      state.lastQuery = { collection:col, at: Date.now(), ms: Date.now() - t0, found: 0, error: state.error };
       return { ...EMPTY_SEMANTIC, ms: Date.now() - t0, error: state.error };
     } finally {
       clearTimeout(timer);
@@ -293,18 +362,22 @@ export function createVectorService(deps) {
   }
 
   /** 清掉这段聊天的向量（换了模型、怀疑库坏了时用），再从头同步一遍 */
-  async function rebuild({ store, config, chatId }) {
-    const s = settings();
-    const col = collectionIdOf(chatId);
-    if (!col) throw new Error('没有打开聊天');
-    if (s.backend === 'custom') await rows.purge(`${col}|`);
-    else await tavern('purge', { collectionId: col });
-    state.indexed = 0;
-    return sync({ store, config, chatId });
+  async function rebuild(job) {
+    if (!job.chatId) throw new Error('没有打开聊天');
+    return sync({...job,rebuild:true});
   }
 
   return {
     settings,
+    inspect(input) {
+      if (!input) return [];
+      const s=settings();
+      const ready = collectionIdOf(input.chatId)===state.collection && indexSettings===JSON.stringify(s);
+      const hits=new Set(ready && state.lastQuery?.collection===state.collection ? state.lastQuery?.hits : []);
+      return vectorItems({...input,expanded:s.expanded}).map(i=>({...i,
+        hit:hits.has(i.hash),
+        indexed:ready ? confirmed.has(i.hash) : null}));
+    },
     problem: () => vectorSettingsProblem(settings()),
     rerankProblem: () => rerankSettingsProblem(settings()),
     status: () => ({ ...state }),

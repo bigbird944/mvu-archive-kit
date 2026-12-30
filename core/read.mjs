@@ -96,7 +96,7 @@ export function resolve(ctx, id, collection = null) {
 }
 
 /** 变量和存档里的全部对象（不含图鉴），按集合顺序 */
-function allObjects(ctx) {
+export function allObjects(ctx) {
   if (ctx.all) return ctx.all;
   const out = [];
   if (ctx.vars.主角?.编号 === PLAYER_ID) {
@@ -133,6 +133,19 @@ function refTo(ctx, v) {
 }
 
 const colOf = (ctx, id) => ctx.config.collections.find(c => c.id === id) || null;
+
+// 与关键词筛选保持一致。重新核对最新档案，排除迟到的向量响应及旧编号。
+export function superseded(ctx,o) {
+  if (o.source !== 'archive') return false;
+  const entry = ctx.store.objects?.[o.collection]?.[o.key];
+  const reason = latestOf(entry)?.reason;
+  if (reason === 'renamed') return true;
+  if (reason !== 'removed') return false;
+  const col = colOf(ctx,o.collection);
+  const values = col && getPath(ctx.vars,col.path);
+  return !!(col?.nameField && entry.name && values &&
+    Object.values(values).some(item=>item?.[col.nameField] === entry.name));
+}
 /** 这个对象的归属字段名：集合自己写了 ownerField（旧写法，持有者）就用它，否则用 recall.ownerField（默认「归属」） */
 const ownerFieldOf = (ctx, o) => { const col = colOf(ctx, o.collection); return (col && col.ownerField) || ctx.config.recall.ownerField || '归属'; };
 /** 归属：一个或一列，认得出的对象 */
@@ -263,7 +276,7 @@ export function buildRecall({ store, config, variables, card = null, text, lates
   // 向量化找回来的：此刻不在变量里、关键词没点到名的存档对象
   const named = new Set(hits.map(lookup));
   const semObjs = (Array.isArray(semantic) ? semantic : []).filter(Boolean)
-    .map(lookup).filter(o => !named.has(o) && allowed(o) && o.source === 'archive');
+    .map(lookup).filter(o => !named.has(o) && allowed(o) && o.source === 'archive' && !superseded(ctx,o));
   if (rc.mode === 'index') { // 只给名称和编号：只列点了名的，按旧的条数；向量化的接着补
     out.items = hits.slice(0, rc.limit).map(lookup).filter(Boolean).map(o => ({ ...o, tier: 'anchor', layer: 1 }));
     for (const o of semObjs) {

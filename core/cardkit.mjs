@@ -6,7 +6,7 @@
 
 import { withoutPresetSummary } from './mvupreset.mjs';
 
-export const KIT_VERSION = '0.9.5';
+export const KIT_VERSION = '0.9.6';
 export const META_KEY = 'mvk_archive';      // 写在 card.data.extensions 下的安装记录
 export const ID_PREFIX = 'mvk-';            // 本插件加进卡里的脚本、正则的编号前缀
 export const ENTRY_MARK = 'mvk_module';     // 本插件加进卡里的世界书条目的标记（在条目的 extensions 里）

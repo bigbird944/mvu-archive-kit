@@ -6,13 +6,12 @@
 //   摘要      「第 N 层｜原文」。原文本来就短（≤200 字），不用再处理
 //   总结      名称、时间范围、关键词、内容
 //   大总结    名称、别称、起因、经过、结果、影响
-//   存档对象  已经离开变量的（最新一份不是「在场」的）：名字、别名、公开名号、简要字段。在场的模型本来就看得到，
-//             而且每轮都在变，给它们算向量是白花钱
-//   每条最多 ITEM_MAX 字。每条有一个散列（hash）= 种类 + 编号 + 文字算出来的数：文字没变就不再算，变了、删了（回退）按散列增删。
+//   存档对象  默认只处理离开变量的对象。玩家启用扩展索引后依卡片设置纳入在场对象、指定字段并分段。
+//   每段最多 ITEM_MAX 字。散列包括种类、集合、编号和这段文字，未变的分段不用重算。
 //
 // 纯逻辑，不碰酒馆、不发请求。发请求、存向量在 shell/vectors.mjs。
 
-import { latestOf, briefFieldsOf, visibleNames, stripHidden } from './core.mjs';
+import { latestOf, briefFieldsOf, visibleNames, stripHidden, getPath, isStub } from './core.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = v => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
@@ -52,6 +51,7 @@ export const TAVERN_SOURCES = Object.freeze({
 /** 插件存在扩展设置里的那一份（不含密钥）。默认关；打开以后才会算向量、发请求 */
 export const VECTOR_DEFAULTS = Object.freeze({
   enabled: false,
+  expanded: false,
   backend: 'custom', // custom = 自己填 OpenAI 兼容的 /embeddings 地址，向量存在这个浏览器里（默认：酒馆的 API 连接通常只配了聊天模型）；tavern = 让酒馆服务器去算、去存（要在酒馆里配好向量来源和密钥）
   source: 'openai',
   model: '',
@@ -72,6 +72,7 @@ export function normalizeVectorSettings(raw) {
   const D = VECTOR_DEFAULTS;
   return {
     enabled: s.enabled === true,
+    expanded: s.expanded === true,
     backend: s.backend === 'tavern' ? 'tavern' : 'custom',
     source: Object.hasOwn(TAVERN_SOURCES, s.source) ? s.source : D.source,
     model: text(s.model),
@@ -143,46 +144,113 @@ function flat(data) {
 }
 
 /**
- * 仓库里要向量化的条目。
+ * 仓库里要向量化的条目。report 可选，接收对象覆盖计数。
  * @returns {{ hash: number, text: string, kind: 'summary'|'digest'|'event'|'object', ref: string, collection?: string }[]}
  *   ref：摘要是摘要编号（f00042），其余是对象的键
  */
-export function vectorItems({ store, config }) {
+export function vectorItems({ store, config, variables, expanded = false, report }) {
   const out = [];
+  const counts = {objects:0, eligible:0, excluded:0, segments:0};
+  const seen = new Set();
   if (!isObj(store) || !isObj(config)) return out;
-  const push = (kind, ref, body, collection) => {
-    const t = clip(String(body || '').replace(/\s+/g, ' ').trim());
-    if (!t) return;
-    out.push({ hash: stringHash(`${kind}|${collection || ''}|${ref}|${t}`), text: t, kind, ref, ...(collection ? { collection } : {}) });
+  const push = (kind, ref, body, collection, meta = {}) => {
+    let rest = String(body || '').replace(/\s+/g, ' ').trim();
+    const prefix = expanded && meta.prefix ? clip(meta.prefix,120) + '｜' : '';
+    for (let part=0; rest; part++) {
+      const lead = part ? prefix : '';
+      let n = ITEM_MAX - lead.length;
+      if (/[\uD800-\uDBFF]/.test(rest[n-1] || '')) n--;
+      const t = lead + rest.slice(0,n);
+      const hash = stringHash(`${kind}|${collection || ''}|${ref}|${t}`);
+      if (!seen.has(hash)) {
+        seen.add(hash);
+        out.push({hash,text:t,kind,ref,...(collection ? {collection}:{}),
+          ...(expanded ? {part,field:meta.field,floor:meta.floor} : {})});
+      }
+      if (!expanded) break;
+      rest = rest.slice(n);
+    }
   };
   const nc = config.notes;
+  // 一旦作者列出字段，普通模式也只取原有材料与这份清单的交集。
+  // 按字段拆段时只在明确选中名称的情况下重复标题，索引定位仍用本地元数据。
+  function selected(kind,col,key,snap,data,defaults) {
+    if (!col?.vectorFields) return false;
+    const title = col.vectorFields.includes(col.nameField) ? str(data[col.nameField]) : '';
+    const fields=col.vectorFields.filter(f=>Object.hasOwn(data,f) && (expanded || defaults.includes(f)));
+    if (!expanded) {
+      push(kind,key,flat(Object.fromEntries(fields.map(f=>[f,data[f]]))),kind==='object'?col.id:undefined);
+      return true;
+    }
+    const others=fields.filter(f=>f!==col.nameField);
+    const start=out.length;
+    for (const field of others) {
+      const line=flat({[field]:data[field]});
+      if (!line) continue;
+      const lead=title ? title+'｜' : '';
+      push(kind,key,lead+line,kind==='object'?col.id:undefined,{field,floor:snap.floor,prefix:lead+field});
+    }
+    if (out.length===start && title) push(kind,key,title,kind==='object'?col.id:undefined,{floor:snap.floor,field:col.nameField});
+    return true;
+  }
   const sums = isObj(store.notes) && Array.isArray(store.notes.summaries) ? store.notes.summaries : [];
-  if (nc) for (const s of sums) if (isObj(s) && s.id && str(s.text)) push('summary', s.id, `第 ${s.floor} 层｜${s.text}`);
+  if (nc) for (const s of sums) if (isObj(s) && s.id && str(s.text))
+    push('summary',s.id,`第 ${s.floor} 层｜${s.text}`+(expanded && Array.isArray(s.uids) ? '｜'+s.uids.join('、') : ''),undefined,{floor:s.floor});
   const entries = id => Object.entries((isObj(store.objects) && store.objects[id]) || {}).map(([key, e]) => ({ key, e, snap: latestOf(e) })).filter(x => x.snap && isObj(x.snap.data));
   if (nc) {
     for (const { key, snap } of entries(nc.digest)) {
-      const d = stripHidden(config.collections.find(c=>c.id===nc.digest), snap.data, key);
-      push('digest', key, [str(d.名称) || key, str(d.时间范围), list(d.关键词).join('、'), str(d.内容)].filter(Boolean).join('｜'));
+      const col=config.collections.find(c=>c.id===nc.digest);
+      if (col?.vectorScope==='off') continue;
+      const d = stripHidden(col, snap.data, key);
+      if (selected('digest',col,key,snap,d,['名称','时间范围','关键词','内容'])) continue;
+      push('digest',key,[str(d.名称)||key,str(d.时间范围),list(d.关键词).join('、'),str(d.内容)].filter(Boolean).join('｜'),undefined,{floor:snap.floor,prefix:d.名称});
     }
     for (const { key, snap } of entries(nc.event)) {
-      const d = stripHidden(config.collections.find(c=>c.id===nc.event), snap.data, key);
-      push('event', key, [str(d.名称) || key, list(d.别称).length ? `又叫：${list(d.别称).join('、')}` : '', str(d.起因), str(d.经过), str(d.结果), str(d.影响)].filter(Boolean).join('｜'));
+      const col=config.collections.find(c=>c.id===nc.event);
+      if (col?.vectorScope==='off') continue;
+      const d = stripHidden(col,snap.data,key);
+      if (selected('event',col,key,snap,d,['名称','别称','起因','经过','结果','影响'])) continue;
+      const more=expanded ? [str(d.时间范围),list(d.关键对象).join('、'),list(d.关联对象).join('、')] : [];
+      push('event',key,[str(d.名称)||key,list(d.别称).length ? `又叫：${list(d.别称).join('、')}` : '',...more,
+        str(d.起因),str(d.经过),str(d.结果),str(d.影响)].filter(Boolean).join('｜'),undefined,{floor:snap.floor,prefix:d.名称});
     }
   }
   const noteIds = new Set(nc ? [nc.digest, nc.event] : []);
   for (const col of Array.isArray(config.collections) ? config.collections : []) {
     if (col.inbox || noteIds.has(col.id)) continue;
-    for (const { key, e, snap } of entries(col.id)) {
-      if (LIVE.has(snap.reason) || snap.reason === 'renamed') continue;
+    const all = entries(col.id);
+    const live = getPath(variables || {},col.path);
+    const liveNames = new Set(all.filter(x=>LIVE.has(x.snap.reason)).map(x=>x.e.name));
+    if (col.nameField && isObj(live)) for (const x of Object.values(live)) {
+      if (x?.[col.nameField]) liveNames.add(x[col.nameField]);
+    }
+    for (const { key, e, snap } of all) {
+      counts.objects++;
+      const active = LIVE.has(snap.reason) || (isObj(live) && Object.hasOwn(live,key) && !isStub(store,col,key));
+      const open = expanded && col.id===nc?.open;
+      if (col.vectorScope === 'off' || (active && !(expanded && (col.vectorScope === 'all' || (open && !col.vectorScope)))) ||
+          snap.reason === 'renamed' || (snap.reason === 'removed' && liveNames.has(e.name))) continue;
       const data = stripHidden(col, snap.data, key);
       const pub = str(data.公开名号);
       const brief = {};
-      for (const f of briefFieldsOf(col, data, key)) if (f in data) brief[f] = data[f];
+      const fields = open ?
+        ['起因','进度','关键点','关键对象','活跃'] : briefFieldsOf(col,data,key);
+      const start = out.length;
+      if (selected('object',col,key,snap,data,[...fields,col.nameField,...(col.aliasFields || []),'公开名号'])) {
+        if (out.length > start) counts.eligible++;
+        continue;
+      }
+      for (const f of fields) if (Object.hasOwn(data,f)) brief[f] = data[f];
       const visible = visibleNames(col,key,e.name || key,list(e.aliases));
       const head = [visible.name, ...visible.aliases].filter((x, i, a) => a.indexOf(x) === i).join('、');
-      push('object', key, [head, pub && pub !== e.name ? `公开名号：${pub}` : '', flat(brief)].filter(Boolean).join('｜'), col.id);
+      const title = [head, pub && pub !== e.name ? `公开名号：${pub}` : ''].filter(Boolean).join('｜');
+      push('object',key,[title,flat(brief)].filter(Boolean).join('｜'),col.id,{floor:snap.floor,prefix:head});
+      if (out.length > start) counts.eligible++;
     }
   }
+  counts.excluded = counts.objects - counts.eligible;
+  counts.segments = out.length;
+  if (report) Object.assign(report,counts);
   return out;
 }
 
@@ -212,7 +280,7 @@ export function cosine(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return 0;
   let dot = 0; let na = 0; let nb = 0;
   for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
-  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+  return na && nb ? dot / Math.sqrt(na) / Math.sqrt(nb) : 0;
 }
 
 /** 在一堆 { hash, vector } 里按相似度找前 topK 条（低于 threshold 的不要），给出散列，最像的在前 */
@@ -231,8 +299,10 @@ export function semanticPicks(hashes, items) {
   const seen = new Set();
   for (const h of Array.isArray(hashes) ? hashes : []) {
     const it = by.get(Number(h));
-    if (!it || seen.has(it.hash)) continue;
-    seen.add(it.hash);
+    if (!it) continue;
+    const id = JSON.stringify([it.kind,it.collection,it.ref]);
+    if (seen.has(id)) continue;
+    seen.add(id);
     out.total++;
     if (it.kind === 'summary') out.summaries.push(it.ref);
     else if (it.kind === 'digest') out.digests.push(it.ref);

@@ -15,7 +15,9 @@ export const KIT_MARK = /[[［]mvu_kit[\]］]/;
 /** 插件自己的设置放在这个键下 */
 export const PLUGIN_KEY = '插件设置';
 
-export function isKitEntry(comment) { return typeof comment === 'string' && KIT_MARK.test(comment); }
+export function isKitEntry(comment) {
+  return typeof comment === 'string' && KIT_MARK.test(comment) && !/[[［]mvu_(?:plot|update)[\]］]/i.test(comment);
+}
 
 // 是／否：YAML 的 true/false，也认「是」「否」
 const BOOL = v => (v === true || v === '是' ? true : v === false || v === '否' ? false : undefined);
@@ -42,6 +44,8 @@ const SECTION_KEYS = {
   编号前缀: ['uidPrefix'],
   按字段换前缀: ['uidPrefixBy', 'prefixBy'],
   简要字段: ['briefFields'],
+  向量字段: ['vectorFields'],
+  向量范围: ['vectorScope', {全部:'all', 归档:'archive', 关闭:'off'}],
   只写不读字段: ['hiddenFields'],
   留桩字段: ['stubFields'],
   缓冲层数: ['keepRounds'],
@@ -57,6 +61,7 @@ const SECTION_KEYS = {
 
 /** 插件设置下面的几组：中文名 → { 配置里放在哪（'' = 顶层）, 项: { 中文名: [键, 值怎么换] } } */
 const PLUGIN_GROUPS = {
+  只读镜像: { at:'', keys:{ 视图:['views'] } },
   读取: { at: 'recall', keys: {
     完整: ['full'], 简要: ['brief'], 锚点: ['anchor'], 完整层数: ['depthFull'], 简要层数: ['depthBrief'],
     归属字段: ['ownerField'], 提醒token: ['warnTokens'], 最短名字: ['minNameLength'],
@@ -155,7 +160,11 @@ export function parseKitEntries({ entries, parse, variables = null }) {
       if (!rule) { out.errors.push(`${at}里的「${k}」不是认得的参数（可以写：${Object.keys(SECTION_KEYS).join('、')}）`); continue; }
       const [key, how] = rule;
       if (how === 'bool') { const b = BOOL(v); if (b === undefined) out.errors.push(`${at}的「${k}」要写 true／false（或 是／否）`); else col[key] = b; }
-      else if (how === 'prefixBy') {
+      else if (isObj(how)) {
+        const code = choice(how)(v);
+        if (typeof code !== 'string') out.errors.push(`${at}的「${k}」只能写：${Object.keys(how).join('／')}`);
+        else col[key] = code;
+      } else if (how === 'prefixBy') {
         if (!isObj(v) || typeof v.字段 !== 'string' || !isObj(v.对照)) out.errors.push(`${at}的「${k}」要写成 { 字段: 字段名, 对照: { 字段值: 前缀 } }`);
         else col.uidPrefixBy = { field: v.字段, map: clone(v.对照) };
       } else setPath(col, key, clone(v));

@@ -6,8 +6,9 @@ import { collectExperiences } from './experience.mjs';
 import { latestOf, stateAt, timelineOf, migrateEntry, recordNode, truncateEntry, remapEntry, same } from './history.mjs';
 export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
+import { checkViews } from './projection.mjs';
 
-export const CORE_VERSION = '0.9.5';
+export const CORE_VERSION = '0.9.6';
 export const PLAYER_ID = 'char00000';
 
 // 只识别自带结构显式声明的主角。旧卡和自定义集合已有的零号不能被冒领。
@@ -218,6 +219,11 @@ export function normalizeConfig(raw) {
     }
     // 简要字段（第 22 条）：给「简要」这一档带哪几个字段。不写就用旧的 recallFields；都没写按字段命名约定找（身份、类型、现状……）
     let briefFields = recallFields;
+    if (c.vectorFields !== undefined && (!Array.isArray(c.vectorFields) ||
+        c.vectorFields.some(f => typeof f !== 'string' || !f.trim() || f.startsWith('$'))))
+      errors.push(`${at}.vectorFields 应为可见字段名数组`);
+    if (c.vectorScope !== undefined && !['all','archive','off'].includes(c.vectorScope))
+      errors.push(`${at}.vectorScope 应为 all、archive 或 off`);
     if (c.briefFields !== undefined && c.briefFields !== null) {
       if (!Array.isArray(c.briefFields) || c.briefFields.some(f => typeof f !== 'string' || !f)) errors.push(`${at}.briefFields 应为字段名数组`);
       else briefFields = c.briefFields.slice();
@@ -320,6 +326,8 @@ export function normalizeConfig(raw) {
       dupByOwner: c.dupByOwner === true,
       recallFields,
       briefFields,
+      ...(Array.isArray(c.vectorFields) ? {vectorFields:[...new Set(c.vectorFields)]} : {}),
+      ...(c.vectorScope ? {vectorScope:c.vectorScope} : {}),
       hiddenFields,
       ...(readLocks.length ? { readLocks } : {}),
       referenceFields,
@@ -333,6 +341,7 @@ export function normalizeConfig(raw) {
   }).filter(Boolean);
 
   const r = isObj(raw.recall) ? raw.recall : {};
+  checkViews(raw.views,collections,errors);
   const pick = (v, allowed, def, label) => {
     if (v === undefined) return def;
     if (!allowed.includes(v)) { errors.push(`${label} 只能是 ${allowed.map(x => x || '（空）').join(' / ')}`); return def; }
@@ -370,6 +379,7 @@ export function normalizeConfig(raw) {
     fillFields: raw.fillFields === true, // 是否按参考规范的粒度给原卡变量补字段（默认不补）
     // 每轮全量存档：变量里的每个对象，一出现就整份存下，有变化就换成最新的。关掉后只在被删除、移出时才存（旧做法）
     mirror: raw.mirror !== false,
+    ...(isObj(raw.views) ? {views:clone(raw.views)} : {}),
     // 什么时候把离场的对象移出变量：rounds = 离场满 keepRounds 层；user = 用户发出消息时（keepRounds 是再缓冲几轮，0 = 不缓冲）
     sweep: pick(raw.sweep, ['rounds', 'user'], 'rounds', 'sweep'),
     notes: normalizeNotes(raw.notes, errors),
@@ -1253,7 +1263,14 @@ export function getArchived(store, collection, key, floor) {
   const entry = store && store.objects && store.objects[collection] && store.objects[collection][key];
   if (!entry) return null;
   const snap = floor === undefined ? latest(entry) : stateAt(entry, floor);
-  return snap ? { floor: snap.floor, reason: snap.reason, name: entry.name, aliases: (entry.aliases || []).slice(), data: clone(snap.data) } : null;
+  if (!snap) return null;
+  let names = entry;
+  if (floor !== undefined && snap.floor < latest(entry).floor) {
+    names = { name:key, aliases:[] };
+    // 旧仓库可能没有名称字段定义。宁可只返回编号，也不引用未来的名称。
+    if (entry.indexFields) indexSnapshot(names, entry.indexFields, key, snap.data);
+  }
+  return { floor:snap.floor, reason:snap.reason, name:names.name, aliases:(names.aliases || []).slice(), data:clone(snap.data) };
 }
 
 /** 某个对象的时间线：每个节点在第几层、为什么记、改了哪几项 */

@@ -1,6 +1,7 @@
 /* MVU 变量库管理插件 · 扩展样式入口
    查看页和变量面板的样式在 ui/viewer.css（都限定在 .mvk-root / .mvk-dialog 里）；这里只加控制台用的几条。 */
 @import url("./ui/viewer.css");
+.mvk-console .mvk-vector-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow: auto; }
 
 .mvk-console .mvk-con-sec { margin: 10px 0 14px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 18%, transparent); }
 .mvk-console .mvk-con-sec:first-child { border-top: 0; padding-top: 0; }

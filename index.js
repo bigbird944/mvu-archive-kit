@@ -27,7 +27,8 @@ import { browseHistory, mountHistory } from './ui/player-history.mjs';
 import { createAutoUpdater, extensionNameFromUrl } from './core/updater.mjs';
 import { inspectCard, removeInjection, SUMMARY_MODE_LABELS, META_KEY } from './core/cardkit.mjs';
 import { normalizeConfig, stripNonStory, getPath, presetPlayer } from './core/core.mjs';
-import { createVectorService, KEY_STORAGE as VECTOR_KEY, RERANK_KEY_STORAGE } from './shell/vectors.mjs';
+import { createVectorService, collectionIdOf, KEY_STORAGE as VECTOR_KEY, RERANK_KEY_STORAGE } from './shell/vectors.mjs';
+import { expandMirror, mirrorText } from './core/mirror.mjs';
 import { normalizeVectorSettings, vectorQueryText, TAVERN_SOURCES, effectiveModel, stringHash } from './core/vector.mjs';
 import { planReplay } from './core/replay.mjs';
 import * as settings from './core/settings.mjs';
@@ -70,6 +71,7 @@ const cleanups = [];
 const instance = Symbol.for('mvu-archive-kit.dispose');
 let disposed = false;
 let queryEpoch = 0;
+let vectorRequest = 0;
 let storyWarnings = new WeakMap();
 function scanStory(m) {
   return storyView(m?.mes || '', policy(ctx()), message => {
@@ -138,7 +140,10 @@ async function syncKit(found, stat) {
       st.record = settings.recordAuthorEntry(all, found.id, found.card, { config: r.config, hash: r.hash, world: src.world, source: src.source, names: r.names, now: new Date().toISOString() });
       if (st.record.errors.length) st.errors = st.record.errors.map(m => `换成新的作者参数时检查没通过：${m}`);
     }
-    if (st.cleared || (st.record && st.record.changed)) { saveSettings(); cfgCache = null; }
+    if (st.cleared || (st.record && st.record.changed)) {
+      saveSettings(); cfgCache = null;
+      if (vectors.settings().enabled && !disposed) scheduleVectorSync(500);
+    }
   } catch (e) {
     console.error(LOG, '读 [mvu_kit] 条目出错', e);
     st = { source: 'none', world: '', found: 0, names: [], errors: [`读 [mvu_kit] 条目时出错：${e && e.message ? e.message : e}`], warnings: [], hash: '', record: null, cleared: false };
@@ -282,6 +287,8 @@ const vectors = createVectorService({
   log: (level, message) => console.warn(LOG, message),
 });
 function saveVectorSettings(patchObj) {
+  vectorRequest++;
+  runtime.setSemantic(null);
   profiles();
   const own = ctx().extensionSettings[EXTENSION_ID];
   const cur = vectors.settings();
@@ -292,16 +299,27 @@ function saveVectorSettings(patchObj) {
 }
 const chatIdNow = () => { try { const c = ctx(); return typeof c.getCurrentChatId === 'function' ? c.getCurrentChatId() || '' : ''; } catch { return ''; } };
 let vectorTimer = null;
+function prepareVectorSource() {
+  const cfg=archiveConfig();
+  if (!cfg || scopedChat() || repairUpTo >= 0) return null;
+  if (vectors.settings().expanded && cfg.mirror &&
+      cfg.collections.some(c=>c.vectorScope==='all' || (c.id===cfg.notes?.open && !c.vectorScope)))
+    runtime.syncManual();
+  return runtime.vectorSource();
+}
 /** 仓库存了以后过一会儿（攒一攒）把向量库对齐；没开、没有配置时什么都不做 */
 function scheduleVectorSync(ms = 4000) {
   if (!vectors.settings().enabled) return;
   clearTimeout(vectorTimer);
   vectorTimer = setTimeout(() => {
     vectorTimer = null;
-    const src = runtime.vectorSource();
+    if (disposed || !vectors.settings().enabled) return;
+    const src = prepareVectorSource();
     const chatId = chatIdNow();
     if (!src || !chatId) return;
-    vectors.sync({ ...src, chatId }).then(() => { if (ui.vecStatus) renderVector(); }).catch(e => console.debug(LOG, e));
+    const epoch=queryEpoch, config=JSON.stringify(src.config);
+    vectors.sync({ ...src, chatId, valid:()=>!disposed && epoch===queryEpoch && chatId===chatIdNow() && !scopedChat() && JSON.stringify(archiveConfig())===config })
+      .then(() => { if (!disposed && ui.vecStatus) renderVector(); }).catch(e => console.debug(LOG, e));
   }, ms);
 }
 cleanups.push(() => clearTimeout(vectorTimer));
@@ -699,12 +717,20 @@ function extraModelHistory() {
 async function interceptGeneration(chat, _contextSize, _abort, type) {
   // 向量化（§9.30）：拿最近两条消息去找意思相近的旧记录，交给 runtime，下面拼提示词时一起用。超时、出错都只记一笔，这一轮照旧只用关键词
   runtime.setSemantic(null);
+  const request = ++vectorRequest;
   if (type !== 'quiet' && vectors.settings().enabled) {
     try {
+      const c=ctx(), id=chatIdNow(), epoch=queryEpoch, row=c.chat?.at(-1), swipe=row?.swipe_id;
       const src = runtime.vectorSource();
       const msgs = (Array.isArray(chat) ? chat : []).filter(m => m && !m.is_system && typeof m.mes === 'string').slice(-2).map(m => stripNonStory(storyView(m.mes,policy(ctx()))));
       const text = vectorQueryText(msgs, vectors.settings().queryChars);
-      if (src && text) runtime.setSemantic(await vectors.query({ ...src, chatId: chatIdNow(), text }));
+      if (src && text) {
+        const picks=await vectors.query({ ...src, chatId:id, text });
+        if (disposed || request!==vectorRequest || epoch!==queryEpoch || id!==chatIdNow() ||
+            row!==ctx().chat?.at(-1) || swipe!==row?.swipe_id || scopedChat() ||
+            JSON.stringify(archiveConfig())!==JSON.stringify(src.config)) return;
+        runtime.setSemantic(picks);
+      }
     } catch (e) { console.debug(LOG, e); }
   }
   // 后台请求（quiet）本来不截；插件自己补写更新块的那一次要和正常生成一样截，所以换个名字传进去
@@ -1362,8 +1388,22 @@ function openConsole(tab) {
 function buildVectorSection() {
   const sec = section('向量化（按意思找旧记录）');
   ui.vecNow = el('div', 'mvk-con-line');
-  const on = check('打开向量化（每次生成前多一次向量请求，第一次打开会把这段聊天的存档全部算一遍）', () => saveVectorSettings({ enabled: !!ui.vecOn.checked }));
+  const on = check('打开向量化（会将符合条件的资料和近期消息片段发送给所选服务）', () => saveVectorSettings({ enabled: !!ui.vecOn.checked }));
   ui.vecOn = on.input;
+  const extra = check('扩展索引（所有聊天）· 允许按卡片配置发送在场对象、指定字段和长文后续分段，可能增加费用', () => saveVectorSettings({expanded:!!ui.vecExpanded.checked}));
+  ui.vecExpanded=extra.input;
+  const preview=el('details','mvk-con-line');
+  const summary=el('summary','','预览本聊天将送给向量模型的资料（本地查看）');
+  ui.vecPreview=el('pre','mvk-vector-preview');
+  preview.append(summary,ui.vecPreview);
+  ui.refreshVectorPreview=()=>{
+    const src=preview.open && runtime.vectorSource();
+    ui.vecPreview.textContent=src ? vectors.inspect({...src,chatId:chatIdNow()}).map(i=>[
+      i.indexed===null?'未核对':i.indexed?'已同步':'未同步',i.hit?'上次检索命中':'',i.collection || i.kind,i.ref,
+      i.floor==null?'':'第'+i.floor+'层',i.field,i.text
+    ].filter(Boolean).join(' · ')).join('\n') || '暂无符合条件的资料' : '';
+  };
+  preview.addEventListener('toggle',ui.refreshVectorPreview);
   const pick = (label, options, onChange) => {
     const line = el('label', 'mvk-con-num mvk-con-pick');
     const sel = el('select', 'text_pole mvk-con-select');
@@ -1491,22 +1531,25 @@ function buildVectorSection() {
   const row = el('div', 'mvk-con-row');
   row.append(
     button('重建这段聊天的向量', async () => {
-      const src = runtime.vectorSource();
+      const src = prepareVectorSource();
       const chatId = chatIdNow();
       if (!src || !chatId) { toast('error', '要先打开一段开了自动存档的聊天。'); return; }
       if (vectors.problem()) { toast('error', `向量化还不能用：${vectors.problem()}`); return; }
       ui.vecTry.replaceChildren(el('div', 'mvk-con-line', '正在清掉这段聊天的向量、从头算…'));
-      const r = await vectors.rebuild({ ...src, chatId });
+      const epoch=queryEpoch, config=JSON.stringify(src.config);
+      const valid=()=>!disposed && epoch===queryEpoch && chatId===chatIdNow() && !scopedChat() && JSON.stringify(archiveConfig())===config;
+      const r = await vectors.rebuild({ ...src, chatId, valid });
+      if (!valid()) return;
       ui.vecTry.replaceChildren(el('div', 'mvk-con-line', r ? `算好了：${r.total} 条。` : `没成功：${vectors.status().error || '设置不全'}`));
       renderVector();
     }));
-  sec.append(ui.vecNow, on.label,
+  sec.append(ui.vecNow, on.label,extra.label,preview,
     el('div', 'mvk-con-h2', '一、向量模型（必填）'), backend.line, ui.vecTavernBox, ui.vecCustomBox, vecTryRow, ui.vecTry,
     el('div', 'mvk-con-h2', '二、重排序模型（可选，和向量模型分开填）'), rr,
     el('div', 'mvk-con-h2', '三、找多少'), nums, row, ui.vecStatus, help([
-    '做什么：关键词触发只认字面，「守门卫」认不出是「南门守卫」。打开以后，插件把这段聊天存档里的摘要、总结、大总结和已经离开变量的对象各写成一小段文字算成向量；每次生成前拿最近两条消息去找意思相近的几条，和关键词命中的一起放进 <记事>、<存档资料>。',
-    '不多占地方：向量化找回来的和关键词命中的共用原来的名额（「记事的数量」里的最多调出几条、存档资料的简要一档），不另加条数。',
-    '花钱的地方：第一次打开时，这段聊天已有的存档全部算一遍（几百条摘要一次就够）；之后只算新写的和改了的；每次生成前再算一次「最近两条消息」。重排序每次生成多一次请求。',
+    '默认检索摘要、总结、大总结和已经离开变量的对象。扩展索引还会处理未了结的进度、记事关联编号等资料。开启向量化之前可先在本地查看要发送的材料。',
+    '命中只表示找到候选。常规记事和存档仍受条数限制。使用只读镜像的卡由作者指定显示字段和相关对象名额。',
+    '首次同步按批处理符合条件的材料。之后只算新增和改动的内容。扩展索引还可按字段分段，启用前请确认发送范围。重排序会把候选文本发给重排序服务。',
     '换了模型：向量按模型分开存，换模型以后会重新算一遍。回退、删楼以后，不存在的条目下次同步时删掉。',
     '自己填的密钥（向量、重排序各一个）只存在这个浏览器里，不写进扩展设置、角色卡、存档、导出和日志；用酒馆自带的向量接口时，向量的密钥在酒馆里，插件碰不到。',
     '重排序可以和向量模型用不同的服务商：地址、模型、密钥都分开填。只填向量不开重排序也能用。',
@@ -1519,6 +1562,8 @@ function renderVector() {
   const act = globalThis.document.activeElement;
   const setVal = (n, v) => { if (act !== n) n.value = v; };
   ui.vecOn.checked = s.enabled;
+  ui.vecExpanded.checked = s.expanded;
+  ui.refreshVectorPreview();
   setVal(ui.vecBackend, s.backend);
   ui.vecTavernBox.hidden = s.backend !== 'tavern';
   ui.vecCustomBox.hidden = s.backend !== 'custom';
@@ -1558,10 +1603,19 @@ function renderVector() {
     : problem ? `现在：打开了，但还不能用——${problem}。`
       : `现在：向量 ${s.backend === 'custom' ? `${s.model} @ ${s.url}` : `酒馆的「${src.label}」${model ? `（${model}）` : ''}`}${rrText}。`;
   const st = vectors.status();
+  const col = collectionIdOf(chatIdNow());
+  if (st.collection!==col) { st.lastSync=null; st.coverage=null; st.syncing=false; }
+  if (st.lastQuery?.collection!==col) st.lastQuery=null;
   const parts = [];
+  if (st.coverage && s.enabled) {
+    const a=st.coverage;
+    parts.push(`普通对象 ${a.objects} 个，符合条件 ${a.eligible} 个，排除 ${a.excluded} 个。含记事共 ${a.segments} 段，已同步 ${st.indexed} 段，未完成 ${Math.max(0,a.segments-st.indexed)} 段。`);
+  }
+  if (st.lastQuery?.rerankError) parts.push('已回退向量顺序。'+st.lastQuery.rerankError);
   if (st.syncing) parts.push('正在同步这段聊天的向量…');
   else if (st.lastSync) parts.push(`这段聊天上次同步：共 ${st.lastSync.total} 条，新算 ${st.lastSync.inserted} 条、删掉 ${st.lastSync.removed} 条。`);
-  if (st.lastQuery) parts.push(st.lastQuery.error ? `上次生成前找：没成功（${st.lastQuery.ms} 毫秒）。` : `上次生成前找：找回 ${st.lastQuery.found} 条，用了 ${st.lastQuery.ms} 毫秒${st.lastQuery.reranked ? '（含重排序）' : ''}；放进提示词的有 ${runtime.status().semantic || 0} 条是关键词没点到的。`);
+  if (st.lastQuery) parts.push(st.lastQuery.error ? `上次检索失败，用时 ${st.lastQuery.ms} 毫秒。` :
+    `候选 ${st.lastQuery.candidates} 段，去重后 ${st.lastQuery.found} 条，用时 ${st.lastQuery.ms} 毫秒${st.lastQuery.reranked ? '（含重排序）' : ''}。常规记事与存档提示词额外采用 ${runtime.status().semantic || 0} 条，不含镜像。`);
   if (st.error) parts.push(`最近的问题：${st.error}`);
   ui.vecStatus.textContent = parts.join(' ');
 }
@@ -2624,7 +2678,12 @@ function start() {
   });
   try { registerCommand(); } catch (e) { console.error(LOG, '注册 /mvk 命令失败', e); }
   globalThis[INTERCEPTOR] = interceptGeneration;
-  readApi = Object.freeze({...runtime.readApi(), mountHistory: showHistory, browse(options) {
+  const mirror = floor => {
+    if (disposed || scopedChat() || repairUpTo >= 0 || !chatIdNow() ||
+        (floor!==undefined && (!Number.isSafeInteger(floor) || floor<0 || floor>=ctx().chat.length))) return null;
+    return runtime.mirror(floor);
+  };
+  readApi = Object.freeze({...runtime.readApi(), mirror, mirrorText, mountHistory: showHistory, browse(options) {
     const c=ctx();
     if (disposed || !archiveConfig() || !options?.chat || options.chat!==c.getCurrentChatId() || options.floor!==c.chat.length-1)
       throw Error('资料库未启用或聊天已变化');
@@ -2641,13 +2700,50 @@ function start() {
   }});
   globalThis[READ_API] = readApi;
   const t = ctx().eventTypes || {};
+  // 在酒馆助手展开通用宏前提供虚拟路径，保持消息变量和聊天文件原样。
+  const expand = (data,dryRun) => {
+    if (dryRun || data?.dryRun || !archiveConfig()?.views) return;
+    expandMirror(Array.isArray(data?.chat) ? {prompt:data.chat} : data,()=>mirror());
+  };
+  for (const event of [t.GENERATE_AFTER_DATA,t.GENERATE_AFTER_COMBINE_PROMPTS,t.CHAT_COMPLETION_PROMPT_READY]) {
+    const source=ctx().eventSource;
+    if (!event || !source) continue;
+    if (typeof source.makeFirst==='function') {
+      source.makeFirst(event,expand);
+      cleanups.push(()=>source.removeListener(event,expand));
+    } else on(event,expand);
+  }
+  // 提示词模板可选。只安装当前实例拥有的函数，不覆盖卡片自定义名称。
+  function registerMirrorHelpers() {
+    const defs=globalThis.EjsTemplate?.defines;
+    if (!defs) return;
+    for (const [name,fn] of Object.entries({mvkMirror:mirror,mvkJSON:mirrorText})) {
+      if (name in defs) continue;
+      defs[name]=fn;
+      cleanups.push(()=>{ if (defs[name]===fn) delete defs[name]; });
+    }
+  }
+  registerMirrorHelpers();
+  on(t.APP_READY,registerMirrorHelpers);
+  let initTimer;
+  function prepareInitialIndex() {
+    clearTimeout(initTimer);
+    const id=chatIdNow();
+    initTimer=setTimeout(()=>{
+      if (disposed || !id || id!==chatIdNow() || scopedChat() || !vectors.settings().enabled) return;
+      scheduleVectorSync(0);
+    },500);
+  }
+  on('mag_variable_initialized',prepareInitialIndex);
+  cleanups.push(()=>clearTimeout(initTimer));
   // 自动存档的几个处理函数先注册：它们要在控制台刷新之前把变量和仓库改好
 
   on(t.CHARACTER_EDITED, () => { cfgCache = null; });
   const snapshots=confirmedSnapshots(ctx,()=>runtime.syncManual());
   cleanups.push(snapshots.reset);
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED]) {
-    on(name, () => { queryEpoch++; snapshots.reset(); cancelExternal(); checkHistories('invalidate'); });
+    on(name, () => { queryEpoch++; runtime.setSemantic(null); snapshots.reset(); cancelExternal(); checkHistories('invalidate');
+      if (ui.vecPreview) ui.vecPreview.textContent=''; });
   }
   on(t.CHAT_CHANGED, () => {
     closePhone();
@@ -2720,7 +2816,7 @@ function start() {
     else if (!dryRun && typeof data?.prompt === 'string') runtime.confirmPrompt(data.prompt);
   });
   for (const name of [t.CHAT_CHANGED, t.MESSAGE_RECEIVED, t.MESSAGE_SWIPED, t.MESSAGE_DELETED, t.MESSAGE_EDITED, t.CHARACTER_EDITED, t.CHARACTER_MESSAGE_RENDERED, t.USER_MESSAGE_RENDERED, t.MESSAGE_UPDATED, t.MORE_MESSAGES_LOADED, t.WORLDINFO_UPDATED, MVU_UPDATE_ENDED]) on(name, scheduleRefresh);
-  refreshAll();
+  refreshAll().then(prepareInitialIndex);
   // 更新检查会让酒馆在服务器上联网查一次，可能要等几秒，所以放在后台，不挡界面
   checkUpdate(false).then(r => { if (r && r.status === 'available') toast('info', r.message); });
 }
