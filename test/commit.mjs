@@ -209,6 +209,7 @@ test('T08 上一楼写库失败，下一楼带来同文新摘要，分别按原�
 test('T03 部分写回超时后外部通知不能补成完整交易',()=>{
   const h=fixture(),v=h.parse();v.stat_data.人.p2.分=30;
   h.write(v);h.drain();h.rt.syncManual();h.rt.committedFloor();
+  assert.equal(h.rt.inspectUpdate().code,'writeback-timeout');
   assert.equal(h.writes,0);
   assert.deepEqual(values(h.stat()),[7,30,1,1]);
 });
@@ -217,6 +218,7 @@ test('T08 在读取仓库时中断，仍能核对上一楼的原始来源',()=>{
   const h=fixture(),v=h.parse(),read=h.host.readStore;
   h.host.readStore=()=>{throw Error('暂时不可读')};
   h.write(v);h.drain();h.host.readStore=read;
+  assert.equal(h.rt.inspectUpdate().code,'archive-failed');
   h.c.chat.push(row(3,h.stat()));
   h.write(h.parse());h.drain();h.reopen();
   assert.deepEqual(h.saved.notes.summaries.map(x=>x.floor),[1,2]);

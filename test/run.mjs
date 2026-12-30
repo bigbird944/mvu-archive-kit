@@ -1971,6 +1971,51 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
         eq(api.inspectUpdate({chatId:'offline',floor:1,swipeId:0}).items.length,1,'入口可读当前楼层逐条诊断');
         context.chat[1].swipe_id=1;
         eq(api.inspectUpdate().status,'stale','换候选后入口不返回旧诊断');
+        context.chat[1].swipe_id=0;
+        const card={avatar:'发号测试.png',name:'发号测试',data:{name:'发号测试',extensions:{world:'测试书'},
+          character_book:{entries:[]}}};
+        const book={entries:{}};
+        const reload=async()=>{emit('chat_id_changed');await new Promise(r=>setTimeout(r,420));};
+        const options={path:'地点'}, vars={stat_data:{地点:{},世界:{}}};
+        const check=code=>{
+          const batch=[{type:'insert',args:['地点','新#1','{"名称":"港口"}']}];
+          eq([api.updateReadiness(options).code,api.preflightUpdate({commands:batch}).code],[code,code],'调用前检查和预检原因一致');
+          emit(host.MVU_COMMAND_PARSED,vars,batch,'合成更新');
+          const d=api.inspectUpdate({chatId:'offline',floor:1,swipeId:0});
+          eq([d.code,d.skipped,notices.at(-1)?.code,batch[0].args[1]],[code,true,code,'新#1'],'入口跳过时可查询原因，不改临时号');
+          emit(host.MVU_UPDATE_ENDED,vars,structuredClone(vars));
+        };
+        context.characterId=String(context.characters.push(card)-1);
+        context.loadWorldInfo=async()=>book;
+        try {
+          emit('chat_id_changed');
+          eq(api.updateReadiness(options).code,'config-loading','切卡后尚未读到配置');
+          await reload();
+          check('kit-missing');
+          card.data.character_book.entries.push({name:'[mvu_kit]',enabled:false,
+            content:JSON.stringify({地点:{编号前缀:'loc',名称字段:'名称'},世界:{编号前缀:'world',名称字段:'名称'}})});
+          book.entries[1]={comment:'[mvu_kit]',disable:true,content:'{ bad'};
+          await reload();
+          check('config-invalid');
+          delete book.entries[1];
+          await reload();
+          ok(api.updateReadiness(options).warning?.includes('绑定世界书缺少'),'缺条目时从内嵌读取并说明来源');
+          for(const [path,uid] of [['地点','loc00001'],['世界','world00001']]){
+            const batch=[{type:'insert',args:[path,'新#1','{"名称":"港口"}']}];
+            emit(host.MVU_COMMAND_PARSED,structuredClone(vars),batch,'合成更新');
+            eq([api.updateReadiness({path}).status,api.inspectUpdate().assigned[0]?.uid],['ready',uid],'内嵌配置支持独立批次发号');
+          }
+          book.entries[1]={comment:'[mvu_kit]',disable:true,content:'{ bad'};
+          await reload();
+          ok(api.updateReadiness(options).warning?.includes('沿用'),'主书写错时标明沿用已有设置');
+          const profiles=context.extensionSettings[host.EXTENSION_ID].profiles;
+          set.saveProfile(profiles,card.avatar,{config:{collections:[{path:'地点',id:'地点',uidPrefix:'loc'}],archive:false}});
+          emit('character_edited');check('archive-disabled');
+        } finally {
+          delete context.loadWorldInfo;
+          context.characters.pop();
+          context.characterId=otherIdx;
+        }
       }finally{
         Object.assign(context,previous);emit('chat_id_changed');await settle();
         if(previousDispatch)globalThis.dispatchEvent=previousDispatch;else delete globalThis.dispatchEvent;

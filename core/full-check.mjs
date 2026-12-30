@@ -44,7 +44,9 @@ const checkCustomType = (type, value, path) => {
 };
 
 export function fieldGuard({stat,store={},created=[],meta={},writer='model',declarations=null,onUnknown=null}) {
-  const known=(domain,key)=>key==='char00000' && domain==='角色' ||
+  const player=declarations?.player;
+  const playerPath=player && declarations.collections?.find(c=>c.id===player.collection)?.path;
+  const known=(domain,key)=>!player && key==='char00000' && domain==='角色' ||
     validId(key,domain) && (created.includes(key)||fullOwn(byPath(stat,domain.split('.')),key)||fullOwn(store.objects?.[domain],key));
   function inspect(path,value,{remove=false,delta=false}={}){
     const error=(parts,msg,expected=null,actual=byPath(value,parts.slice(path.length)))=>{
@@ -52,6 +54,7 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model',decl
       Object.assign(e,{code:'field-check',path:parts.slice(),expected,actual});throw e;
     };
     if(!path.length) error(path,'不能整表覆盖');
+    if(player && path[0]==='主角')error(path,'本卡玩家已在声明的集合内');
     const rootPath = path.slice();
     function protectCustom(parts,old,next){
       if(writer==='phone'||sameValue(old,next))return;
@@ -111,7 +114,9 @@ export function fieldGuard({stat,store={},created=[],meta={},writer='model',decl
           if(!/^(?:0|[1-9]\d*|-)$/.test(k))error(parts,'列表需要下标');
           child=type[0];field='*';
         } else if(fullOwn(type,'*')){
-          if(fullOwn(fullFields.prefixes,name) && (!validId(k,name)||k==='char00000'))error([...parts,k],'编号格式或类型错误');
+          if(fullOwn(fullFields.prefixes,name) && (!validId(k,name) ||
+              (k==='char00000' && !(playerPath===name && player?.key===k && fullOwn(old,k) && !stat.主角))))
+            error([...parts,k],'编号格式或类型错误');
           if(!remove && fullOwn(referenceTables,name) && !known(referenceTables[name],k))error([...parts,k],'找不到引用对象');
           child=type['*'];field='*';
         } else {

@@ -1,12 +1,13 @@
 // MVU 已解析指令的无副作用预检。业务结算和 MVU 执行结果仍由调用方核对。
 import { assignUids, commandTarget, guardFullCommands, survivingCreated, checkReferences } from './uid.mjs';
-import { getPath, splitPath } from './core.mjs';
+import { CORE_VERSION, getPath, splitPath } from './core.mjs';
 
 export const UPDATE_CONTRACT = Object.freeze({
   version: 1,
+  pluginVersion: CORE_VERSION,
   input: 'mvu-commands',
   diagnosticsEvent: 'mvu-archive:update-diagnostics',
-  capabilities: Object.freeze(['preflightUpdate', 'inspectUpdate', 'fieldRules', 'referenceKeys', 'fullwidthTempKeys', 'creationChecks']),
+  capabilities: Object.freeze(['preflightUpdate', 'inspectUpdate', 'fieldRules', 'referenceKeys', 'fullwidthTempKeys', 'creationChecks', 'updateReadiness', 'playerObject', 'views']),
   atomicScope: 'plugin-preflight-only',
 });
 const copy = value => value === undefined ? undefined : structuredClone(value);
@@ -72,6 +73,19 @@ function preparePass({ config, stat, store, commands, floor, meta = {}, atomic =
     if(path.length===base.length+1 && base.every((p,i)=>p===path[i])) roots.set(entry.uid,c);
   }
   markRemoved('uid', '临时编号重复或跨集合冲突，请为每个新对象使用本轮唯一的临时编号');
+  // 对所有卡生效的玩家身份保护独立于全面向字段校验。禁止通过父路径或 move 绕过。
+  if (config?.player) {
+    const {collection,key}=config.player;
+    const col=config.collections.find(c=>c.id===collection);
+    const root=[...splitPath(col.path),key];
+    const protectedPath=p=>p?.length && p.length<=root.length && p.every((x,i)=>x===root[i]);
+    for(let i=pending.length-1;i>=0;i--){
+      const c=pending[i];
+      if(protectedPath(commandTarget(c)) || ((c.type||c.op)==='move' && protectedPath(splitPath(c.args[1]))))
+        pending.splice(i,1);
+    }
+    markRemoved('player','玩家对象由开局创建，禁止整体覆盖、删除或移号。请逐字段更新');
+  }
   for (const [i, command] of originals.entries()) items[i].path = commandTarget(command);
   // 保留插件裁剪前的原意，供已有卡内审核继续核对丢失内容。
   const proposed = copy(pending);

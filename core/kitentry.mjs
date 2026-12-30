@@ -61,6 +61,7 @@ const SECTION_KEYS = {
 
 /** 插件设置下面的几组：中文名 → { 配置里放在哪（'' = 顶层）, 项: { 中文名: [键, 值怎么换] } } */
 const PLUGIN_GROUPS = {
+  玩家对象: { at:'player', keys:{ 集合:['collection'], 编号:['key'] } },
   只读镜像: { at:'', keys:{ 视图:['views'] } },
   读取: { at: 'recall', keys: {
     完整: ['full'], 简要: ['brief'], 锚点: ['anchor'], 完整层数: ['depthFull'], 简要层数: ['depthBrief'],
@@ -244,6 +245,7 @@ export function parseKitEntries({ entries, parse, variables = null }) {
   delete raw.fieldTypes;
   delete raw.fieldPermissions;
   if (out.errors.length) return out;
+  if (raw.player && colIdByPath.has(raw.player.collection)) raw.player.collection = colIdByPath.get(raw.player.collection);
   const checked = normalizeConfig(raw);
   if (checked.errors.length) { out.errors.push(...checked.errors.map(m => `检查没通过：${m}`)); return out; }
   out.config = raw;
@@ -251,23 +253,29 @@ export function parseKitEntries({ entries, parse, variables = null }) {
 }
 
 /**
- * 从一张卡里取出要读的世界书条目：卡绑定的主世界书（loadWorld 给它的名字，返回 { entries } 或 null）；
- * 没绑、或者世界书文件不在（玩家导入卡时没导入世界书）就读卡里的 character_book。额外关联的、全局的不读。
- * @returns {Promise<{ source: 'world'|'card'|'none', world: string, entries: { comment, content, disable }[] }>}
+ * 主世界书只要有适配标记就以它为准，包含关闭注入、内容为空或解析出错的条目。
+ * 仅在整本缺少标记时尝试内嵌条目，不拼接两套配置。
  */
 export async function kitEntriesOf(card, loadWorld) {
-  const data = card && card.data;
-  const world = data && data.extensions && typeof data.extensions.world === 'string' ? data.extensions.world : '';
+  const data = card?.data;
+  const world = typeof data?.extensions?.world === 'string' ? data.extensions.world : '';
+  let bound, fallback = '';
   if (world && typeof loadWorld === 'function') {
-    let book = null;
-    try { book = await loadWorld(world); } catch { book = null; }
-    if (book && isObj(book.entries)) {
-      return { source: 'world', world, entries: Object.values(book.entries).filter(isObj).map(e => ({ comment: e.comment, content: e.content, disable: !!e.disable })) };
-    }
+    let book;
+    try { book = await loadWorld(world); } catch { fallback = 'world-read-failed'; }
+    if (isObj(book?.entries)) {
+      const entries = Object.values(book.entries).filter(isObj).map(e => ({ comment:e.comment, content:e.content, disable:!!e.disable }));
+      bound = { source:'world', world, entries };
+      if (entries.some(e => isKitEntry(e.comment))) return bound;
+      fallback = 'world-kit-missing';
+    } else if (!fallback) fallback = 'world-unavailable';
   }
-  const cb = data && data.character_book;
-  if (cb && Array.isArray(cb.entries)) {
-    return { source: 'card', world, entries: cb.entries.filter(isObj).map(e => ({ comment: typeof e.comment === 'string' && e.comment ? e.comment : e.name, content: e.content, disable: e.enabled === false })) };
+  const cb = data?.character_book;
+  if (Array.isArray(cb?.entries)) {
+    const entries = cb.entries.filter(isObj).map(e => ({
+      comment: typeof e.comment === 'string' && e.comment ? e.comment : e.name, content:e.content, disable:e.enabled === false,
+    }));
+    if (!bound || entries.some(e => isKitEntry(e.comment))) return { source:'card', world, entries, fallback };
   }
-  return { source: 'none', world, entries: [] };
+  return bound || { source:'none', world, entries:[], fallback };
 }

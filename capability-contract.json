@@ -5,11 +5,17 @@
     "contractVersion": 1,
     "input": "mvu-commands",
     "diagnosticsEvent": "mvu-archive:update-diagnostics",
-    "capabilities": ["preflightUpdate", "inspectUpdate", "fieldRules", "referenceKeys", "fullwidthTempKeys", "creationChecks"],
+    "capabilities": ["preflightUpdate", "inspectUpdate", "fieldRules", "referenceKeys", "fullwidthTempKeys", "creationChecks", "updateReadiness", "playerObject", "views"],
     "atomicScope": "plugin-preflight-only",
     "updateDiagnostics": [
       "floor",
       "stage",
+      "code",
+      "reason",
+      "skipped",
+      "warning",
+      "archiveStatus",
+      "reviewStatus",
       "status",
       "atomic",
       "executed",
@@ -43,6 +49,6 @@
     { "id": "message-variables", "owner": "tavern-helper", "symbol": "TavernHelper", "required": false, "fallback": "没装酒馆助手就没有楼层变量，变量面板显示「还没有变量」。" },
     { "id": "repair-generate", "owner": "sillytavern", "symbol": "context.generateQuietPrompt", "required": false, "fallback": "补写更新块时报失败，原文不动；只剩提醒。" },
     { "id": "repair-write", "owner": "sillytavern", "symbol": "context.updateMessageBlock / context.saveChat / context.getCurrentChatId", "required": false, "fallback": "补写报失败；变量可能已按补好的块更新，消息文字没改（提示用户重新生成这一层）。" },
-    { "id": "repair-mvu", "owner": "mvu", "symbol": "window.Mvu.getMvuData / parseMessage / replaceMvuData", "required": false, "fallback": "页面里没有 MVU 时不补写，只提醒重新生成这一层。" }
+    { "id": "repair-mvu", "owner": "provider", "symbol": "window.Mvu.getMvuData / parseMessage / replaceMvuData", "required": false, "fallback": "页面里没有 MVU 时不补写，只提醒重新生成这一层。" }
   ]
 }

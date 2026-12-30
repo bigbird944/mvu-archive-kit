@@ -137,7 +137,8 @@ export function nextUid({ config, stat, store, collection }) {
   const col = config && Array.isArray(config.collections) ? config.collections.find(c => c.id === collection) : null;
   const prefix = col && col.uid ? col.uid.prefix : '';
   if (!prefix) return '';
-  return `${prefix}${pad(usedMax(config, isObj(stat) ? stat : {}, store, prefix) + 1)}`;
+  const n = usedMax(config, isObj(stat) ? stat : {}, store, prefix) + 1;
+  return prefix + pad(config.player?.key === prefix + pad(n) ? n+1 : n);
 }
 
 // 建档证明只看同一集合、同一对象上的实际写入。不能用进度、引用或删除替代建档。
@@ -311,7 +312,7 @@ export function assignUids({ config, stat, store, commands, floor, onIssue, excl
     }
     const next = {};
     // 混用显式根 insert 和自动编号时，不能占用已明确声明给其他对象的号。
-    const reserved = new Set();
+    const reserved = new Set(config.player ? [config.player.key] : []);
     for (const c of commands) {
       const path=commandTarget(c);
       if(!path || c.type!=='insert')continue;
@@ -492,6 +493,9 @@ export function guardFullCommands({stat,store,commands,created=[],meta={},config
       const value=parseValue(c.args.at(-1));
       try {
         const col=collectionAt(config,path);
+        if (config?.player && col?.id===config.player.collection &&
+            path.length===splitPath(col.path).length+1 && path.at(-1)===config.player.key)
+          throw Error('玩家对象只能逐字段修改');
         const key=col && path[splitPath(col.path).length];
         if(key && created.includes(key) && !pending.includes(key)){
           throw Error('该编号的原始建档已被拒收，请修正建档后再写子字段');

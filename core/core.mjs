@@ -8,11 +8,19 @@ export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 import { checkViews } from './projection.mjs';
 
-export const CORE_VERSION = '0.9.6.1';
+export const CORE_VERSION = '0.9.7';
 export const PLAYER_ID = 'char00000';
 
-// 只识别自带结构显式声明的主角。旧卡和自定义集合已有的零号不能被冒领。
+// 新卡显式指定集合成员，未声明的卡继续识别独立主角。绝不按零号自动认领。
 export function presetPlayer(stat, config, store) {
+  if (config?.player) {
+    const {collection,key} = config.player;
+    const col = config.collections.find(c => c.id === collection);
+    const data = col && getPath(stat,col.path)?.[key];
+    if (!isObj(data) || stat?.主角?.编号 === key || config.collections.some(c => c.id !== collection &&
+      (Object.hasOwn(getPath(stat,c.path) || {},key) || Object.hasOwn(store?.objects?.[c.id] || {},key)))) return null;
+    return {...data,编号:key};
+  }
   const player = stat?.主角;
   if (player?.编号 !== PLAYER_ID || !config?.collections?.some(c => c.id === '角色' && c.uid?.prefix === 'char')) return null;
   if (config.collections.some(c => Object.hasOwn(getPath(stat, c.path) || {}, PLAYER_ID)
@@ -342,6 +350,16 @@ export function normalizeConfig(raw) {
 
   const r = isObj(raw.recall) ? raw.recall : {};
   checkViews(raw.views,collections,errors);
+  let player;
+  if (raw.player !== undefined) {
+    const p = raw.player;
+    const col = isObj(p) && collections.find(c => c.id === p.collection);
+    if (!col?.uid?.prefix || col.inbox || col.onDemand || col.uid.by ||
+        typeof p.key !== 'string' || !p.key.startsWith(col.uid.prefix) ||
+        !/^\d{5,}$/.test(p.key.slice(col.uid.prefix.length))) {
+      errors.push('玩家对象需指定固定编号前缀的普通集合和匹配的编号，不支持投递口、按需或多前缀集合');
+    } else player = {collection:col.id,key:p.key};
+  }
   const pick = (v, allowed, def, label) => {
     if (v === undefined) return def;
     if (!allowed.includes(v)) { errors.push(`${label} 只能是 ${allowed.map(x => x || '（空）').join(' / ')}`); return def; }
@@ -353,6 +371,7 @@ export function normalizeConfig(raw) {
     version: 1,
     name: typeof raw.name === 'string' ? raw.name : '',
     collections,
+    ...(player ? {player} : {}),
     ...(Object.keys(topFieldRules).length ? { fieldRules: topFieldRules } : {}),
     // 旧配置里的 snapshotKeep（每个对象留几份快照）已作废：存档改成完整的轨迹，不再按份数删（规格书 §9.20）。写了也不报错
     checkpointEvery: Math.max(1, num(raw.checkpointEvery, DEFAULTS.checkpointEvery, 'checkpointEvery')),
@@ -910,6 +929,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
   retain?.(store);
   if (typeof sig === 'string' && sig) store.floorSigs[floor] = sig;
   const result = { archived: [], evict: [], merge: [], backedUp: false, mirrored: 0 };
+  const protectedKey = (col,key) => config.player?.collection === col.id && config.player.key === key;
   const evicted = new Set();
 
   for (const col of config.collections) {
@@ -972,13 +992,14 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
         }
       }
       if (config.mirror && saveSnapshot(store, config, col, key, item, floor, 'live')) result.mirrored++;
-      if (retained.has(col.id) || !isAbsent(col, item)) { delete tracking[key]; continue; }
+      if (protectedKey(col,key) || retained.has(col.id) || !isAbsent(col, item)) { delete tracking[key]; continue; }
       if (!(key in tracking)) tracking[key] = floor;
       // 一轮 = 用户一层 + 回复一层，所以按「用户发出时」清的时候，缓冲几轮要乘 2
       if (config.sweep === 'user' ? (!isUser || floor - tracking[key] < col.keepRounds * 2) : (floor - tracking[key] < col.keepRounds)) continue;
       // 共有物品的另一个主人还在不在场：在变量里、没在这一轮移出、也没标离场的算在；
       // 变量里没有、仓库里有存档的（早先已经存档移出）算不在；两边都找不到的（如「主角」这类写法）按在场算，宁可不移出
       const stillHere = o => {
+        if (o === config.player?.key) return true;
         let found = false;
         for (const c of config.collections) {
           const items = getPath(after, c.path);
@@ -994,7 +1015,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
         return isObj(items) ? Object.entries(items) : [];
       }, key, stillHere)];
       for (const g of group) {
-        if (retained.has(g.col.id)) continue;
+        if (protectedKey(g.col,g.key) || retained.has(g.col.id)) continue;
         const id = `${g.col.id}\u0000${g.key}`;
         if (evicted.has(id) || isStub(store, g.col, g.key)) continue;
         evicted.add(id);
@@ -1012,7 +1033,7 @@ export function onUpdateEnded({ store, config, before, after, floor, isUser = fa
     }
     // 只留最新几个：按键在变量里的先后（先建的在前），把超出的存档后移出
     if (col.keepLatest > 0) {
-      const alive = Object.keys(aItems).filter(k => !evicted.has(`${col.id}\u0000${k}`) && !isStub(store, col, k));
+      const alive = Object.keys(aItems).filter(k => !protectedKey(col,k) && !evicted.has(`${col.id}\u0000${k}`) && !isStub(store, col, k));
       for (const key of alive.slice(0, Math.max(0, alive.length - col.keepLatest))) {
         evicted.add(`${col.id}\u0000${key}`);
         saveSnapshot(store, config, col, key, aItems[key], floor, 'overflow');

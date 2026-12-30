@@ -5,7 +5,9 @@ import { fieldGuard } from '../core/full-check.mjs';
 import { assignUids, checkReferences, commandTarget } from '../core/uid.mjs';
 import { prepareUpdate, UPDATE_CONTRACT } from '../core/update.mjs';
 import { createRuntime } from '../shell/runtime.mjs';
-import { parseKitEntries } from '../core/kitentry.mjs';
+import { readFileSync } from 'node:fs';
+import { readStore, STORE_KEY } from '../shell/host.mjs';
+import { kitEntriesOf, parseKitEntries } from '../core/kitentry.mjs';
 
 const insert = (parent, key, value) => ({ type:'insert', args:[parent,JSON.stringify(key),JSON.stringify(value)] });
 const set = (path, value) => ({ type:'set', args:[path,JSON.stringify(value)] });
@@ -192,11 +194,12 @@ function runtimeFixture({atomic=false,notifyThrows=false}={}) {
     characters:[{avatar:'插件合成测试.png',data:{extensions:{mvk_archive:{fieldVersion:1},mvu_archive_policy:{atomicPreflight:atomic}}}}],
     characterId:0,getCurrentChatId:()=>c.chatId,chatId:'合成测试'};
   let writes=0;
-  const rt=createRuntime({context:()=>c,getConfig:()=>config,getStat:()=>stat,readStore:()=>structuredClone(saved),
+  const events=[];
+  const host={context:()=>c,getConfig:()=>config,getStat:()=>stat,readStore:()=>structuredClone(saved),
     getFloor:()=>1,findFloorByText:()=>1,getMessages:()=>[],setPrompt(){},log(){},reviewFailed(){},
     setTimer:()=>0,clearTimer(){},writeStore(){writes++;},
-    updateDiagnostics(){if(notifyThrows)throw Error('通知回调故障');}});
-  return {rt,c,stat,commands,writes:()=>writes};
+    updateDiagnostics(d){events.push(d);if(notifyThrows)throw Error('通知回调故障');}};
+  return {rt:createRuntime(host),host,events,c,stat,commands,writes:()=>writes};
 }
 
 test('变量尚未加载时公共预检返回未就绪，不以空变量发号', () => {
@@ -237,4 +240,114 @@ test('整批预检拒绝后不进入归档，旧变量和编号计数器保持�
   assert.deepEqual(vars,before);
   assert.equal(h.rt.onUpdateEnded(vars,before).rejected,true);
   assert.equal(h.writes(),0);
+});
+
+test('能力列表与清单同步，创作者示例识别旧版、未加载和现有接口',()=>{
+  const api=runtimeFixture().rt.readApi(), info=api.capabilities();
+  const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
+  assert.equal(info.pluginVersion,JSON.parse(read('manifest.json')).version);
+  assert.deepEqual(info.capabilities,JSON.parse(read('capability-contract.json')).plugin.capabilities);
+  assert.ok(info.capabilities.includes('playerObject') && info.capabilities.includes('views'));
+  const example=read('文档/接口列表.md').split('```js')[1].split('for (const path')[0];
+  const check=new Function(example+'return checkNumbering;')();
+  assert.match(check(null,'地点'),/启用/);
+  for (const old of [{},{capabilities:()=>({version:1,capabilities:['preflightUpdate']})}])
+    assert.match(check(old,'世界'),/更新.*刷新/);
+  assert.equal(check(api,'地点'),'');
+  assert.match(check(api,'世界'),/未登记/);
+});
+
+test('绑定书缺少适配时读内嵌，已有标记即使解析失败也不拼接或绕开',async()=>{
+  const card={data:{extensions:{world:'主书'},character_book:{entries:[
+    {name:'[mvu_kit]',enabled:false,content:'{"地点":{"编号前缀":"loc"}}'}]}}};
+  const load=entries=>kitEntriesOf(card,async()=>({entries}));
+  for(const entries of [{},{0:{comment:'其他'}},{1:{comment:'[mvu_plot][mvu_kit]'}}]){
+    const result=await load(entries);
+    assert.equal(result.fallback,'world-kit-missing');
+    assert.equal(result.source,'card');
+    assert.equal(parseKitEntries({...result,parse:JSON.parse}).config.collections[0].uidPrefix,'loc');
+  }
+  const source=await load({0:{comment:'［mvu_kit］',disable:true,content:'{' }});
+  assert.equal(source.source,'world');
+  assert.equal(source.entries.length,1);
+  assert.equal(parseKitEntries({...source,parse:JSON.parse}).config,null);
+  assert.equal((await kitEntriesOf(card,async()=>{throw Error('网络中断');})).fallback,'world-read-failed');
+  card.data.character_book.entries=[];
+  assert.equal((await load({})).source,'world');
+});
+
+test('地点和世界各自能发号，同轮共用临时键要拒收，预检不占号',()=>{
+  const h=runtimeFixture(),api=h.rt.readApi();
+  const cfg=normalizeConfig({collections:[...['地点','世界'].map((id,i)=>({id,path:id,nameField:'名称',uidPrefix:['loc','world'][i]})),{id:'文字',path:'文字'}]}).config;
+  h.host.getConfig=()=>cfg;
+  const before=structuredClone(h.stat);
+  assert.equal(api.updateReadiness({path:'文字'}).code,'prefix-missing');
+  assert.equal(api.updateReadiness({path:'错误'}).code,'collection-missing');
+  const commands=['世界','地点'].map(name=>insert(name,'新#1',{名称:name}));
+  for(const cmd of commands){
+    assert.deepEqual(api.updateReadiness({path:cmd.args[0]}),{status:'ready'});
+    assert.equal(api.preflightUpdate({commands:[cmd]}).diagnostics.assigned[0].valid,true);
+  }
+  assert.equal(api.preflightUpdate({commands}).diagnostics.conflicts.length,1);
+  commands[1].args[1]='"新#2"';
+  const d=api.preflightUpdate({commands}).diagnostics;
+  assert.deepEqual(d.assigned.map(x=>x.uid).sort(),['loc00001','world00001']);
+  assert.deepEqual(h.stat,before);assert.equal(h.writes(),0);assert.equal(h.events.length,0);
+});
+
+test('异常存档、未知版本及未加载分别给出诊断，不覆盖存档或泄露异常内容',()=>{
+  for (const raw of [null,'损坏',{version:77,objects:{}},'抛出']){
+    const h=runtimeFixture(),api=h.rt.readApi(),vars={stat_data:structuredClone(h.stat)};
+    const commands=structuredClone(h.commands);
+    h.host.readSnapshotStore=()=>{
+      if(raw==='抛出')throw Error('内部内容');
+      return raw===null ? null : readStore({variables:{[STORE_KEY]:raw}},{strict:true});
+    };
+    const code=raw===null?'store-not-ready':'store-read-failed';
+    assert.equal(api.updateReadiness().code,code);
+    assert.equal(api.preflightUpdate({commands}).code,code);
+    h.rt.onCommandParsed(vars,commands,'测试');
+    h.rt.onUpdateEnded(vars,structuredClone(vars));
+    const d=api.inspectUpdate();
+    assert.equal(d.code,code);assert.equal(d.stage,'read');assert.equal(d.skipped,true);
+    assert.doesNotMatch(JSON.stringify(h.events),/内部内容/);
+    assert.deepEqual(commands,h.commands);assert.deepEqual(vars.stat_data,h.stat);
+    assert.equal(h.writes(),0);
+    delete h.host.readSnapshotStore;
+    h.rt.onCommandParsed(vars,commands,'测试');
+    assert.equal(api.inspectUpdate().status,'partial');
+  }
+});
+
+test('楼层原件、旧楼、卡端确认模式和变量缺失均能收到跳过原因，切换候选后失效',()=>{
+  for(const code of ['live-variables','old-floor','confirmed-only','variables-not-ready','config-missing']){
+    const h=runtimeFixture(),api=h.rt.readApi(),floor=code==='old-floor'?0:1;
+    let vars={stat_data:structuredClone(h.stat)};
+    if(code==='live-variables')vars=h.c.chat[1].variables[0];
+    if(code==='old-floor')h.host.findFloorByText=()=>0;
+    if(code==='confirmed-only')h.c.characters[0].data.extensions.mvu_archive_policy.confirmed=true;
+    if(code==='variables-not-ready')vars={};
+    if(code==='config-missing')h.host.getConfig=()=>null;
+    const commands=structuredClone(h.commands);
+    h.rt.onCommandParsed(vars,commands,'测试');
+    const d=api.inspectUpdate({chatId:'合成测试',floor,swipeId:0});
+    assert.equal(d.code,code);assert.ok(d.reason);assert.equal(d.skipped,true);
+    assert.deepEqual(h.events.at(-1),d);assert.deepEqual(commands,h.commands);
+    h.c.chat[floor].swipe_id=1;
+    assert.equal(api.inspectUpdate().status,'stale');
+    assert.equal(h.writes(),0);
+  }
+});
+
+test('无有效楼层仅通知，逐人模式不发普通诊断',()=>{
+  const h=runtimeFixture(),api=h.rt.readApi();
+  h.c.chatId='';
+  h.rt.onCommandParsed({stat_data:h.stat},h.commands,'测试');
+  assert.equal(h.events.at(-1).code,'floor-not-ready');
+  h.c.chatId='新聊天';
+  assert.equal(api.inspectUpdate().status,'empty');
+  h.c.characters[0].data.extensions.mvk_history={};
+  assert.equal(api.updateReadiness().status,'unavailable');
+  assert.equal(api.inspectUpdate().status,'unavailable');
+  assert.equal(api.preflightUpdate({commands:h.commands}).status,'unavailable');
 });

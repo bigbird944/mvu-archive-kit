@@ -281,6 +281,9 @@ export function resolveDupe({ store, config, stat, id, action, target, keep, dro
     return { ...res, ok: true };
   }
   if (action === 'later') { item.snoozed = true; return { ...res, ok: true }; }
+  const player = m => config.player && m?.collection === config.player.collection && m.key === config.player.key;
+  if ((action === 'delete' && player(target)) || (action === 'merge' && (player(keep) || player(drop))))
+    return { ...res, reason:'玩家档案不能删除或合并' };
   if (action === 'delete') {
     const o = inGroup(target) && get(target);
     if (!o) return { ...res, reason: '要删的对象不在这一组里' };

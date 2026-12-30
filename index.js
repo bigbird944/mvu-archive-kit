@@ -133,9 +133,14 @@ async function syncKit(found, stat) {
       return Array.isArray(names) && !names.includes(name) ? null : c.loadWorldInfo(name);
     });
     const r = parseKitEntries({ entries: src.entries, parse: yaml && typeof yaml.parse === 'function' ? t => yaml.parse(t) : null, variables: stat });
-    st = { source: src.source, world: src.world, found: r.found, names: r.names, errors: r.errors, warnings: r.warnings, hash: r.hash, record: null, cleared: false };
+    const fallback = src.fallback === 'world-kit-missing' ? '绑定世界书缺少 [mvu_kit] 条目'
+      : src.fallback === 'world-read-failed' ? '读取绑定世界书时出错'
+      : src.fallback === 'world-unavailable' ? '未找到绑定世界书' : '';
+    if (fallback && r.found) r.warnings.unshift(fallback + '，本次读取卡内世界书。请核对两份配置。');
+    if (!r.found && src.fallback === 'world-read-failed') r.errors.push('读取绑定世界书时出错，请检查世界书能否打开后刷新。');
+    st = { fallback:src.fallback, source: src.source, world: src.world, found: r.found, names: r.names, errors: r.errors, warnings: r.warnings, hash: r.hash, record: null, cleared: false };
     const all = profiles();
-    if (!r.found) st.cleared = settings.clearAuthorEntry(all, found.id);
+    if (!r.found && !r.errors.length) st.cleared = settings.clearAuthorEntry(all, found.id);
     else if (r.config) {
       st.record = settings.recordAuthorEntry(all, found.id, found.card, { config: r.config, hash: r.hash, world: src.world, source: src.source, names: r.names, now: new Date().toISOString() });
       if (st.record.errors.length) st.errors = st.record.errors.map(m => `换成新的作者参数时检查没通过：${m}`);
@@ -155,7 +160,7 @@ async function syncKit(found, stat) {
 /** 当前聊天这张卡的条目有变化时弹一次提示（控制台里看别的卡时不弹） */
 function noteKit(st, cardId) {
   if (!st || !cardId) return;
-  const key = st.hash || (st.cleared ? 'cleared' : '');
+  const key = st.errors[0] || st.hash || (st.cleared ? 'cleared' : '');
   if (!key || kitNoted.get(cardId) === key) return;
   if (st.errors.length) { kitNoted.set(cardId, key); toast('warning', `这张卡世界书里的 [mvu_kit] 条目没读成（${st.errors[0]}${st.errors.length > 1 ? ` 等 ${st.errors.length} 处` : ''}）。${st.saved ? '先用上次读到的作者参数。' : ''}详情见控制台「卡设置」。`); return; }
   if (st.cleared) { kitNoted.set(cardId, key); toast('info', '这张卡世界书里的 [mvu_kit] 条目没有了，本地记的作者参数已去掉；你存过的设置不变。'); return; }
@@ -168,8 +173,9 @@ function noteKit(st, cardId) {
 /** 控制台「卡设置」里那一行：作者参数从哪来、有没有错 */
 function kitLine(cardId) {
   const st = kitStatus.get(cardId);
-  if (!st || !st.found) return '';
-  const where = st.source === 'world' ? `世界书「${st.world}」` : st.source === 'card' ? '卡里自带的世界书（这本世界书没导入）' : '世界书';
+  if (!st) return '';
+  if (!st.found) return st.errors[0] || (st.world ? '绑定世界书和卡内均未找到 [mvu_kit] 条目。需要自动编号时请检查绑定或本地适配配置。' : '');
+  const where = st.source === 'world' ? `世界书「${st.world}」` : st.source === 'card' ? '卡里自带的世界书' : '世界书';
   const lines = [`卡作者参数：读自${where}的 ${st.found} 条 [mvu_kit] 条目（${st.names.join('、')}）。${st.errors.length ? `没读成，${st.saved ? '先用上次读到的' : '没有用'}：` : ''}`];
   for (const m of [...st.errors, ...st.warnings]) lines.push(`· ${m}`);
   return lines.join('\n');
@@ -254,7 +260,8 @@ function archiveConfig() {
   if (!ch || !ch.avatar || !ch.data) return null;
   if (cfgCache && cfgCache.id === ch.avatar) return cfgCache.config;
   const profile = settings.resolveProfile(profiles(), ch.avatar, { data: ch.data }).profile;
-  const config = settings.resolveArchive(profile).enabled ? settings.effectiveConfig(profile) : null;
+  const archive = settings.resolveArchive(profile);
+  const config = archive.enabled ? settings.effectiveConfig(profile) : null;
   const keep = policy(c).retainOnAbsence;
   const links = policy(c).summaryLinks;
   if (config && Object.hasOwn(policy(c), 'retrieval')) config.retrieval = structuredClone(policy(c).retrieval);
@@ -264,8 +271,28 @@ function archiveConfig() {
     config.summaryLinks = { collection: links.collection, fields: [...links.fields] };
   if (config && Array.isArray(keep)) config.retainOnAbsence = config.collections
     .filter(col => !col.inbox && keep.includes(col.id)).map(col => col.id);
-  cfgCache = { id: ch.avatar, config };
+  cfgCache = { id: ch.avatar, config, archive };
   return config;
+}
+// 只报告当前聊天的检查结论，不把整份条目、变量或存档交给调用者。
+function configIssue() {
+  const c = ctx(), ch = c.characters?.[c.characterId];
+  if (c.groupId) return {code:'group-chat', reason:'群聊不运行普通自动存档，请切换到单人聊天。'};
+  if (!ch?.avatar || !ch.data) return {code:'card-not-ready', reason:'角色卡尚未加载，请先打开这张卡的聊天。'};
+  const st = kitStatus.get(ch.avatar);
+  const archive = cfgCache?.id === ch.avatar && cfgCache.archive;
+  if (archive?.source === 'user' && !archive.enabled)
+    return {code:'archive-disabled', reason:'这张卡的自动存档已关闭，请在资料库控制台「这张卡 → 卡设置」打开自动存档。'};
+  if (st?.errors.length) return {code:'config-invalid', reason:'适配配置读取失败，请在「卡设置」核对 [mvu_kit] 报错和插件版本。'};
+  if (!st) return {code:'config-loading', reason:'尚未读完这张卡的适配配置，请稍后在「卡设置」确认。'};
+  if (!st.found && st.world) return {code:'kit-missing', reason:'绑定世界书和卡内均未找到 [mvu_kit]，请检查绑定的主世界书和条目名称。'};
+  return {code:'config-missing', reason:'没有可用的对象集合，请检查 [mvu_kit] 或本地适配配置中的集合路径。'};
+}
+function configWarning() {
+  const c = ctx(), st = kitStatus.get(c.characters?.[c.characterId]?.avatar);
+  if (st?.errors.length) return '新适配配置读取失败，正在沿用已有设置。请在「卡设置」核对错误和插件版本。';
+  if (st?.fallback && st.found) return st.warnings[0];
+  if (st?.world && !st.found) return '绑定世界书和卡内均未找到 [mvu_kit]，当前使用已有适配配置，请核对来源。';
 }
 // ───────── 5d：模型接口（shell/model.mjs）。设置存在扩展设置的 model 里（不含密钥），密钥只在 localStorage ─────────
 const modelCaller = createModelCaller({
@@ -405,7 +432,7 @@ const runtime = createRuntime({
         swipeId: c.chat[floor]?.swipe_id ?? 0 },
     }));
   },
-  getConfig: archiveConfig,
+  getConfig: archiveConfig, configIssue, configWarning,
   checkingCurrentFloor: () => !disposed && repairUpTo < 0 && !!chatIdNow(),
   readStore: () => {
     const meta = ctx().chatMetadata;
@@ -494,6 +521,7 @@ function describeArchiveStatus() {
     : ` 本轮检索命中 ${query.matched} 个，放入 ${query.shown} 个，插件提示共 ${query.chars} 字符。` +
       (query.omitted.clipped.length ? ` 部分字段省略于 ${query.omitted.clipped.join('、')}。` : '') +
       (query.skipped.length ? ` 预算不足，已省略${query.skipped.join('、')}。` : '');
+  if (s.updateDiagnostics?.skipped) return s.updateDiagnostics.reason;
   if (s.error) return `最近一次出错：${s.error} ${s.commit || ""}`;
   if (scopedChat()) return '本卡按人物读取，仅收录卡端确认的资料。';
   if (s.commit && (s.floor < 0 || s.commitState !== 'local')) return s.commit;
@@ -2755,7 +2783,7 @@ function start() {
     scheduleVectorSync(1500); clearTimeout(repairTimer); repairer.reset();
   });
   on(MVU_COMMAND_PARSED, (variables, commands, text) => {
-    if (quietParse || (!scopedChat() && policy(ctx()).confirmed===true)) return;
+    if (quietParse) return;
     runtime.onCommandParsed(variables, commands, text);
   });
   on(MVU_UPDATE_ENDED, (variables, before) => {
