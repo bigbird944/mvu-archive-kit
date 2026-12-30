@@ -23,16 +23,31 @@ export const MVU_UPDATE_ENDED = 'mag_variable_update_ended';
 /** MVU 解析完更新指令、还没执行时发出的事件名（Mvu.events.COMMAND_PARSED） */
 export const MVU_COMMAND_PARSED = 'mag_command_parsed';
 
-/**
- * 取此刻的 MVU 变量：从最后一层往前找，第一个带 stat_data 的楼层就是。
- * @returns {{ floor: number, data: object } | null}  data 是副本，改它不影响聊天记录
- */
-export function latestStatData(chat) {
+// 补漏和当前镜像只读同一份完整快照。空根是占位，非空根里的空集合则必须保留。
+// 写回、比对补记和补写仍按原来的楼层取值，不能跟着只读查询退到上一层。
+export const latestStatData = chat => latestStat(chat, false);
+export const latestStoredStatData = chat => latestStat(chat, true);
+
+function latestStat(chat, stored) {
   if (!Array.isArray(chat)) return null;
   for (let i = chat.length - 1; i >= 0; i--) {
     const m = chat[i];
-    const vars = isObj(m) && Array.isArray(m.variables) ? m.variables[m.swipe_id ?? 0] : null;
-    if (isObj(vars) && isObj(vars.stat_data)) return { floor: i, data: clone(vars.stat_data) };
+    if (!isObj(m) || (!stored && m.is_system)) continue;
+    const slot = m.swipe_id ?? 0;
+    if (!stored && (!Number.isSafeInteger(slot) || slot < 0 ||
+        (m.swipe_id == null && (m.variables?.length > 1 || m.swipes?.length > 1)))) return null;
+    if (!stored && Array.isArray(m.swipes) && slot >= m.swipes.length) {
+      // 生成新候选时可能先指向末尾空槽。此时只能读取前文，不能重用残留变量。
+      if (i === chat.length-1 && slot === m.swipes.length && !m.is_user) continue;
+      return null;
+    }
+    const vars = Array.isArray(m.variables) ? m.variables[slot] : null;
+    if (!isObj(vars) || !Object.hasOwn(vars,'stat_data')) continue;
+    if (!isObj(vars.stat_data)) {
+      if (!stored) return null;
+      continue;
+    }
+    if (stored || Object.keys(vars.stat_data).length) return { floor: i, data: clone(vars.stat_data) };
   }
   return null;
 }

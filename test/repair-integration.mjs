@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { createRepairer } from '../shell/repair.mjs';
 import { createRuntime } from '../shell/runtime.mjs';
 import { floorTarget } from '../shell/confirmed.mjs';
-import { latestStatData } from '../shell/host.mjs';
+import { latestStoredStatData } from '../shell/host.mjs';
 import { same } from '../core/history.mjs';
 import * as core from '../core/core.mjs';
 
@@ -36,8 +36,8 @@ function loadApplyVariables(ctx, runtime, disposed = false) {
   const end = source.indexOf('  async writeMessage(id, text) {');
   assert.ok(start >= 0 && end > start, 'index.js 里应保留 applyVariables 方法');
   const method = source.slice(start, end);
-  return Function('ctx', 'runtime', 'floorTarget', 'latestStatData', 'same', 'disposed', `return ({${method}}).applyVariables`)(
-    ctx, runtime, floorTarget, latestStatData, same, disposed,
+  return Function('ctx', 'runtime', 'floorTarget', 'latestStoredStatData', 'same', 'disposed', `return ({${method}}).applyVariables`)(
+    ctx, runtime, floorTarget, latestStoredStatData, same, disposed,
   );
 }
 

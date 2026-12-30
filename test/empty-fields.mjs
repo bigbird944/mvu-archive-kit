@@ -9,7 +9,7 @@ import { createRuntime } from '../shell/runtime.mjs';
 import { parseKitEntries } from '../core/kitentry.mjs';
 import { prepareUpdate } from '../core/update.mjs';
 import { mirrorText } from '../core/mirror.mjs';
-import { latestStatData } from '../shell/host.mjs';
+import { latestStatData, latestStoredStatData, statAt } from '../shell/host.mjs';
 
 const read = file => readFileSync(new URL('../文档/读写分离/'+file,import.meta.url),'utf8').replaceAll('\r\n','\n');
 const js = read('酒馆助手/空字段补漏.js');
@@ -306,4 +306,117 @@ test('多条消息同次只读取一次，特殊编号不能展开宏、模板�
   assert.doesNotMatch(block,/&/);
   assert.equal(JSON.parse(block).缺项[0][1],uid);
   assert.equal(d.prompt[0].content,d.prompt[1].content);
+});
+
+// 不借用示例卡的字段，模拟当前回复还没有完成变量更新的请求。
+function pending() {
+  const {config}=normalizeConfig({collections:[{id:'箱',path:'仓.箱',nameField:'名称',
+    fieldRules:{私密:{readable:false},系统:{writable:false}}}],
+    views:{库存:{集合:'箱',范围:'全部',字段:{名:'名称',隐:'私密'}}}});
+  const store=createStore();
+  const row=(uid)=>({stat_data:{仓:{箱:{[uid]:{名称:uid,私密:'隐藏',物件:[],位置:' '}}}}});
+  const chat=[{swipe_id:1,variables:[row('候选甲'),row('候选乙')]},{is_user:true,variables:[{stat_data:{}}]}];
+  const options={fields:{'仓.箱':['大小','物件','位置','私密','系统']},allowEmpty:{'仓.箱':{物件:['emptyArray']}}};
+  const host={getConfig:()=>config,readSnapshotStore:()=>store,getMessages:()=>[],
+    getStat:()=>latestStoredStatData(chat)?.data,getReadStat:()=>latestStatData(chat),
+    getChatSigs:()=>chat.map((_,i)=>String(i))};
+  const rt=createRuntime(host);
+  const api=rt.readApi();
+  return {chat,store,config,host,rt,check:()=>api.checkEmptyFields(options)};
+}
+
+test('用户楼和助手楼的空根、系统楼及空候选不能遮住前文，也不借用同楼其他候选',()=>{
+  const {chat,store,rt,check}=pending();
+  for(const last of [chat[1],{swipe_id:1,variables:[chat[0].variables[0],{stat_data:{}}]},
+    {is_system:true,variables:[chat[0].variables[0]]},{swipe_id:1,variables:[chat[0].variables[0]]}]){
+    chat[1]=last;
+    const before=structuredClone({chat,store});
+    assert.equal(latestStatData(chat).floor,0);
+    assert.deepEqual(check().objects,[{path:'仓.箱',uid:'候选乙',missing:['大小'],empty:['位置']}]);
+    assert.deepEqual(rt.mirror(),{库存:{候选乙:{名:'候选乙'}}});
+    assert.deepEqual({chat,store},before);
+  }
+  chat[1]={swipe_id:1,swipes:['旧'],variables:[{},chat[0].variables[0]]};
+  assert.equal(check().objects[0].uid,'候选乙');
+  for (const swipe_id of [-1,'0',undefined]) {
+    chat[1]={swipe_id,variables:chat[0].variables};
+    assert.equal(check().status,'unavailable');
+  }
+  chat.pop();
+  chat[0].swipe_id=0;
+  assert.equal(check().objects[0].uid,'候选甲');
+  chat[0].swipe_id=2;
+  assert.equal(check().status,'unavailable');
+  assert.equal(rt.mirror(),null);
+});
+
+test('只读跳过空根，原楼原值、明确空集合和新快照均不向前拼接',()=>{
+  const {chat,rt,check}=pending();
+  assert.deepEqual(statAt(chat,1),{});
+  assert.deepEqual(latestStoredStatData(chat),{floor:1,data:{}});
+  const slot=chat[1].variables[0];
+  slot.stat_data={仓:{箱:{}}};
+  assert.deepEqual(check(),{status:'ok',blocked:false,totalObjects:0,missingCount:0,objects:[],warnings:[]});
+  assert.deepEqual(rt.mirror(),{库存:{}});
+  for(const data of [{其他:{}},{仓:{}},{仓:{箱:[]}}]){
+    slot.stat_data=data;
+    assert.ok(check().warnings.length);
+    assert.deepEqual(check().objects,[]);
+  }
+  chat.shift();
+  for(const data of [{},null,[],undefined]){
+    slot.stat_data=data;
+    assert.deepEqual(check(),{status:'unavailable',blocked:false});
+    assert.equal(rt.mirror(),null);
+  }
+});
+
+test('旧层补写、存档分支错位、仅有已归档的后续楼层、读取尚未就绪时暂停两种当前查询',()=>{
+  const {chat,store,host,rt,check}=pending();
+  const paused=()=>{assert.equal(check().status,'unavailable');assert.equal(rt.mirror(),null);};
+  rt.beginReplay(0);paused();rt.endReplay();
+  host.checkingCurrentFloor=()=>false;paused();delete host.checkingCurrentFloor;
+  store.floorSigs={0:'其他回复'};paused();
+  store.floorSigs={1:'1'};paused();
+  store.floorSigs={};
+  recordObject(store,host.getConfig(),'箱','未来',{名称:'未来'},1,'absent');paused();
+  delete store.objects.箱.未来;
+  store.floorSigs={0:'0'};assert.equal(check().totalObjects,1);
+  delete host.getChatSigs;paused();
+  store.floorSigs={};host.getReadStat=()=>null;paused();
+  delete host.readSnapshotStore;host.readStore=()=>assert.fail('不能对齐重写仓库');paused();
+});
+
+test('当前镜像和补漏都遵循检索范围，删除前旧档不回填，合法离场档仍可查',()=>{
+  const {chat,store,config,rt,check}=pending();
+  config.retrieval={ids:['候选甲']};
+  assert.deepEqual(check().objects,[]);
+  assert.ok(check().warnings.length);
+  assert.deepEqual(rt.mirror().库存,{});
+  config.retrieval={select:['名称','大小']};
+  assert.deepEqual(check().objects,[{path:'仓.箱',uid:'候选乙',missing:['大小'],empty:[]}]);
+  config.retrieval={tier:'brief'};
+  assert.equal(check().status,'unavailable');
+  delete config.retrieval;
+  for(const reason of ['removed','renamed','live','absent'])
+    recordObject(store,config,'箱',reason,{名称:reason},0,reason);
+  chat[1].variables[0].stat_data={仓:{箱:{}}};
+  assert.deepEqual(check().objects.map(o=>o.uid),['absent']);
+  assert.deepEqual(Object.keys(rt.mirror().库存),['absent']);
+  assert.deepEqual(Object.keys(rt.mirror(0).库存),['live','absent']);
+});
+
+test('生成前的比对补记跳过空根，但明确清空集合仍记录删除',()=>{
+  const {chat,store,host,rt,config}=pending();
+  recordObject(store,config,'箱','候选乙',{名称:'乙'},0,'live');
+  let writes=0;
+  Object.assign(host,{getLatestStat:()=>latestStoredStatData(chat),readStore:()=>store,
+    writeStore:()=>writes++,log(){},readCardDex:()=>({}),writeCardDex(){}});
+  const before=structuredClone(store);
+  assert.equal(rt.syncManual(),null);
+  assert.equal(writes,0);
+  assert.deepEqual(store,before);
+  chat[1].variables[0].stat_data={仓:{箱:{}}};
+  assert.equal(rt.syncManual().changed[0].reason,'removed');
+  assert.equal(writes,1);
 });

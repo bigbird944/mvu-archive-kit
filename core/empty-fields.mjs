@@ -1,5 +1,5 @@
 // 只读检查。用实际快照判断空缺，不从镜像的展示值反推，也不参与发号或写回。
-import { getPath, hiddenList, latestOf, splitPath } from './core.mjs';
+import { currentArchive, getPath, hiddenList, splitPath } from './core.mjs';
 import { fieldRuleAt } from './field-rules.mjs';
 import { allObjects, publicPage, readContext, superseded } from './read.mjs';
 import { lookup } from './projection.mjs';
@@ -40,6 +40,7 @@ export function inspectEmptyFields({config, store, variables}, {fields = {}, all
   for (const [path,list] of Object.entries(fields)) {
     if (!valid(path) || !Array.isArray(list) || !list.every(valid)) return invalid;
     if (!paths.has(path)) warnings.add(path + ' 未配置或为投递口');
+    else if (list.length && !record(getPath(variables,path))) warnings.add(path + ' 写入区缺失或格式不符，无法完整检查');
   }
   const exceptions = new Map();
   for (const [path,rules] of Object.entries(allowEmpty)) {
@@ -59,6 +60,8 @@ export function inspectEmptyFields({config, store, variables}, {fields = {}, all
   let rows = allObjects(ctx);
   if (filter) {
     if (filter.tier !== 'full') return {status:'unavailable', blocked:false};
+    if (filter.ids || filter.collections || filter.select || Object.keys(filter.where).length)
+      warnings.add('仅检查检索条件允许的对象和字段');
     // 用筛选结果限定可检查的编号。不要把出于篇幅省略的字段当成缺键。
     const page = publicPage(ctx,rows.filter(row => !superseded(ctx,row)),filter);
     const ids = new Set(page.items.map(item => JSON.stringify([item.collection,item.key])));
@@ -69,8 +72,8 @@ export function inspectEmptyFields({config, store, variables}, {fields = {}, all
     const {collection, key:uid, data} = row;
     const col = columns.get(collection);
     if (!col || uid.startsWith('$')) continue;
-    const snap = row.source === 'archive' ? latestOf(store.objects?.[collection]?.[uid]) : null;
-    if (row.source === 'archive' && (!snap || ['removed','renamed'].includes(snap.reason))) continue;
+    const snap = row.source === 'archive' ? currentArchive(store,collection,uid) : null;
+    if (row.source === 'archive' && !snap) continue;
     const {path} = col;
     if (!record(data)) { warnings.add(path + ' 有非对象记录'); continue; }
     // 只有作者明确列出的字段才进入提示，避免将动态字典键、私有数据当作字段名发送。

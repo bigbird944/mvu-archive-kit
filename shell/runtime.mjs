@@ -152,6 +152,7 @@ export function swapDexBlock(messages, text) {
  *   getFloorSig(floor): string 可选。某一层消息的标识（发送时间）；记下来，删了中间楼层时靠它认出删的是哪几层
  *   getChatSigs(): string[]    可选。现在每一层消息的标识（下标就是楼层号）；不提供就照旧按剩下的楼层数回退
  *   getStat(): object|null     此刻的变量（生成前扫描用）
+ *   getReadStat(): { floor, data }|null 可选。只供补漏和当前镜像使用。
  *   getLatestStat(): { floor, data }|null 可选。最新一层有变量的楼层和它的变量；比对补记（玩家手动改了变量，§9.28.7）用，不提供就不比
  *   readCardDex(): object      可选。这张卡通用的图鉴 { templates, named }（存在扩展设置里）；不提供就只有随聊天的图鉴
  *   writeCardDex(card): void   可选。把这张卡通用的图鉴存回去
@@ -733,17 +734,33 @@ export function createRuntime(host) {
   // 只有独立的纯逻辑调用不带聊天上下文，插件入口始终走核对。
   const gate = host.context ? commitGate(host, publish, report, setTimer, clearTimer) : null;
   // 预览、索引和镜像只能读取已核对的当前分支。不能为了预览而触发回退或写入。
-  function currentReadSource(requireViews=false, requireStat=false) {
+  function currentReadSource(mode='vector') {
     if (scoped() || gate?.active() || last.commitState==='unverified') return null;
     const config=host.getConfig();
-    if (!config || (requireViews && !config.views)) return null;
+    if (!config) return null;
+    if (mode!=='vector' && (!config.views || replay || !host.readSnapshotStore ||
+        host.checkingCurrentFloor?.() === false)) return null;
     const snapshot=host.readSnapshotStore ? host.readSnapshotStore() : getStore();
     if (!snapshot) return null;
     const sigs=host.getChatSigs?.();
-    if (sigs && Object.entries(snapshot.floorSigs || {}).some(([f,s])=>s && sigs[f]!==s)) return null;
-    const variables = host.getStat?.();
-    if (requireStat && !isObj(variables)) return null;
-    return {store:snapshot,config,variables:variables || {}};
+    const recorded = Object.entries(snapshot.floorSigs || {});
+    if ((mode!=='vector' || sigs) && recorded.some(([f,s])=>s && sigs?.[f]!==s)) return null;
+    const source = {store:snapshot,config};
+    if (mode==='history') return source;
+    if (mode==='vector') return {...source,variables:host.getStat?.() || {}};
+
+    // 当前镜像和补漏共用一次选楼规则。旧宿主若只提供变量，不猜测其所在楼层。
+    const latest = host.getReadStat ? host.getReadStat() : {data:host.getStat?.()};
+    if (!isObj(latest?.data) || !Object.keys(latest.data).length) return null;
+    if (host.getReadStat) {
+      const {floor} = latest;
+      if (!Number.isSafeInteger(floor) || floor<0 || recorded.some(([f,s])=>s && Number(f)>floor)) return null;
+      // 手动补记等旧档可能没有楼层标识，也不能把后来的档案拼到前一楼。
+      for (const col of config.collections) {
+        if (!col.inbox && Object.values(snapshot.objects?.[col.id] || {}).some(e=>core.latestOf(e)?.floor>floor)) return null;
+      }
+    }
+    return {...source,variables:latest.data};
   }
 
   // 逐人模式使用独立的确认账本。MVU 解析、手改、重演都不能隐式发布资料。
@@ -1285,7 +1302,7 @@ export function createRuntime(host) {
     vectorSource() { return guard('读取存档时出错', () => currentReadSource()); },
     mirror(floor) {
       return guard('生成只读镜像时出错', () => {
-        const source=currentReadSource(true);
+        const source=currentReadSource(floor === undefined ? 'current' : 'history');
         if (!source) return null;
         const text = floor === undefined ? core.buildScanText(host.getMessages(),source.config.recall.scanDepth) : '';
         return buildMirror({...source,text,semantic,floor});
@@ -1385,6 +1402,8 @@ export function createRuntime(host) {
         if (!config || processing || typeof host.getLatestStat !== 'function') return null;
         const now = host.getLatestStat();
         if (!now || !isObj(now.data) || !Number.isInteger(now.floor) || now.floor < 0) return null;
+        // 空根尚未就绪，不能在生成前把上一楼的在场对象全部补记成删除。
+        if (!Object.keys(now.data).length || host.context?.().chat?.[now.floor]?.is_system) return null;
         const s = gate ? core.repairStore(host.readStore()) : getStore();
         const r = core.syncManual({ store: s, config, stat: now.data, floor: now.floor });
         // 切候选会回退本楼备份。仅在原回复核对通过、快照已更新后重建。
@@ -1547,8 +1566,7 @@ export function createRuntime(host) {
         preflightUpdate: options => api.preflightUpdate(options),
         checkEmptyFields(options) {
           try {
-            const source = host.checkingCurrentFloor?.() === false || replay || !host.readSnapshotStore
-              ? null : currentReadSource(true, true);
+            const source = currentReadSource('current');
             return source ? inspectEmptyFields(source, options) : {status:'unavailable', blocked:false};
           } catch { return {status:'error', blocked:false}; }
         },

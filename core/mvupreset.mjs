@@ -1,7 +1,7 @@
 // MVU 记事四件套和预设组装接口。预设清单暂空，原生卡和 UP 附加另走独立入口。
 import { parseKitEntries } from './kitentry.mjs';
 
-export const MVU_PRESET_VERSION = '0.9.7';
+export const MVU_PRESET_VERSION = '0.9.8';
 
 // MVU 本体与结构适配器，版本固定到某次提交（避免上游更新后行为突然改变）
 export const PINNED = Object.freeze({

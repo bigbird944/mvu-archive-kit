@@ -8,7 +8,7 @@ export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 import { checkViews } from './projection.mjs';
 
-export const CORE_VERSION = '0.9.7';
+export const CORE_VERSION = '0.9.8';
 export const PLAYER_ID = 'char00000';
 
 // 新卡显式指定集合成员，未声明的卡继续识别独立主角。绝不按零号自动认领。
@@ -1111,6 +1111,15 @@ export function applyMerges(variables, merge) {
 
 /** 存档里「还在变量里」的那几种原因：最新节点是这几种的对象，按理此刻应该在变量里 */
 const LIVE_REASONS = new Set(['live', 'manual', 'correct', 'dupe', 'repair']);
+
+// 仅用于当前镜像和补漏中来源为 archive 的行。变量里已消失的在场快照不能当离场档复用。
+// 同名处理也能直接修改离场档，不能仅凭 dupe 判为在场。分页之后再排除，避免提前带出下一页。
+export function currentArchive(store, collection, key) {
+  const snap = latestOf(store.objects?.[collection]?.[key]);
+  if (!snap || ['removed','renamed'].includes(snap.reason)) return null;
+  if (LIVE_REASONS.has(snap.reason) && snap.reason !== 'dupe' && !isStub(store,{id:collection},key)) return null;
+  return snap;
+}
 
 /**
  * 比对补记（规格书 §9.28.7）：玩家手动改了变量（酒馆助手的变量管理器、别的脚本写变量都不发事件），插件在固定的时机拿

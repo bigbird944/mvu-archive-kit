@@ -36,7 +36,7 @@ import { mountViewer } from './ui/viewer.mjs';
 import { createConsoleDialog } from './ui/console.mjs';
 import { createFloatBall, normalizeBallPos } from './ui/ball.mjs';
 import { mountStatusPanel } from './ui/status.mjs';
-import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel, cardTitle, currentCardDrift } from './shell/host.mjs';
+import { EXTENSION_ID, STORE_KEY, MVU_UPDATE_ENDED, MVU_COMMAND_PARSED, latestStatData, latestStoredStatData, readStore, cardOf, activeKeysOf, describeInspection, presetLabel, cardTitle, currentCardDrift } from './shell/host.mjs';
 import { protectedChat } from './shell/knowledge.mjs';
 import { createRuntime } from './shell/runtime.mjs';
 import { createRepairer } from './shell/repair.mjs';
@@ -189,7 +189,7 @@ async function refreshState() {
   try { if (typeof c0.unshallowCharacter === 'function' && c0.characterId !== undefined) await c0.unshallowCharacter(c0.characterId); } catch (e) { console.debug(LOG, '补全角色数据失败', e); }
   const c = ctx(); // 等补全的时候可能换了卡：卡和聊天按等完以后的此刻再取一次，两边对得上（12-13 自检）
   const found = cardOf(c.characters, c.characterId);
-  const latest = latestStatData(c.chat);
+  const latest = latestStoredStatData(c.chat);
   state.cardId = found ? found.id : '';
   state.card = found ? found.card : null;
   state.stat = latest ? latest.data : null;
@@ -469,14 +469,15 @@ const runtime = createRuntime({
   // 每层消息的标识：发送时间（酒馆存的是精确到毫秒的时间）+ 是谁发的。删了中间楼层时靠它认出删的是哪几层
   getFloorSig: floor => messageSig(ctx().chat[floor]),
   getChatSigs: () => ctx().chat.map(messageSig),
-  getStat: () => { const l = latestStatData(ctx().chat); return l ? l.data : null; },
+  getReadStat: () => latestStatData(ctx().chat),
+  getStat: () => latestStoredStatData(ctx().chat)?.data ?? null,
   // 比对补记（§9.28.7）：最新一层有变量的楼层和它的变量
-  getLatestStat: () => latestStatData(ctx().chat),
+  getLatestStat: () => latestStoredStatData(ctx().chat),
   // 同名处理（第 22c 条）：改好的变量写进最新一层（不新建楼层、不跑 MVU 指令），写完存聊天、刷新页面
   async writeLatestStat(floor, stat) {
     const M = globalThis.Mvu;
     if (!M || typeof M.replaceMvuData !== 'function' || typeof M.getMvuData !== 'function') throw new Error('没有 MVU（或这一版 MVU 没有需要的接口）');
-    const latest = latestStatData(ctx().chat);
+    const latest = latestStoredStatData(ctx().chat);
     if (!latest || latest.floor !== floor) throw new Error('聊天变了（有了新楼层或删了楼层），请重新打开待处理');
     const target = floorTarget(ctx, floor);
     if (!target) throw Error('聊天未就绪');
@@ -585,7 +586,7 @@ const repairer = createRepairer({
     const chat = ctx().chat;
     const p = planReplay(chat.map((m, i) => ({ floor: i, has: !!statAt(chat, i) })), id);
     if (p.ok) p.prevStat = statAt(chat, p.from);
-    else { const prev = latestStatData(chat.slice(0, id)); if (prev) p.prevStat = prev.data; }
+    else { const prev = latestStoredStatData(chat.slice(0, id)); if (prev) p.prevStat = prev.data; }
     return p;
   },
   // 补中间楼层：让 MVU 在起点的变量上执行补好的第 N 层（插件按第 N 层换编号、读回，不存档），再把之后每一层的变化叠上去，写进最后一层
@@ -638,7 +639,7 @@ const repairer = createRepairer({
     const target = floorTarget(ctx);
     if (!target || target.floor !== id) return false;
     const initial = structuredClone(target.read());
-    const prev = latestStatData(ctx().chat.slice(0, id));
+    const prev = latestStoredStatData(ctx().chat.slice(0, id));
     if (!prev) return false;
     const old = M.getMvuData({ type: 'message', message_id: prev.floor });
     if (!old || typeof old !== 'object' || !old.stat_data) return false;
@@ -1047,7 +1048,7 @@ const dexHost = {
     const cfg = archiveConfig();
     if (!cfg) return { reason: '这张卡没开自动存档' };
     const col = cfg.collections.find(c => c.id === collection);
-    const latest = latestStatData(ctx().chat);
+    const latest = latestStoredStatData(ctx().chat);
     if (!col || !latest) return { reason: '这段聊天里还没有变量' };
     const items = getPathOf(latest.data, col.path);
     if (!items || typeof items !== 'object' || !(key in items)) return { reason: `它现在不在最新一层的变量里（第 ${latest.floor} 层），只能改图鉴里这条` };
@@ -1056,7 +1057,7 @@ const dexHost = {
   /** 在最新一层变量的副本上用 MVU 执行指令（不写回）。返回 { floor, chatLength, rootBefore, rootAfter, vars } */
   async previewLive(text) {
     const M = globalThis.Mvu;
-    const latest = latestStatData(ctx().chat);
+    const latest = latestStoredStatData(ctx().chat);
     if (!latest) throw new Error('这段聊天里还没有变量');
     const target = floorTarget(ctx, latest.floor), epoch = queryEpoch;
     const old = M.getMvuData({ type: 'message', message_id: latest.floor });
@@ -1072,7 +1073,7 @@ const dexHost = {
   /** 把预览过的结果写进那一层（不新建楼层），再记「校正写入」节点 */
   async commitLive(preview, targets) {
     const M = globalThis.Mvu;
-    const latest = latestStatData(ctx().chat);
+    const latest = latestStoredStatData(ctx().chat);
     if (!preview.valid() || latest?.floor !== preview.floor || !same(latest.data,preview.rootBefore)) throw new Error('预览之后聊天或变量变了，请重新预览');
     await M.replaceMvuData(preview.vars, { type: 'message', message_id: preview.floor });
     if (!preview.valid() || !same(statAt(ctx().chat,preview.floor),preview.rootAfter)) throw new Error('校正结果待核对，请检查原楼。');
@@ -2172,7 +2173,7 @@ function recoveryContext() {
   const c = ctx(), config = archiveConfig();
   if (!config || !c.chatMetadata || !c.getCurrentChatId?.()) throw Error('请先打开已配置资料库的单人聊天。');
   return {store:readStore(c.chatMetadata,{strict:true}), config, avatar:c.characters[c.characterId].avatar,
-    chat:c.chat, variables:latestStatData(c.chat)?.data || {}};
+    chat:c.chat, variables:latestStoredStatData(c.chat)?.data || {}};
 }
 
 async function previewRecovery(input) {
@@ -2586,14 +2587,14 @@ function phoneAppDef() {
             await refreshState();
             if (seq !== phoneSeq || !box.isConnected || playerMode()) return;
             pane.replaceChildren();
-            const current = latestStatData(ctx().chat)?.data;
+            const current = latestStoredStatData(ctx().chat)?.data;
             phoneDex = mountDexPage(pane, dexHost, isFullPhone(current) ? phoneDisplay(current) : null);
             if (target) phoneDex.open(target);
           } else {
             const opts = await viewerOpts();
             if (seq !== phoneSeq || !box.isConnected || playerMode()) return;
             pane.replaceChildren();
-            const current = latestStatData(ctx().chat)?.data;
+            const current = latestStoredStatData(ctx().chat)?.data;
             const display = isFullPhone(current) ? phoneDisplay(current) : null;
             phoneViewer = mountViewer(pane, { ...opts, display, tabs: ['archive'], showTabs: false, title: '资料库', onOutside: x => show('dex', x.id) });
             if (target) phoneViewer.open(target);
@@ -2621,7 +2622,7 @@ function registerPhoneApp() {
     const ext = c?.characters?.[c.characterId]?.data?.extensions;
     return ext?.mvk_archive?.upFull === true && !ext.tw_uniphone_suite && ext.sotoba_uniphone?.source !== 'card';
   };
-  const read = () => enabled() ? latestStatData(ctx().chat)?.data : null;
+  const read = () => enabled() ? latestStoredStatData(ctx().chat)?.data : null;
   for (const app of [phoneAppDef(), ...fullPhoneApps(read, EXTENSION_ID, enabled)]) registerPhoneDefinition(app);
   if (typeof globalThis.dispatchEvent === 'function') globalThis.dispatchEvent(new CustomEvent('tw-uniphone:discover'));
 }

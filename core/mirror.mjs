@@ -1,5 +1,5 @@
 // 按请求读取。不写聊天、不把镜像交回向量库。旧楼层只从该时点已归档的数据取值。
-import { getArchived, makeMatcher, shapeData, visibleNames } from './core.mjs';
+import { currentArchive, getArchived, makeMatcher, shapeData, visibleNames } from './core.mjs';
 import { readContext, allObjects, publicPage, superseded } from './read.mjs';
 import { retrievalOptions } from './retrieval.mjs';
 import { lookup, project } from './projection.mjs';
@@ -27,6 +27,7 @@ export function buildMirror({store,config,variables,text='',semantic,floor}) {
   if (opt===null) return null;
   let rows=historicalRead ? historical(ctx,floor) : allObjects(ctx).filter(o=>!superseded(ctx,o));
   if (opt) rows=publicPage(ctx,rows,opt).items;
+  if (!historicalRead) rows=rows.filter(r=>r.source!=='archive' || currentArchive(store,r.collection,r.key));
   const key=(col,id)=>JSON.stringify([col,id]);
   const names=new Map(rows.map(r=>[key(r.collection,r.key),r.name]));
   const ref=(col,id)=>names.get(key(col,id));

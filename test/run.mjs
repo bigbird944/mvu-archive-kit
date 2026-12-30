@@ -1993,13 +1993,26 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
           await reload();
           check('kit-missing');
           card.data.character_book.entries.push({name:'[mvu_kit]',enabled:false,
-            content:JSON.stringify({地点:{编号前缀:'loc',名称字段:'名称'},世界:{编号前缀:'world',名称字段:'名称'}})});
+            content:JSON.stringify({地点:{编号前缀:'loc',名称字段:'名称'},世界:{编号前缀:'world',名称字段:'名称'},
+              插件设置:{只读镜像:{视图:{地图:{集合:'地点',范围:'当前',字段:{名:'名称'}}}}}})});
           book.entries[1]={comment:'[mvu_kit]',disable:true,content:'{ bad'};
           await reload();
           check('config-invalid');
           delete book.entries[1];
           await reload();
           ok(api.updateReadiness(options).warning?.includes('绑定世界书缺少'),'缺条目时从内嵌读取并说明来源');
+          const original=context.chat;
+          context.chat=[{mes:'港口',send_date:1,swipe_id:1,variables:[
+            {stat_data:{地点:{旧港:{名称:'旧港'}}}},{stat_data:{地点:{新港:{名称:'新港'}}}}]},
+            {mes:'查看',is_user:true,send_date:2,variables:[{stat_data:{}}]}];
+          const inspect=()=>api.checkEmptyFields({fields:{地点:['方位']}});
+          const unchanged=JSON.stringify([context.chat,context.chatMetadata,context.metaSaved]);
+          eq(inspect().objects,[{path:'地点',uid:'新港',missing:['方位'],empty:[]}],'入口补漏跳过用户楼空根');
+          eq(api.mirror(),{地图:{新港:{名:'新港'}}},'入口镜像只取当前候选');
+          eq(JSON.stringify([context.chat,context.chatMetadata,context.metaSaved]),unchanged,'补漏和镜像没有写入');
+          context.chat=[{mes:'空开场',variables:[{stat_data:{}}]}];
+          eq([inspect().status,api.mirror()],['unavailable',null],'空聊天不复用上一份有效数据');
+          context.chat=original;
           for(const [path,uid] of [['地点','loc00001'],['世界','world00001']]){
             const batch=[{type:'insert',args:[path,'新#1','{"名称":"港口"}']}];
             emit(host.MVU_COMMAND_PARSED,structuredClone(vars),batch,'合成更新');
