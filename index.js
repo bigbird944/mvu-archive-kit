@@ -406,6 +406,7 @@ const runtime = createRuntime({
     }));
   },
   getConfig: archiveConfig,
+  checkingCurrentFloor: () => !disposed && repairUpTo < 0 && !!chatIdNow(),
   readStore: () => {
     const meta = ctx().chatMetadata;
     if (!meta) throw Error('聊天存档尚未就绪');

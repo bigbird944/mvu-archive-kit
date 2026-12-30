@@ -195,6 +195,12 @@ export function view(ctx, o, tier = 'full') {
   return v;
 }
 
+// 镜像和补漏必须对同一批公开行分页，包含档位等元数据的字符开销。
+export function publicPage(ctx, rows, options) {
+  const matched = rows.filter(row => options.matches(view(ctx,row))).map(row => view(ctx,row,options.tier));
+  return pageRows(matched,options);
+}
+
 /** 顺着归属往上，从最上面排到它自己（世界 → 洲际 → 疆域 → 城市）。每层只取第一个归属；绕回来或走满 CHAIN_MAX 层就停 */
 export function chainOf(ctx, o) {
   const out = [];
@@ -337,8 +343,7 @@ export function createReadApi(getContext, getSnapshotContext = getContext) {
           if (id === PLAYER_ID && c.vars.主角?.编号 === id) return [resolve(c,id)].filter(Boolean);
           return c.config.collections.filter(col => !col.inbox).map(col => resolve(c,id,col.id)).filter(Boolean);
         }) : allObjects(c);
-        const rows = candidates.filter(row => o.matches(view(c,row,'full'))).map(row => view(c,row,o.tier));
-        return pageRows(rows,o);
+        return publicPage(c,candidates,o);
       } catch { return {status:'error'}; }
     },
     /** 只查归档快照，不让实时变量或图鉴冒充存档。 */

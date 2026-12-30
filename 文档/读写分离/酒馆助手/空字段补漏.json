@@ -1,0 +1,13 @@
+{
+  "type": "script",
+  "enabled": false,
+  "name": "资料库 · 空字段补漏",
+  "id": "d2522143-3d91-4c61-a6e2-e1a6a8cb4351",
+  "content": "// 酒馆助手角色脚本。只替换本轮变量更新提示里的标记，无需按钮、定时器或额外模型。\n// 按本卡写入区修改下表。每个集合列全要检查的字段，嵌套字段可写成「住处.城市」。\n(() => {\n  const fields = {\n    人物: ['姓名', '身份', '擅长', '经历', '好感度', '在场'],\n    '记事.未了结': ['名称', '起因', '进度', '关键点', '关键对象', '活跃'],\n  };\n  // 缺键始终提示。可按字段允许 'emptyArray'、'emptyObject'、'null'、'blankString'。\n  // 持有物等易变化的字段默认保留提醒。只有四件套约定未了结无关联编号时填 []。\n  const allowEmpty = { '记事.未了结': { 关键对象: ['emptyArray'] } };\n\n  const marker = '写入区待核对项【MVK_补漏清单】';\n  const block = new RegExp('(<mvukit_missing_fields>\\\\s*)' + marker + '(\\\\s*</mvukit_missing_fields>)', 'g');\n  const unavailable = '未检查，请按正文和规则核对，继续提交其他有效更新。';\n  function render() {\n    try {\n      // 酒馆助手的角色脚本在独立窗口内运行，资料库读取口挂在酒馆主页面。\n      const api = window.parent.MvuArchive;\n      const report = api?.checkEmptyFields?.({fields, allowEmpty});\n      if (report?.status !== 'ok') return unavailable;\n      const rows = report.objects.map(({path,uid,missing,empty}) =>\n        [path,uid,missing,empty]);\n      // 版块标签由世界书提供。保留 JSON 原值，避免编号中的 & 被当作 XML 实体。\n      return api.mirrorText({已查对象数: report.totalObjects, 缺项: rows, 未检查项: report.warnings})\n        .replaceAll('&', '\\\\u0026');\n    } catch { return unavailable; }\n  }\n\n  function expand(data, dryRun) {\n    if (!data || dryRun || data.dryRun) return;\n    let result;\n    const replace = text => text.includes('[补漏]') && text.includes('已有资料核对')\n      ? text.replace(block, (_,open,close) => open + (result ??= render()) + close) : text;\n    try {\n      const messages = data.chat ?? data.prompt;\n      if (typeof data.prompt === 'string' && data.prompt.includes(marker)) data.prompt = replace(data.prompt);\n      if (!Array.isArray(messages)) return;\n      for (const message of messages) {\n        if (typeof message?.content === 'string' && message.content.includes(marker)) {\n          message.content = replace(message.content);\n        } else if (Array.isArray(message?.content)) {\n          for (const part of message.content) {\n            if (part?.type === 'text' && typeof part.text === 'string' && part.text.includes(marker))\n              part.text = replace(part.text);\n          }\n        }\n      }\n    } catch { console.warn('资料库补漏未展开，保留原更新流程。'); }\n  }\n\n  // eventOn 的监听随脚本卸载。不同请求路径可能经过多个事件，标记替换后不会重复追加。\n  for (const event of [tavern_events.CHAT_COMPLETION_PROMPT_READY,\n    tavern_events.GENERATE_AFTER_COMBINE_PROMPTS, tavern_events.GENERATE_AFTER_DATA]) {\n    if (event) eventOn(event, expand);\n  }\n})();\n",
+  "info": "按本卡的变量更新规则修改 fields 和 allowEmpty，搭配带有补漏标记的变量输出格式和提供 checkEmptyFields 的资料库使用。",
+  "button": {
+    "enabled": false,
+    "buttons": []
+  },
+  "data": {}
+}

@@ -8,7 +8,7 @@ export { latestOf, stateAt, timelineOf } from './history.mjs';
 import { normalizeRepair } from './repair.mjs';
 import { checkViews } from './projection.mjs';
 
-export const CORE_VERSION = '0.9.6';
+export const CORE_VERSION = '0.9.6.1';
 export const PLAYER_ID = 'char00000';
 
 // 只识别自带结构显式声明的主角。旧卡和自定义集合已有的零号不能被冒领。
@@ -1416,7 +1416,7 @@ export function briefFieldsOf(col, data, key) {
  * - `*.真属性`：各层叫这个名字的字段都删（最外层也算）；
  * - `装备.真属性`：照路径删，某一段写 `*` 表示这一层的每个键（`装备.*.真属性`）。
  */
-function hiddenList(col, key) {
+export function hiddenList(col, key) {
   const fields = new Set(col?.hiddenFields || []);
   for (const [field,rule] of Object.entries(col?.fieldRules || {}))
     if (rule.readable === false) fields.add(field);

@@ -1324,7 +1324,9 @@ await test('预设清单暂停，记事单独提供，旧卡显示原名且拒�
   ok(readFileSync(plugin('.gitignore'), 'utf8').split(/\r?\n/).includes('归档/'), '开发归档、备份不进仓库（.gitignore 里有 归档/）');
   ok(/class="mvk-phone-app is-camp-studio"/.test(readFileSync(plugin('index.js'), 'utf8')), '手机资料库 APP 带 is-camp-studio（躲开 UniPhone 清零 margin、padding 的规则）');
   // v0.9 发布：扩展页抽屉里下载的两份给卡作者的文档在插件目录里
-  for (const f of ['文档/接口列表.md', '文档/用存档插件制卡.md']) ok(existsSync(plugin(f)) && readFileSync(plugin(f), 'utf8').includes('v0.9.6'), `${f} 在、写着 v0.9.6`);
+  const release = loadJson('manifest.json').version;
+  eq([core.CORE_VERSION,kit.KIT_VERSION,mvu.MVU_PRESET_VERSION],[release,release,release],'核心、装卡、记事组件与清单版本一致');
+  for (const f of ['文档/接口列表.md', '文档/用存档插件制卡.md']) ok(existsSync(plugin(f)) && readFileSync(plugin(f), 'utf8').includes(`v${release}`), `${f} 在、写着 v${release}`);
 });
 
 // 小手机系两套结构里照搬的那一段，以及在本机有 Zod 时把结构真跑起来
@@ -1565,7 +1567,7 @@ await test('外壳：入口脚本在假的酒馆页面里能跑起来——控�
     // 假页面没有扩展版本服务。认得目录时会发起查询并收到 404，普通目录则不会查询。
     const inExtensions = /\/scripts\/extensions\/third-party\/[^/]+\/test\/run\.mjs$/.test(import.meta.url);
     const updateHint = inExtensions ? '检查更新失败' : '没法检查更新';
-    ok(texts().some(t => t.includes('当前版本 0.9.6') && t.includes(updateHint)), `模拟页面应显示版本号和「${updateHint}」`);
+    ok(texts().some(t => t.includes(`当前版本 ${core.CORE_VERSION}`) && t.includes(updateHint)), `模拟页面应显示版本号和「${updateHint}」`);
     ok(texts().some(t => t.includes('当前变量取自第 0 层')), '认出了这段聊天里的变量');
     const toggle = checkOf('在回复楼层下面显示变量面板');
     let wand = find(`${host.EXTENSION_ID}-wand`);
@@ -2560,6 +2562,7 @@ const verData = over => ({ json: { currentBranchName: 'main', currentCommitHash:
 
 await test('更新检查：版本号比较、认扩展文件夹名、拼 GitHub 地址', () => {
   eq([upd.compareVersions('0.10.0', '0.9.9'), upd.compareVersions('v0.4', '0.4.0'), upd.compareVersions('0.4.0', '0.4.1')], [1, 0, -1], '按数字比，不按文字比');
+  eq([upd.compareVersions('0.9.6.1','0.9.6'),upd.compareVersions('0.9.6.1','0.9.7')],[1,-1],'四段版本可识别补丁和后续升级');
   eq(upd.extensionNameFromUrl('http://127.0.0.1:8000/scripts/extensions/third-party/mvu-archive-kit/index.js'), '/mvu-archive-kit', '从脚本地址认出文件夹名');
   eq(upd.extensionNameFromUrl('http://x/other.js'), '', '认不出就给空');
   eq([upd.rawFileUrl('https://github.com/bigbird944/mvu-archive-kit.git', 'main'), upd.rawFileUrl('git@github.com:bigbird944/mvu-archive-kit', 'main'), upd.rawFileUrl('https://gitee.com/a/b', 'main')], [RAW, RAW, ''], '只认 GitHub');

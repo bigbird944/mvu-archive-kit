@@ -34,6 +34,7 @@ import { traceObject } from '../core/trace.mjs';
 import { onDemandPass, onDemandCols, formatRemind } from '../core/ondemand.mjs';
 import { findDupes, listDupes, dupeCount, resolveDupe } from '../core/dupes.mjs';
 import { evolutionForMessage } from '../core/evolve.mjs';
+import { inspectEmptyFields } from '../core/empty-fields.mjs';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -686,7 +687,7 @@ export function createRuntime(host) {
   // 只有独立的纯逻辑调用不带聊天上下文，插件入口始终走核对。
   const gate = host.context ? commitGate(host, publish, report, setTimer, clearTimer) : null;
   // 预览、索引和镜像只能读取已核对的当前分支。不能为了预览而触发回退或写入。
-  function currentReadSource(requireViews=false) {
+  function currentReadSource(requireViews=false, requireStat=false) {
     if (scoped() || gate?.active() || last.commitState==='unverified') return null;
     const config=host.getConfig();
     if (!config || (requireViews && !config.views)) return null;
@@ -694,7 +695,9 @@ export function createRuntime(host) {
     if (!snapshot) return null;
     const sigs=host.getChatSigs?.();
     if (sigs && Object.entries(snapshot.floorSigs || {}).some(([f,s])=>s && sigs[f]!==s)) return null;
-    return {store:snapshot,config,variables:host.getStat?.() || {}};
+    const variables = host.getStat?.();
+    if (requireStat && !isObj(variables)) return null;
+    return {store:snapshot,config,variables:variables || {}};
   }
 
   // 逐人模式使用独立的确认账本。MVU 解析、手改、重演都不能隐式发布资料。
@@ -1444,6 +1447,13 @@ export function createRuntime(host) {
         capabilities: () => structuredClone(UPDATE_CONTRACT),
         inspectUpdate: options => api.inspectUpdate(options),
         preflightUpdate: options => api.preflightUpdate(options),
+        checkEmptyFields(options) {
+          try {
+            const source = host.checkingCurrentFloor?.() === false || replay || !host.readSnapshotStore
+              ? null : currentReadSource(true, true);
+            return source ? inspectEmptyFields(source, options) : {status:'unavailable', blocked:false};
+          } catch { return {status:'error', blocked:false}; }
+        },
         format(list,tier) {
           if (!scoped()) return read.format(list,tier);
           // 上一视角留下的 via 文案不能由调用方带回。
